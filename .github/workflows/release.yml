@@ -16,7 +16,7 @@ jobs:
           - target: linux-arm64
             os: ubuntu-24.04-arm
           - target: darwin-arm64
-            os: macos-14
+            os: macos-15
           - target: darwin-x64
             os: macos-15-intel
           - target: win32-x64
@@ -25,9 +25,9 @@ jobs:
     runs-on: ${{ matrix.os }}
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: "22"
           cache: "npm"
@@ -44,7 +44,7 @@ jobs:
           echo "Checking $vsix for @duckdb/node-bindings-${{ matrix.target }}/duckdb.node"
           python3 -c "import sys, zipfile; z = zipfile.ZipFile(sys.argv[1]); names = z.namelist(); hits = [n for n in names if 'node-bindings-${{ matrix.target }}/duckdb.node' in n]; print(hits); sys.exit(0 if hits else 1)" "$vsix"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: dripview-${{ matrix.target }}
           path: "*.vsix"

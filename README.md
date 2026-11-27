@@ -1,85 +1,65 @@
-# DuckDB Viewer
+# DripView — DuckDB & Data Viewer
 
-Browse and query DuckDB databases, CSV, Parquet, and JSON files directly inside VS Code.
+Browse and query DuckDB databases, Parquet, Arrow/Feather, CSV, TSV, and JSON files directly inside VS Code.
 
-`.parquet`, `.duckdb`, `.ddb`, `.csv`, `.json`, `.jsonl`, `.ndjson`, and `.db` files, right-click and select **Open with DuckDB Viewer**.
-
-<video src="https://github.com/caioricciuti/vs-duckdb-viewer/raw/main/media/duckviewer.mp4" controls></video>
+Forked from [caioricciuti/vs-duckdb-viewer](https://github.com/caioricciuti/vs-duckdb-viewer) (MIT) with cross-platform native VSIX packaging, `.tsv` and Apache Arrow IPC / Feather support, deduplicated webview hosting, and deep-linking (`dripview.openAt`) for integration with **DripGrep**.
 
 ## Features
 
-- **Open** — `.parquet`, `.duckdb`, and `.ddb` files open in the viewer on Right-click -> Open with DuckDB Viewer
-- **Multi-format support** — CSV, Parquet, JSON, JSONL, NDJSON, and DuckDB database files
-- **SQL editor** — CodeMirror 6 with syntax highlighting, bracket matching, and search
-- **Autocomplete** — DuckDB keywords, functions, and live table/column names
-- **Schema tree** — expandable sidebar showing tables, columns, types, and row counts
-- **Data profiling** — one-click SUMMARIZE with min, max, avg, std, quartiles, null%, and unique count
-- **Export to file** — save query results to CSV, Parquet, or JSON files on disk
-- **DESCRIBE table** — right-click any table in the schema tree for column details
-- **Column sorting** — click headers to sort ASC/DESC
-- **Cell preview** — click any cell to see full content with JSON auto-formatting
-- **Query history** — last 50 queries stored and accessible via dropdown
-- **Data grid** — paginated results with zebra striping, column resizing, and row numbers
-- **Copy results** — copy as CSV or formatted JSON
-- **Theme-aware** — respects your VS Code dark/light theme
-- **Refresh** — reconnect and reload if the file changes on disk
+- **Auto-open** — `.parquet`, `.duckdb`, `.ddb`, `.arrow`, `.arrows`, `.ipc`, and `.feather` files open directly in DripView on click/double-click
+- **Multi-format support** — DuckDB databases (`.duckdb`, `.ddb`, `.db`), Parquet, Arrow IPC / Feather (via DuckDB `nanoarrow` extension), CSV, TSV, JSON, JSONL, and NDJSON
+- **Right-click opener** — Right-click any supported file → **Open with DripView**
+- **SQL editor** — CodeMirror 6 with syntax highlighting, bracket matching, search, and DuckDB autocomplete
+- **Visual query builder** — Build `SELECT`, `WHERE`, `GROUP BY`, `ORDER BY`, and `LIMIT` queries visually
+- **Schema tree** — Expandable sidebar showing tables, columns, types, and row counts
+- **Attach files** — Join multiple CSV, TSV, Parquet, Arrow, or JSON files together in SQL
+- **Data profiling & DESCRIBE** — One-click `SUMMARIZE` and `DESCRIBE`
+- **Charts & Snapshot Diff** — Bar/line/scatter SVG charts and snapshot comparison
+- **Export & copy** — Save query results to CSV, Parquet, or JSON on disk, or copy as CSV/JSON
+- **Deep-link API (`dripview.openAt`)** — Programmatically open a file at a specific table, row, column, or SQL filter
+
+> **Note on Arrow/Feather files:** Opening `.arrow`, `.arrows`, `.ipc`, or `.feather` files lazily runs `LOAD nanoarrow` (installing DuckDB's `nanoarrow` community extension on first use, which requires internet access once and is cached locally afterward).
 
 ## Install
 
-Search for **DuckDB Viewer** in the VS Code extensions marketplace, or:
+Search for **DripView — DuckDB & Data Viewer** (`dripgrep.dripview`) in the VS Code Marketplace or Open VSX:
 
 ```bash
-code --install-extension caioricciuti.vs-duckdb-viewer
+code --install-extension dripgrep.dripview
 ```
 
 ## Build locally
 
-**Prerequisites:** Node.js 20+, npm
+**Prerequisites:** Node.js 20+ (tested on Node 22 LTS), npm
 
 ```bash
-git clone https://github.com/caioricciuti/vs-duckdb-viewer.git
-cd vs-duckdb-viewer
 npm install
+npm run typecheck
 npm run build
+npm run smoke-test
 ```
-
-## Test in VS Code
-
-1. Open this folder in VS Code
-2. Press `F5` to launch the Extension Development Host
-3. Double-click a `.parquet` or `.duckdb` file — opens automatically
-4. Right-click a `.csv` or `.json` file → **Open with DuckDB Viewer**
 
 ## Package
 
 ```bash
-npm run package
+npm run package:linux-x64
+npm run package:linux-arm64
+npm run package:darwin-arm64
+npm run package:darwin-x64
+npm run package:win32-x64
 ```
 
-> **Note:** The extension uses native DuckDB bindings. For distribution, build platform-specific packages:
->
-> ```bash
-> npm run package:darwin-arm64
-> npm run package:darwin-x64
-> npm run package:linux-x64
-> ```
+Platform-specific `.vsix` targets are built in CI via `.github/workflows/release.yml` so `@duckdb/node-bindings-<target>` is bundled for every OS/architecture.
 
 ## Keyboard shortcuts
 
-| Action         | Shortcut                      |
-| -------------- | ----------------------------- |
-| Run query      | `Ctrl+Enter` / `Cmd+Enter`   |
-| Explain query  | `Ctrl+Shift+Enter` / `Cmd+Shift+Enter` |
-| Focus editor   | `Ctrl+L` / `Cmd+L`           |
-| Close modal    | `Escape`                      |
-
-## Tech stack
-
-- TypeScript + esbuild (dual build: extension + webview)
-- `@duckdb/node-api` (native DuckDB bindings)
-- CodeMirror 6 (SQL editor, autocomplete, syntax highlighting)
-- VS Code CSS variables for theming
+| Action        | Shortcut                               |
+| ------------- | -------------------------------------- |
+| Run query     | `Ctrl+Enter` / `Cmd+Enter`             |
+| Explain query | `Ctrl+Shift+Enter` / `Cmd+Shift+Enter` |
+| Focus editor  | `Ctrl+L` / `Cmd+L`                     |
+| Close modal   | `Escape`                               |
 
 ## License
 
-MIT
+MIT — see [LICENSE](LICENSE). Originally created by Caio Ricciuti; maintained and extended by DripGrep Contributors.

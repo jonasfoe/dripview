@@ -22,6 +22,43 @@ export type SortDir = "ASC" | "DESC";
 
 export const PAGE_SIZE = 100;
 
+export const SUPPORTED_DATA_EXTENSIONS = [
+  "db",
+  "duckdb",
+  "ddb",
+  "csv",
+  "tsv",
+  "parquet",
+  "arrow",
+  "arrows",
+  "ipc",
+  "feather",
+  "json",
+  "jsonl",
+  "ndjson",
+] as const;
+
+export const ATTACHABLE_DATA_EXTENSIONS = [
+  "csv",
+  "tsv",
+  "parquet",
+  "arrow",
+  "arrows",
+  "ipc",
+  "feather",
+  "json",
+  "jsonl",
+  "ndjson",
+] as const;
+
+export interface DeepLinkTarget {
+  table?: string;
+  row?: number;
+  column?: string;
+  filterSql?: string;
+  searchTerm?: string;
+}
+
 export interface ExtensionMessage {
   type: string;
   table?: string;
@@ -42,6 +79,9 @@ export interface QueryResultMsg {
   page?: number;
   sortColumn?: string;
   sortDir?: string;
+  highlightRow?: number;
+  highlightColumn?: string;
+  executedSql?: string;
 }
 
 export interface SchemaLoadedMsg {

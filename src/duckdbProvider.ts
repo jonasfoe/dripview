@@ -26,20 +26,46 @@ export interface TableInfo {
   rowCount: number;
 }
 
-const DATA_FILE_EXTS = new Set([".csv", ".parquet", ".json", ".jsonl", ".ndjson"]);
+const DATA_FILE_EXTS = new Set([
+  ".csv",
+  ".tsv",
+  ".parquet",
+  ".arrow",
+  ".arrows",
+  ".ipc",
+  ".feather",
+  ".json",
+  ".jsonl",
+  ".ndjson",
+]);
+
+const ARROW_FILE_EXTS = new Set([".arrow", ".arrows", ".ipc", ".feather"]);
+
+function getExtension(filePath: string): string {
+  const match = filePath.toLowerCase().match(/(\.[^./\\]+)$/);
+  return match ? match[1] : "";
+}
 
 function isDataFile(filePath: string): boolean {
-  const ext = filePath.toLowerCase().replace(/^.*(\.[^.]+)$/, "$1");
-  return DATA_FILE_EXTS.has(ext);
+  return DATA_FILE_EXTS.has(getExtension(filePath));
+}
+
+function isArrowFile(filePath: string): boolean {
+  return ARROW_FILE_EXTS.has(getExtension(filePath));
 }
 
 function readerFn(filePath: string): string {
-  const ext = filePath.toLowerCase().replace(/^.*(\.[^.]+)$/, "$1");
-  switch (ext) {
+  switch (getExtension(filePath)) {
     case ".csv":
+    case ".tsv":
       return "read_csv_auto";
     case ".parquet":
       return "read_parquet";
+    case ".arrow":
+    case ".arrows":
+    case ".ipc":
+    case ".feather":
+      return "read_arrow";
     case ".json":
     case ".jsonl":
     case ".ndjson":
@@ -49,9 +75,14 @@ function readerFn(filePath: string): string {
   }
 }
 
+export function quoteIdent(name: string): string {
+  return `"${name.replace(/"/g, '""')}"`;
+}
+
 export class DuckDBProvider {
   private instance: DuckDBInstance | null = null;
   private connection: DuckDBConnection | null = null;
+  private arrowLoaded = false;
   readonly filePath: string;
   private isDataFileMode: boolean;
 
@@ -64,6 +95,9 @@ export class DuckDBProvider {
     if (this.isDataFileMode) {
       this.instance = await DuckDBInstance.create();
       this.connection = await this.instance.connect();
+      if (isArrowFile(this.filePath)) {
+        await this.ensureArrowExtension();
+      }
       const escaped = this.filePath.replace(/'/g, "''");
       await this.connection.run(
         `CREATE OR REPLACE VIEW data AS SELECT * FROM ${readerFn(this.filePath)}('${escaped}')`
@@ -106,7 +140,7 @@ export class DuckDBProvider {
       let rowCount = -1;
       try {
         const countReader = await this.connection!.runAndReadAll(
-          `SELECT COUNT(*)::INTEGER FROM "${name}"`
+          `SELECT COUNT(*)::INTEGER FROM ${quoteIdent(name)}`
         );
         rowCount = Number(countReader.getRows()[0][0]);
       } catch {
@@ -126,13 +160,14 @@ export class DuckDBProvider {
   ): Promise<QueryResult> {
     this.assertConnected();
     const offset = page * PAGE_SIZE;
-    let dataSql = `SELECT * FROM "${table}"`;
+    const quotedTable = quoteIdent(table);
+    let dataSql = `SELECT * FROM ${quotedTable}`;
     if (sortCol) {
       const dir = sortDirection === "DESC" ? "DESC" : "ASC";
-      dataSql += ` ORDER BY "${sortCol}" ${dir}`;
+      dataSql += ` ORDER BY ${quoteIdent(sortCol)} ${dir}`;
     }
     dataSql += ` LIMIT ${PAGE_SIZE} OFFSET ${offset}`;
-    const countSql = `SELECT COUNT(*)::INTEGER FROM "${table}"`;
+    const countSql = `SELECT COUNT(*)::INTEGER FROM ${quotedTable}`;
 
     const start = performance.now();
     const [dataReader, countReader] = await Promise.all([
@@ -177,6 +212,7 @@ export class DuckDBProvider {
     }
     this.connection = null;
     this.instance = null;
+    this.arrowLoaded = false;
   }
 
   get canAttachFiles(): boolean {
@@ -187,13 +223,38 @@ export class DuckDBProvider {
     this.assertConnected();
     if (!this.isDataFileMode) {
       throw new Error(
-        "Attach is only supported when viewing data files (CSV, Parquet, JSON)."
+        "Attach is only supported when viewing data files (CSV, TSV, Parquet, Arrow, JSON)."
       );
+    }
+    if (isArrowFile(filePath)) {
+      await this.ensureArrowExtension();
     }
     const escaped = filePath.replace(/'/g, "''");
     await this.connection!.run(
-      `CREATE OR REPLACE VIEW "${alias}" AS SELECT * FROM ${readerFn(filePath)}('${escaped}')`
+      `CREATE OR REPLACE VIEW ${quoteIdent(alias)} AS SELECT * FROM ${readerFn(filePath)}('${escaped}')`
     );
+  }
+
+  private async ensureArrowExtension(): Promise<void> {
+    if (this.arrowLoaded) return;
+    this.assertConnected();
+    try {
+      await this.connection!.run("LOAD nanoarrow");
+      this.arrowLoaded = true;
+      return;
+    } catch {
+      // Not yet installed locally — try installing from DuckDB community extensions.
+    }
+    try {
+      await this.connection!.run("INSTALL nanoarrow FROM community");
+      await this.connection!.run("LOAD nanoarrow");
+      this.arrowLoaded = true;
+    } catch (err: unknown) {
+      const detail = err instanceof Error ? err.message : String(err);
+      throw new Error(
+        `Failed to load DuckDB 'nanoarrow' extension for Arrow/Feather files (first open requires internet access to download it): ${detail}`
+      );
+    }
   }
 
   private assertConnected(): void {

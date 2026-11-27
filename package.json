@@ -1,18 +1,18 @@
 {
-  "name": "vs-duckdb-viewer",
-  "displayName": "DuckDB Viewer",
-  "description": "Browse and query DuckDB, Parquet, CSV, and JSON files directly inside VS Code",
-  "version": "2.0.0",
-  "publisher": "caioricciuti",
+  "name": "dripview",
+  "displayName": "DripView — DuckDB & Data Viewer",
+  "description": "Browse and query DuckDB, Parquet, Arrow/Feather, CSV, TSV, and JSON files directly inside VS Code",
+  "version": "0.1.0",
+  "publisher": "dripgrep",
   "license": "MIT",
   "icon": "images/icon.png",
   "repository": {
     "type": "git",
-    "url": "https://github.com/caioricciuti/vs-duckdb-viewer"
+    "url": "https://github.com/jonasfoe/dripview"
   },
-  "homepage": "https://github.com/caioricciuti/vs-duckdb-viewer#readme",
+  "homepage": "https://github.com/jonasfoe/dripview#readme",
   "bugs": {
-    "url": "https://github.com/caioricciuti/vs-duckdb-viewer/issues"
+    "url": "https://github.com/jonasfoe/dripview/issues"
   },
   "engines": {
     "vscode": "^1.100.0"
@@ -24,43 +24,56 @@
   "keywords": [
     "duckdb",
     "parquet",
+    "tsv",
+    "arrow",
+    "feather",
     "csv viewer",
     "parquet viewer",
     "sql",
     "data explorer",
+    "dripgrep",
     "analytics",
     "data science",
     "database",
     "viewer"
   ],
   "main": "./dist/extension.js",
+  "extensionKind": ["workspace"],
   "activationEvents": [
-    "onCustomEditor:duckdb-viewer.dataViewer"
+    "onCustomEditor:dripview.dataViewer"
   ],
   "contributes": {
     "customEditors": [
       {
-        "viewType": "duckdb-viewer.dataViewer",
-        "displayName": "DuckDB Viewer",
+        "viewType": "dripview.dataViewer",
+        "displayName": "DripView — DuckDB & Data Viewer",
         "selector": [
           { "filenamePattern": "*.parquet" },
           { "filenamePattern": "*.duckdb" },
-          { "filenamePattern": "*.ddb" }
+          { "filenamePattern": "*.ddb" },
+          { "filenamePattern": "*.arrow" },
+          { "filenamePattern": "*.arrows" },
+          { "filenamePattern": "*.ipc" },
+          { "filenamePattern": "*.feather" }
         ],
         "priority": "default"
       }
     ],
     "commands": [
       {
-        "command": "duckdb-viewer.openFile",
-        "title": "Open with DuckDB Viewer"
+        "command": "dripview.openFile",
+        "title": "Open with DripView"
+      },
+      {
+        "command": "dripview.openAt",
+        "title": "Open with DripView at Location"
       }
     ],
     "menus": {
       "explorer/context": [
         {
-          "command": "duckdb-viewer.openFile",
-          "when": "resourceExtname == .db || resourceExtname == .duckdb || resourceExtname == .ddb || resourceExtname == .csv || resourceExtname == .parquet || resourceExtname == .json || resourceExtname == .jsonl || resourceExtname == .ndjson",
+          "command": "dripview.openFile",
+          "when": "resourceExtname == .db || resourceExtname == .duckdb || resourceExtname == .ddb || resourceExtname == .csv || resourceExtname == .tsv || resourceExtname == .parquet || resourceExtname == .arrow || resourceExtname == .arrows || resourceExtname == .ipc || resourceExtname == .feather || resourceExtname == .json || resourceExtname == .jsonl || resourceExtname == .ndjson",
           "group": "navigation"
         }
       ]
@@ -69,10 +82,14 @@
   "scripts": {
     "build": "node esbuild.config.js",
     "watch": "node esbuild.config.js --watch",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.webview.json --noEmit",
+    "smoke-test": "node scripts/smoke-test.mjs",
     "package": "npm run build && vsce package",
     "package:darwin-arm64": "npm run build && vsce package --target darwin-arm64",
     "package:darwin-x64": "npm run build && vsce package --target darwin-x64",
     "package:linux-x64": "npm run build && vsce package --target linux-x64",
+    "package:linux-arm64": "npm run build && vsce package --target linux-arm64",
+    "package:win32-x64": "npm run build && vsce package --target win32-x64",
     "create-test-db": "bun scripts/create-test-db.ts",
     "vscode:prepublish": "node esbuild.config.js --production"
   },

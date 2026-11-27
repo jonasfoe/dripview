@@ -3,3 +3,4 @@ dist/
 *.vsix
 test/*.duckdb
 .DS_Store
+*:Zone.Identifier

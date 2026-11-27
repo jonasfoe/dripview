@@ -20,6 +20,7 @@ export class DripViewSession implements vscode.Disposable {
   private webviewReady = false;
   private pendingTarget: DeepLinkTarget | undefined;
   private initError: string | null = null;
+  private hasSentInitialTable = false;
 
   constructor(
     private readonly context: vscode.ExtensionContext,
@@ -67,7 +68,11 @@ export class DripViewSession implements vscode.Disposable {
     if (this.pendingTarget) {
       const target = this.pendingTarget;
       this.pendingTarget = undefined;
+      this.hasSentInitialTable = true;
       await this.applyTarget(target);
+    } else if (!this.hasSentInitialTable && this.cachedSchema.tables.length > 0) {
+      this.hasSentInitialTable = true;
+      await this.applyTarget({ table: this.cachedSchema.tables[0].name });
     }
   }
 
@@ -95,6 +100,7 @@ export class DripViewSession implements vscode.Disposable {
       const page = rowIdx !== undefined ? Math.floor(rowIdx / PAGE_SIZE) : 0;
       const highlightRow = rowIdx !== undefined ? rowIdx % PAGE_SIZE : undefined;
 
+      const offsetClause = page > 0 ? ` OFFSET ${page * PAGE_SIZE}` : "";
       const result = await this.provider.getTableData(table, page);
       await this.webview.postMessage({
         type: "queryResult",
@@ -103,7 +109,7 @@ export class DripViewSession implements vscode.Disposable {
         page,
         highlightRow,
         highlightColumn: target.column,
-        executedSql: `SELECT * FROM ${quoteIdent(table)} LIMIT ${PAGE_SIZE} OFFSET ${page * PAGE_SIZE}`,
+        executedSql: `SELECT * FROM ${quoteIdent(table)} LIMIT ${PAGE_SIZE}${offsetClause}`,
       });
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);

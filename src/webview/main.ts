@@ -1473,3 +1473,5 @@ function esc(str: string): string {
   el.textContent = str;
   return el.innerHTML;
 }
+
+bridge.postMessage({ type: "ready" });

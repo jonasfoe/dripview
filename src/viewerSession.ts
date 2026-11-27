@@ -17,6 +17,9 @@ export class DripViewSession implements vscode.Disposable {
   private readonly provider: DuckDBProvider;
   private readonly disposables: vscode.Disposable[] = [];
   private cachedSchema: SchemaInfo | null = null;
+  private webviewReady = false;
+  private pendingTarget: DeepLinkTarget | undefined;
+  private initError: string | null = null;
 
   constructor(
     private readonly context: vscode.ExtensionContext,
@@ -37,17 +40,34 @@ export class DripViewSession implements vscode.Disposable {
   }
 
   async initialize(initialTarget?: DeepLinkTarget): Promise<void> {
+    this.pendingTarget = initialTarget;
+    this.initError = null;
     try {
       await this.provider.connect();
-      const schema = await this.provider.getSchema();
-      this.cachedSchema = schema;
-      await this.webview.postMessage({ type: "schemaLoaded", schema });
-      if (initialTarget) {
-        await this.applyTarget(initialTarget);
-      }
+      this.cachedSchema = await this.provider.getSchema();
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : String(err);
-      await this.webview.postMessage({ type: "error", message });
+      this.initError = err instanceof Error ? err.message : String(err);
+    }
+    if (this.webviewReady) {
+      await this.sendInitialState();
+    }
+  }
+
+  private async sendInitialState(): Promise<void> {
+    if (this.initError) {
+      await this.webview.postMessage({ type: "error", message: this.initError });
+      return;
+    }
+    if (!this.cachedSchema) return;
+
+    await this.webview.postMessage({
+      type: "schemaLoaded",
+      schema: this.cachedSchema,
+    });
+    if (this.pendingTarget) {
+      const target = this.pendingTarget;
+      this.pendingTarget = undefined;
+      await this.applyTarget(target);
     }
   }
 
@@ -94,6 +114,11 @@ export class DripViewSession implements vscode.Disposable {
   private async handleMessage(msg: ExtensionMessage): Promise<void> {
     try {
       switch (msg.type) {
+        case "ready": {
+          this.webviewReady = true;
+          await this.sendInitialState();
+          break;
+        }
         case "getSchema":
         case "refresh": {
           if (msg.type === "refresh") await this.provider.reconnect();

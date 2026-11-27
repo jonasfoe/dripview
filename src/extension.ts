@@ -1,42 +1,67 @@
 import * as vscode from "vscode";
-import { DuckDBViewerPanel } from "./webviewPanel";
-import { DuckDBEditorProvider } from "./customEditorProvider";
+import { DripViewPanel } from "./webviewPanel";
+import { DripViewEditorProvider } from "./customEditorProvider";
+import { SUPPORTED_DATA_EXTENSIONS, type DeepLinkTarget } from "./shared/types";
 
-export function activate(context: vscode.ExtensionContext): void {
-  console.log("[DuckDB Viewer] Extension activating...");
+export interface DripViewApi {
+  openFile(uri?: vscode.Uri | string): Promise<void>;
+  openAt(uri: vscode.Uri | string, target?: DeepLinkTarget): Promise<void>;
+}
 
-  // Custom editor provider — auto-opens .parquet, .duckdb, .ddb on double-click
+function normalizeUri(uri: vscode.Uri | string): vscode.Uri {
+  return typeof uri === "string" ? vscode.Uri.file(uri) : uri;
+}
+
+export function activate(context: vscode.ExtensionContext): DripViewApi {
+  console.log("[DripView] Extension activating...");
+
   const editorProvider = vscode.window.registerCustomEditorProvider(
-    DuckDBEditorProvider.viewType,
-    new DuckDBEditorProvider(context),
+    DripViewEditorProvider.viewType,
+    new DripViewEditorProvider(context),
     { webviewOptions: { retainContextWhenHidden: true } }
   );
 
-  // Command — right-click "Open with DuckDB Viewer" for all supported formats
-  const command = vscode.commands.registerCommand(
-    "duckdb-viewer.openFile",
-    async (uri?: vscode.Uri) => {
-      if (!uri) {
-        const files = await vscode.window.showOpenDialog({
-          canSelectFiles: true,
-          canSelectFolders: false,
-          canSelectMany: false,
-          filters: {
-            "Data Files": [
-              "db", "duckdb", "ddb", "csv", "parquet",
-              "json", "jsonl", "ndjson",
-            ],
-          },
-        });
-        if (!files || files.length === 0) return;
-        uri = files[0];
-      }
-      DuckDBViewerPanel.createOrShow(context, uri);
+  const openFile = async (uri?: vscode.Uri | string): Promise<void> => {
+    let targetUri: vscode.Uri | undefined = uri ? normalizeUri(uri) : undefined;
+    if (!targetUri) {
+      const files = await vscode.window.showOpenDialog({
+        canSelectFiles: true,
+        canSelectFolders: false,
+        canSelectMany: false,
+        filters: {
+          "Data Files": [...SUPPORTED_DATA_EXTENSIONS],
+        },
+      });
+      if (!files || files.length === 0) return;
+      targetUri = files[0];
     }
+    await DripViewPanel.createOrShow(context, targetUri);
+  };
+
+  const openAt = async (
+    uri: vscode.Uri | string,
+    target?: DeepLinkTarget
+  ): Promise<void> => {
+    if (!uri) {
+      await openFile();
+      return;
+    }
+    await DripViewPanel.createOrShow(context, normalizeUri(uri), target);
+  };
+
+  const openFileCmd = vscode.commands.registerCommand(
+    "dripview.openFile",
+    openFile
+  );
+  const openAtCmd = vscode.commands.registerCommand("dripview.openAt", openAt);
+
+  context.subscriptions.push(editorProvider, openFileCmd, openAtCmd);
+  console.log(
+    "[DripView] Custom editor provider registered for viewType:",
+    DripViewEditorProvider.viewType
   );
 
-  context.subscriptions.push(editorProvider, command);
-  console.log("[DuckDB Viewer] Custom editor provider registered for viewType:", DuckDBEditorProvider.viewType);
+  return { openFile, openAt };
 }
 
 export function deactivate(): void {}

@@ -1,4 +1,5 @@
 import { createEditor, type EditorController } from "./editor";
+import { getHostBridge } from "./bridge";
 import {
   PAGE_SIZE,
   type ColumnInfo,
@@ -7,13 +8,7 @@ import {
   type SortDir,
 } from "../shared/types";
 
-declare function acquireVsCodeApi(): {
-  postMessage(msg: Record<string, unknown>): void;
-  getState(): Record<string, unknown> | undefined;
-  setState(state: Record<string, unknown>): void;
-};
-
-const vscode = acquireVsCodeApi();
+const bridge = getHostBridge();
 
 // ─── State ───
 let currentTable: string | null = null;
@@ -27,6 +22,8 @@ let sortDir: SortDir = "ASC";
 let expandedTables = new Set<string>();
 let schemaTables: SchemaTable[] = [];
 let lastExecutedSql: string | null = null;
+let highlightRow: number | null = null;
+let highlightColumn: string | null = null;
 
 // ─── Query Builder State ───
 let builderMode = false;
@@ -117,8 +114,7 @@ const editor: EditorController = createEditor($("query-editor"), {
 });
 
 // ─── Message handler ───
-window.addEventListener("message", (event: MessageEvent) => {
-  const msg = event.data as WebviewIncomingMessage;
+bridge.onMessage((msg: WebviewIncomingMessage) => {
   switch (msg.type) {
     case "schemaLoaded":
       schemaTables = msg.schema.tables;
@@ -159,7 +155,7 @@ jsonBtn.addEventListener("click", (e) => {
 });
 refreshBtn.addEventListener("click", () => {
   showLoading();
-  vscode.postMessage({ type: "refresh" });
+  bridge.postMessage({ type: "refresh" });
 });
 moreBtn.addEventListener("click", (e) => {
   e.stopPropagation();
@@ -170,22 +166,24 @@ moreBtn.addEventListener("click", (e) => {
 historyBtn.addEventListener("click", (e) => {
   e.stopPropagation();
   actionsDropdown.style.display = "none";
-  vscode.postMessage({ type: "getHistory" });
+  bridge.postMessage({ type: "getHistory" });
 });
 profileBtn.addEventListener("click", (e) => {
   e.stopPropagation();
   actionsDropdown.style.display = "none";
   if (!currentTable) return;
+  highlightRow = null;
+  highlightColumn = null;
   showLoading();
   clearError();
-  vscode.postMessage({ type: "summarize", table: currentTable });
+  bridge.postMessage({ type: "summarize", table: currentTable });
 });
 exportCsvBtn.addEventListener("click", (e) => {
   e.stopPropagation();
   actionsDropdown.style.display = "none";
   if (lastExecutedSql) {
     showLoading();
-    vscode.postMessage({ type: "exportToFile", format: "csv", sql: lastExecutedSql });
+    bridge.postMessage({ type: "exportToFile", format: "csv", sql: lastExecutedSql });
   }
 });
 exportParquetBtn.addEventListener("click", (e) => {
@@ -193,7 +191,7 @@ exportParquetBtn.addEventListener("click", (e) => {
   actionsDropdown.style.display = "none";
   if (lastExecutedSql) {
     showLoading();
-    vscode.postMessage({ type: "exportToFile", format: "parquet", sql: lastExecutedSql });
+    bridge.postMessage({ type: "exportToFile", format: "parquet", sql: lastExecutedSql });
   }
 });
 exportJsonBtn.addEventListener("click", (e) => {
@@ -201,7 +199,7 @@ exportJsonBtn.addEventListener("click", (e) => {
   actionsDropdown.style.display = "none";
   if (lastExecutedSql) {
     showLoading();
-    vscode.postMessage({ type: "exportToFile", format: "json", sql: lastExecutedSql });
+    bridge.postMessage({ type: "exportToFile", format: "json", sql: lastExecutedSql });
   }
 });
 
@@ -260,7 +258,7 @@ builderModeBtn.addEventListener("click", () => {
 
 // ─── Attach file ───
 attachFileBtn.addEventListener("click", () => {
-  vscode.postMessage({ type: "requestAttachFile" });
+  bridge.postMessage({ type: "requestAttachFile" });
 });
 
 // ─── View toggles ───
@@ -304,7 +302,7 @@ addFilterBtn.addEventListener("click", () => {
 });
 builderGroupBySelect.addEventListener("change", () => {
   builderGroupBy.clear();
-  for (const opt of builderGroupBySelect.selectedOptions) {
+  for (const opt of Array.from(builderGroupBySelect.selectedOptions)) {
     builderGroupBy.add(opt.value);
   }
   updateBuilderSql();
@@ -334,28 +332,34 @@ function runQuery(): void {
   }
   if (!sql || sql.startsWith("--")) return;
   lastExecutedSql = sql;
+  highlightRow = null;
+  highlightColumn = null;
   showLoading();
   clearError();
   currentTable = null;
   sortColumn = null;
   document.querySelectorAll(".tree-table").forEach((el) => el.classList.remove("active"));
-  vscode.postMessage({ type: "runQuery", sql });
+  bridge.postMessage({ type: "runQuery", sql });
 }
 
 function runExplain(): void {
   const sql = editor.getValue().trim();
   if (!sql) return;
+  highlightRow = null;
+  highlightColumn = null;
   showLoading();
   clearError();
   currentTable = null;
   sortColumn = null;
-  vscode.postMessage({ type: "runQuery", sql: "EXPLAIN " + sql });
+  bridge.postMessage({ type: "runQuery", sql: "EXPLAIN " + sql });
 }
 
 function selectTable(name: string): void {
   currentTable = name;
   currentPage = 0;
   sortColumn = null;
+  highlightRow = null;
+  highlightColumn = null;
   lastExecutedSql = `SELECT * FROM "${name}"`;
   editor.setValue(`SELECT * FROM "${name}" LIMIT ${PAGE_SIZE}`);
   showLoading();
@@ -363,7 +367,7 @@ function selectTable(name: string): void {
   document.querySelectorAll(".tree-table").forEach((el) => {
     el.classList.toggle("active", el.getAttribute("data-table") === name);
   });
-  vscode.postMessage({ type: "selectTable", table: name, page: 0 });
+  bridge.postMessage({ type: "selectTable", table: name, page: 0 });
 }
 
 // ─── Schema tree ───
@@ -465,9 +469,11 @@ function showTableContextMenu(e: MouseEvent, tableName: string): void {
   describeItem.addEventListener("click", (ev) => {
     ev.stopPropagation();
     closeContextMenu();
+    highlightRow = null;
+    highlightColumn = null;
     showLoading();
     clearError();
-    vscode.postMessage({ type: "describeTable", table: tableName });
+    bridge.postMessage({ type: "describeTable", table: tableName });
   });
 
   const profileItem = document.createElement("button");
@@ -476,9 +482,11 @@ function showTableContextMenu(e: MouseEvent, tableName: string): void {
   profileItem.addEventListener("click", (ev) => {
     ev.stopPropagation();
     closeContextMenu();
+    highlightRow = null;
+    highlightColumn = null;
     showLoading();
     clearError();
-    vscode.postMessage({ type: "summarize", table: tableName });
+    bridge.postMessage({ type: "summarize", table: tableName });
   });
 
   menu.appendChild(describeItem);
@@ -506,6 +514,9 @@ function renderResult(result: {
   page?: number;
   sortColumn?: string;
   sortDir?: string;
+  highlightRow?: number;
+  highlightColumn?: string;
+  executedSql?: string;
 }): void {
   currentColumns = result.columns ?? [];
   currentRows = result.rows ?? [];
@@ -513,9 +524,20 @@ function renderResult(result: {
   totalPages = Math.max(1, Math.ceil(totalRows / PAGE_SIZE));
 
   if (result.page !== undefined) currentPage = result.page;
-  if (result.table) currentTable = result.table;
+  if (result.table) {
+    currentTable = result.table;
+    document.querySelectorAll(".tree-table").forEach((el) => {
+      el.classList.toggle("active", el.getAttribute("data-table") === result.table);
+    });
+  }
   if (result.sortColumn !== undefined) sortColumn = result.sortColumn || null;
   if (result.sortDir) sortDir = result.sortDir as SortDir;
+  if (result.executedSql) {
+    editor.setValue(result.executedSql);
+    lastExecutedSql = result.executedSql;
+  }
+  highlightRow = result.highlightRow ?? null;
+  highlightColumn = result.highlightColumn ?? null;
 
   // Status bar
   const parts: string[] = [];
@@ -595,15 +617,21 @@ function renderGrid(): void {
   html += "</tr></thead><tbody>";
 
   currentRows.forEach((row, ri) => {
-    html += "<tr>";
+    const isHighlightedRow = highlightRow !== null && ri === highlightRow;
+    html += `<tr${isHighlightedRow ? ' class="row-highlight"' : ""}>`;
     html += `<td class="row-num">${rowOffset + ri + 1}</td>`;
     (row as unknown[]).forEach((cell, ci) => {
       const dataAttrs = `data-row="${ri}" data-col="${ci}"`;
+      const isHighlightedCol =
+        highlightColumn !== null &&
+        currentColumns[ci]?.name === highlightColumn &&
+        (isHighlightedRow || highlightRow === null);
+      const hiClass = isHighlightedCol ? " cell-highlight" : "";
       if (cell === null || cell === undefined) {
-        html += `<td class="cell-null cell-clickable" ${dataAttrs}>NULL</td>`;
+        html += `<td class="cell-null cell-clickable${hiClass}" ${dataAttrs}>NULL</td>`;
       } else {
         const cls = getCellClass(cell, currentColumns[ci]);
-        html += `<td class="${cls} cell-clickable" ${dataAttrs}>${esc(String(cell))}</td>`;
+        html += `<td class="${cls} cell-clickable${hiClass}" ${dataAttrs}>${esc(String(cell))}</td>`;
       }
     });
     html += "</tr>";
@@ -614,7 +642,13 @@ function renderGrid(): void {
   initColumnResize();
   initSortHeaders();
   initCellClick();
-  gridContainer.scrollTop = 0;
+
+  const highlightedEl = dataGrid.querySelector("tr.row-highlight");
+  if (highlightedEl) {
+    highlightedEl.scrollIntoView({ block: "center" });
+  } else {
+    gridContainer.scrollTop = 0;
+  }
 }
 
 function renderPagination(): void {
@@ -637,8 +671,10 @@ function renderPagination(): void {
   $("prev-btn")?.addEventListener("click", () => {
     if (currentPage > 0) {
       currentPage--;
+      highlightRow = null;
+      highlightColumn = null;
       showLoading();
-      vscode.postMessage({
+      bridge.postMessage({
         type: "selectTable",
         table: currentTable,
         page: currentPage,
@@ -650,8 +686,10 @@ function renderPagination(): void {
   $("next-btn")?.addEventListener("click", () => {
     if (currentPage < totalPages - 1) {
       currentPage++;
+      highlightRow = null;
+      highlightColumn = null;
       showLoading();
-      vscode.postMessage({
+      bridge.postMessage({
         type: "selectTable",
         table: currentTable,
         page: currentPage,
@@ -688,8 +726,10 @@ function initSortHeaders(): void {
       }
 
       currentPage = 0;
+      highlightRow = null;
+      highlightColumn = null;
       showLoading();
-      vscode.postMessage({
+      bridge.postMessage({
         type: "selectTable",
         table: currentTable,
         page: 0,

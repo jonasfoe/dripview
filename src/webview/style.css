@@ -1158,3 +1158,16 @@ body {
   background: rgba(204, 167, 0, 0.2) !important;
   font-weight: 600;
 }
+
+/* ─── Deep-link Match Highlights ─── */
+
+.row-highlight td {
+  background: var(--vscode-editor-findMatchHighlightBackground, rgba(234, 92, 0, 0.22)) !important;
+}
+
+.cell-highlight {
+  background: var(--vscode-editor-findMatchBackground, rgba(234, 92, 0, 0.4)) !important;
+  outline: 1px solid var(--vscode-focusBorder, #007fd4);
+  outline-offset: -1px;
+  font-weight: 600;
+}

@@ -28,6 +28,7 @@ async function main() {
   const {
     DuckDBProvider,
     isSqliteFile,
+    isUncPath,
     readXlsxSheetNames,
     buildSqliteImmutableUri,
   } = await loadProviderExports();
@@ -237,6 +238,17 @@ async function main() {
 
     // 4c. SQLite immutable URI builder + Multi-sheet XLSX lazy loading & Invoice mixed-type fallback
     {
+      assert.equal(
+        isUncPath("\\\\wsl.localhost\\Ubuntu\\home\\chinook.sqlite"),
+        true
+      );
+      assert.equal(
+        isUncPath("\\\\?\\UNC\\wsl.localhost\\Ubuntu\\db.sqlite"),
+        true
+      );
+      assert.equal(isUncPath("\\\\?\\C:\\data\\chinook.sqlite"), false);
+      assert.equal(isUncPath("C:\\data\\chinook.sqlite"), false);
+      assert.equal(isUncPath("/home/jonas/chinook.sqlite"), false);
       assert.equal(
         buildSqliteImmutableUri("/home/user/a#b?1%.sqlite"),
         "file:/home/user/a%23b%3F1%25.sqlite?mode=ro&immutable=1"

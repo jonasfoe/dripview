@@ -151,6 +151,21 @@ function isSqliteLockError(err: unknown): boolean {
 }
 
 /**
+ * Return `true` if `filePath` is a UNC network/WSL share path (e.g. `\\wsl.localhost\...`
+ * or `\\?\UNC\...`) rather than a local filesystem path or verbatim drive path.
+ */
+export function isUncPath(filePath: string): boolean {
+  const normalized = filePath.replace(/\\/g, "/");
+  if (/^\/\/\?\/UNC\//i.test(normalized)) {
+    return true;
+  }
+  if (/^\/\/\?\//.test(normalized)) {
+    return false;
+  }
+  return filePath.startsWith("\\\\") || filePath.startsWith("//");
+}
+
+/**
  * Build a read-only immutable SQLite URI safe across POSIX paths, Windows drive letters,
  * and Windows UNC paths (e.g. `\\wsl.localhost\Ubuntu\...` -> `file:////wsl.localhost/Ubuntu/...`).
  */
@@ -194,6 +209,7 @@ export class DuckDBProvider implements IDataProvider {
   private xlsxSheets: string[] = [];
   private loadedXlsxSheets = new Set<string>();
   private sqliteTempDir: string | null = null;
+  private sqliteAttachMode: "direct" | "immutable" | "snapshot" | null = null;
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
   private activeOps = 0;
   private opChain: Promise<void> = Promise.resolve();
@@ -233,6 +249,7 @@ export class DuckDBProvider implements IDataProvider {
   }
 
   async reconnect(): Promise<void> {
+    this.sqliteAttachMode = null;
     this.closeHandles();
     await this.connect();
   }
@@ -245,9 +262,17 @@ export class DuckDBProvider implements IDataProvider {
   }
 
   private scheduleIdleClose(): void {
-    // Keep in-memory data-file and remote-DB sessions open so attached views stay intact;
-    // release OS locks on file-backed DBs (.duckdb, .ddb, .sqlite, .sqlite3, .db).
-    if (this.isDataFileMode || this.mysqlParams || this.disposed) return;
+    // Keep in-memory data-file, remote-DB, and lock-free SQLite (`immutable` / `snapshot`)
+    // sessions open so subsequent actions are instant; only release OS locks for `direct` DBs.
+    if (
+      this.isDataFileMode ||
+      this.mysqlParams ||
+      this.sqliteAttachMode === "immutable" ||
+      this.sqliteAttachMode === "snapshot" ||
+      this.disposed
+    ) {
+      return;
+    }
     this.clearIdleTimer();
     this.idleTimer = setTimeout(() => {
       this.idleTimer = null;
@@ -329,39 +354,54 @@ export class DuckDBProvider implements IDataProvider {
   private async attachSqlite(conn: DuckDBConnection): Promise<void> {
     const probeSql =
       "SELECT table_name FROM information_schema.tables WHERE table_catalog = current_database() LIMIT 1";
-    const escaped = escapeSqlLiteral(this.filePath);
-    try {
-      await conn.run(`ATTACH '${escaped}' AS sqlite_db (TYPE sqlite, READ_ONLY)`);
-      await conn.run("USE sqlite_db");
-      await conn.runAndReadAll(probeSql);
-      return;
-    } catch (err: unknown) {
-      if (!isSqliteLockError(err)) {
-        throw err;
-      }
+    const skipDirect =
+      isUncPath(this.filePath) ||
+      this.sqliteAttachMode === "immutable" ||
+      this.sqliteAttachMode === "snapshot";
+
+    if (!skipDirect) {
+      const escaped = escapeSqlLiteral(this.filePath);
       try {
-        await conn.run("USE memory");
-        await conn.run("DETACH IF EXISTS sqlite_db");
-      } catch {
-        /* ignore cleanup */
+        await conn.run(
+          `ATTACH '${escaped}' AS sqlite_db (TYPE sqlite, READ_ONLY, BUSY_TIMEOUT 250)`
+        );
+        await conn.run("USE sqlite_db");
+        await conn.runAndReadAll(probeSql);
+        this.sqliteAttachMode = "direct";
+        return;
+      } catch (err: unknown) {
+        if (!isSqliteLockError(err)) {
+          throw err;
+        }
+        try {
+          await conn.run("USE memory");
+          await conn.run("DETACH IF EXISTS sqlite_db");
+        } catch {
+          /* ignore cleanup */
+        }
       }
     }
 
     // Tier 2: retry via UNC-safe read-only immutable SQLite URI
-    const immutableUri = escapeSqlLiteral(buildSqliteImmutableUri(this.filePath));
-    try {
-      await conn.run(
-        `ATTACH '${immutableUri}' AS sqlite_db (TYPE sqlite, READ_ONLY)`
+    if (this.sqliteAttachMode !== "snapshot") {
+      const immutableUri = escapeSqlLiteral(
+        buildSqliteImmutableUri(this.filePath)
       );
-      await conn.run("USE sqlite_db");
-      await conn.runAndReadAll(probeSql);
-      return;
-    } catch {
       try {
-        await conn.run("USE memory");
-        await conn.run("DETACH IF EXISTS sqlite_db");
+        await conn.run(
+          `ATTACH '${immutableUri}' AS sqlite_db (TYPE sqlite, READ_ONLY)`
+        );
+        await conn.run("USE sqlite_db");
+        await conn.runAndReadAll(probeSql);
+        this.sqliteAttachMode = "immutable";
+        return;
       } catch {
-        /* ignore cleanup */
+        try {
+          await conn.run("USE memory");
+          await conn.run("DETACH IF EXISTS sqlite_db");
+        } catch {
+          /* ignore cleanup */
+        }
       }
     }
 
@@ -385,6 +425,7 @@ export class DuckDBProvider implements IDataProvider {
     );
     await conn.run("USE sqlite_db");
     await conn.runAndReadAll(probeSql);
+    this.sqliteAttachMode = "snapshot";
   }
 
   private async loadXlsxTableOrFallback(

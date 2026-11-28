@@ -40,22 +40,42 @@ const DATA_FILE_EXTS = new Set([
 ]);
 
 const ARROW_FILE_EXTS = new Set([".arrow", ".arrows", ".ipc", ".feather"]);
+const GZIPPABLE_DATA_EXTS = new Set([
+  ".csv",
+  ".tsv",
+  ".json",
+  ".jsonl",
+  ".ndjson",
+]);
 
-function getExtension(filePath: string): string {
-  const match = filePath.toLowerCase().match(/(\.[^./\\]+)$/);
+function getLogicalExtension(filePath: string): string {
+  const lower = filePath.toLowerCase();
+  const gzCompound = lower.match(
+    /(\.(?:csv|tsv|json|jsonl|ndjson))\.gz$/
+  );
+  if (gzCompound && GZIPPABLE_DATA_EXTS.has(gzCompound[1])) {
+    return gzCompound[1];
+  }
+  const match = lower.match(/(\.[^./\\]+)$/);
   return match ? match[1] : "";
 }
 
+export function stripDataExtension(fileName: string): string {
+  return fileName
+    .replace(/\.(?:csv|tsv|json|jsonl|ndjson)\.gz$/i, "")
+    .replace(/\.[^.]+$/, "");
+}
+
 function isDataFile(filePath: string): boolean {
-  return DATA_FILE_EXTS.has(getExtension(filePath));
+  return DATA_FILE_EXTS.has(getLogicalExtension(filePath));
 }
 
 function isArrowFile(filePath: string): boolean {
-  return ARROW_FILE_EXTS.has(getExtension(filePath));
+  return ARROW_FILE_EXTS.has(getLogicalExtension(filePath));
 }
 
 function readerFn(filePath: string): string {
-  switch (getExtension(filePath)) {
+  switch (getLogicalExtension(filePath)) {
     case ".csv":
     case ".tsv":
       return "read_csv_auto";

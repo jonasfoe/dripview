@@ -15,9 +15,15 @@ function normalizeUri(uri: vscode.Uri | string): vscode.Uri {
 export function activate(context: vscode.ExtensionContext): DripViewApi {
   console.log("[DripView] Extension activating...");
 
+  const provider = new DripViewEditorProvider(context);
   const editorProvider = vscode.window.registerCustomEditorProvider(
     DripViewEditorProvider.viewType,
-    new DripViewEditorProvider(context),
+    provider,
+    { webviewOptions: { retainContextWhenHidden: true } }
+  );
+  const textEditorProvider = vscode.window.registerCustomEditorProvider(
+    DripViewEditorProvider.textViewType,
+    provider,
     { webviewOptions: { retainContextWhenHidden: true } }
   );
 
@@ -55,7 +61,12 @@ export function activate(context: vscode.ExtensionContext): DripViewApi {
   );
   const openAtCmd = vscode.commands.registerCommand("dripview.openAt", openAt);
 
-  context.subscriptions.push(editorProvider, openFileCmd, openAtCmd);
+  context.subscriptions.push(
+    editorProvider,
+    textEditorProvider,
+    openFileCmd,
+    openAtCmd
+  );
   console.log(
     "[DripView] Custom editor provider registered for viewType:",
     DripViewEditorProvider.viewType

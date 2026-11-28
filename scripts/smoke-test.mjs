@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { gzipSync } from "node:zlib";
 import esbuild from "esbuild";
 import { DuckDBInstance } from "@duckdb/node-api";
 
@@ -84,6 +85,73 @@ async function main() {
       assert.equal(res.rows[0][1], "alice");
       provider.dispose();
       console.log("PASS tsv (2 rows)");
+    }
+
+    // 3b. Gzipped CSV, gzipped TSV (+ QUALIFY), gzipped JSONL, and NDJSON
+    {
+      const csvGzPath = join(workDir, "sample.csv.gz");
+      writeFileSync(
+        csvGzPath,
+        gzipSync(Buffer.from("id,name,score\n1,alice,99.5\n2,bob,87.0\n", "utf8"))
+      );
+      const csvGzProvider = new DuckDBProvider(csvGzPath);
+      await csvGzProvider.connect();
+      const csvGzSchema = await csvGzProvider.getSchema();
+      assert.equal(csvGzSchema.tables.find((t) => t.name === "data")?.rowCount, 2);
+      const csvGzData = await csvGzProvider.getTableData("data", 0);
+      assert.equal(csvGzData.rows[1][1], "bob");
+      csvGzProvider.dispose();
+      console.log("PASS csv.gz (2 rows)");
+
+      const tsvGzPath = join(workDir, "sample.tsv.gz");
+      writeFileSync(
+        tsvGzPath,
+        gzipSync(Buffer.from("id\tcity\n10\tberlin\n20\tparis\n", "utf8"))
+      );
+      const tsvGzProvider = new DuckDBProvider(tsvGzPath);
+      await tsvGzProvider.connect();
+      const tsvGzSchema = await tsvGzProvider.getSchema();
+      assert.equal(tsvGzSchema.tables.find((t) => t.name === "data")?.rowCount, 2);
+      const escapedTsvGz = tsvGzPath.replace(/'/g, "''");
+      const qualifyGz = await tsvGzProvider.runQuery(
+        `SELECT row_number() OVER () - 1 AS _row, "city", * EXCLUDE ("city") FROM read_csv_auto('${escapedTsvGz}', delim = '\\t') QUALIFY _row IN (0);`
+      );
+      assert.equal(qualifyGz.rows.length, 1);
+      assert.equal(qualifyGz.rows[0][1], "berlin");
+      tsvGzProvider.dispose();
+      console.log("PASS tsv.gz (2 rows + QUALIFY SQL)");
+
+      const jsonlGzPath = join(workDir, "sample.jsonl.gz");
+      writeFileSync(
+        jsonlGzPath,
+        gzipSync(
+          Buffer.from(
+            '{"id":1,"city":"berlin"}\n{"id":2,"city":"paris"}\n',
+            "utf8"
+          )
+        )
+      );
+      const jsonlGzProvider = new DuckDBProvider(jsonlGzPath);
+      await jsonlGzProvider.connect();
+      const jsonlGzSchema = await jsonlGzProvider.getSchema();
+      assert.equal(jsonlGzSchema.tables.find((t) => t.name === "data")?.rowCount, 2);
+      const jsonlGzData = await jsonlGzProvider.getTableData("data", 0);
+      assert.equal(jsonlGzData.rows[0][1], "berlin");
+      jsonlGzProvider.dispose();
+      console.log("PASS jsonl.gz (2 rows)");
+
+      const ndjsonPath = join(workDir, "sample.ndjson");
+      writeFileSync(
+        ndjsonPath,
+        '{"id":1,"tag":"alpha"}\n{"id":2,"tag":"beta"}\n',
+        "utf8"
+      );
+      const ndjsonProvider = new DuckDBProvider(ndjsonPath);
+      await ndjsonProvider.connect();
+      const ndjsonData = await ndjsonProvider.getTableData("data", 0);
+      assert.equal(ndjsonData.rows[1][1], "beta");
+      ndjsonProvider.dispose();
+      console.log("PASS ndjson (2 rows)");
     }
 
     // 4. Multi-table DuckDB file (READ_ONLY mode)

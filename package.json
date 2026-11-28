@@ -45,7 +45,8 @@
     "formats": ["duckdb", "parquet", "arrow_ipc", "csv", "tsv", "jsonl", "json"]
   },
   "activationEvents": [
-    "onCustomEditor:dripview.dataViewer"
+    "onCustomEditor:dripview.dataViewer",
+    "onCustomEditor:dripview.textDataViewer"
   ],
   "contributes": {
     "customEditors": [
@@ -59,9 +60,26 @@
           { "filenamePattern": "*.arrow" },
           { "filenamePattern": "*.arrows" },
           { "filenamePattern": "*.ipc" },
-          { "filenamePattern": "*.feather" }
+          { "filenamePattern": "*.feather" },
+          { "filenamePattern": "*.csv.gz" },
+          { "filenamePattern": "*.tsv.gz" },
+          { "filenamePattern": "*.jsonl.gz" },
+          { "filenamePattern": "*.ndjson.gz" },
+          { "filenamePattern": "*.json.gz" }
         ],
         "priority": "default"
+      },
+      {
+        "viewType": "dripview.textDataViewer",
+        "displayName": "DripView — DuckDB & Data Viewer",
+        "selector": [
+          { "filenamePattern": "*.csv" },
+          { "filenamePattern": "*.tsv" },
+          { "filenamePattern": "*.jsonl" },
+          { "filenamePattern": "*.ndjson" },
+          { "filenamePattern": "*.json" }
+        ],
+        "priority": "option"
       }
     ],
     "commands": [
@@ -78,7 +96,7 @@
       "explorer/context": [
         {
           "command": "dripview.openFile",
-          "when": "resourceExtname == .db || resourceExtname == .duckdb || resourceExtname == .ddb || resourceExtname == .csv || resourceExtname == .tsv || resourceExtname == .parquet || resourceExtname == .arrow || resourceExtname == .arrows || resourceExtname == .ipc || resourceExtname == .feather || resourceExtname == .json || resourceExtname == .jsonl || resourceExtname == .ndjson",
+          "when": "resourceExtname == .db || resourceExtname == .duckdb || resourceExtname == .ddb || resourceExtname == .csv || resourceExtname == .tsv || resourceExtname == .parquet || resourceExtname == .arrow || resourceExtname == .arrows || resourceExtname == .ipc || resourceExtname == .feather || resourceExtname == .json || resourceExtname == .jsonl || resourceExtname == .ndjson || resourceFilename =~ /\\.(csv|tsv|json|jsonl|ndjson)\\.gz$/i",
           "group": "navigation"
         }
       ]

@@ -10,6 +10,7 @@ export class DripViewEditorProvider
   implements vscode.CustomReadonlyEditorProvider<DripViewDocument>
 {
   static readonly viewType = "dripview.dataViewer";
+  static readonly textViewType = "dripview.textDataViewer";
 
   constructor(private readonly context: vscode.ExtensionContext) {}
 

@@ -15,13 +15,14 @@ Forked from [caioricciuti/vs-duckdb-viewer](https://github.com/caioricciuti/vs-d
 
 ## Features
 
-- **Auto-open** — `.parquet`, `.duckdb`, `.ddb`, `.arrow`, `.arrows`, `.ipc`, and `.feather` files open directly in DripView on click/double-click
-- **Multi-format support** — DuckDB databases (`.duckdb`, `.ddb`, `.db`), Parquet, Arrow IPC / Feather (via DuckDB `nanoarrow` extension), CSV, TSV, JSON, JSONL, and NDJSON
+- **Auto-open** — `.parquet`, `.duckdb`, `.ddb`, `.arrow`, `.arrows`, `.ipc`, `.feather`, and gzipped data files (`.csv.gz`, `.tsv.gz`, `.jsonl.gz`, `.ndjson.gz`, `.json.gz`) open directly in DripView on click/double-click
+- **Optional plain-text viewer** — Plain-text data files (`.csv`, `.tsv`, `.jsonl`, `.ndjson`, `.json`) register DripView in VS Code's **Open With…** / **Reopen Editor With…** menu without overriding your default text editor
+- **Multi-format support** — DuckDB databases (`.duckdb`, `.ddb`, `.db`), Parquet, Arrow IPC / Feather (via DuckDB `nanoarrow` extension), CSV, TSV, JSON, JSONL, and NDJSON (plain or `.gz`)
 - **Right-click opener** — Right-click any supported file → **Open with DripView**
 - **SQL editor** — CodeMirror 6 with syntax highlighting, bracket matching, search, and DuckDB autocomplete
 - **Visual query builder** — Build `SELECT`, `WHERE`, `GROUP BY`, `ORDER BY`, and `LIMIT` queries visually
 - **Schema tree** — Expandable sidebar showing tables, columns, types, and row counts
-- **Attach files** — Join multiple CSV, TSV, Parquet, Arrow, or JSON files together in SQL
+- **Attach files** — Join multiple CSV, TSV, Parquet, Arrow, JSON, or `.gz` data files together in SQL
 - **Data profiling & DESCRIBE** — One-click `SUMMARIZE` and `DESCRIBE`
 - **Charts & Snapshot Diff** — Bar/line/scatter SVG charts and snapshot comparison
 - **Export & copy** — Save query results to CSV, Parquet, or JSON on disk, or copy as CSV/JSON
@@ -29,7 +30,7 @@ Forked from [caioricciuti/vs-duckdb-viewer](https://github.com/caioricciuti/vs-d
 
 > **Note on Arrow/Feather files:** Opening `.arrow`, `.arrows`, `.ipc`, or `.feather` files lazily runs `LOAD nanoarrow` (installing DuckDB's `nanoarrow` community extension on first use, which requires internet access once and is cached locally afterward).
 >
-> **Format outlook:** Planned additions include SQLite (`.sqlite`, `.sqlite3`) and gzip-compressed tabular files (`.csv.gz`, `.tsv.gz`, `.jsonl.gz`).
+> **Format outlook:** Planned additions include SQLite (`.sqlite`, `.sqlite3`).
 
 ## Install
 

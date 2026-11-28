@@ -1,6 +1,6 @@
 import * as vscode from "vscode";
 import * as path from "path";
-import { DuckDBProvider, quoteIdent } from "./duckdbProvider";
+import { DuckDBProvider, quoteIdent, stripDataExtension } from "./duckdbProvider";
 import {
   ATTACHABLE_DATA_EXTENSIONS,
   PAGE_SIZE,
@@ -236,7 +236,7 @@ export class DripViewSession implements vscode.Disposable {
           const saveUri = await vscode.window.showSaveDialog({
             filters: filterMap[format],
             defaultUri: vscode.Uri.file(
-              this.filePath.replace(/\.[^.]+$/, `_export.${format}`)
+              `${stripDataExtension(this.filePath)}_export.${format}`
             ),
           });
           if (!saveUri) break;
@@ -266,7 +266,7 @@ export class DripViewSession implements vscode.Disposable {
             await this.webview.postMessage({
               type: "error",
               message:
-                "Attach is only supported when viewing data files (CSV, TSV, Parquet, Arrow, JSON).",
+                "Attach is only supported when viewing data files (CSV, TSV, Parquet, Arrow, JSON, and .gz).",
             });
             break;
           }
@@ -280,7 +280,7 @@ export class DripViewSession implements vscode.Disposable {
           });
           if (!files || files.length === 0) break;
           const attachPath = files[0].fsPath;
-          const alias = path.basename(attachPath).replace(/\.[^.]+$/, "");
+          const alias = stripDataExtension(path.basename(attachPath));
           await this.provider.attachFile(attachPath, alias);
           const updatedSchema = await this.provider.getSchema();
           this.cachedSchema = updatedSchema;
@@ -345,7 +345,7 @@ export function getViewerHtml(
       <div class="sidebar-header">
         <span class="sidebar-title">Schema</span>
         <div class="sidebar-header-actions">
-          <button class="icon-btn" id="attach-file-btn" title="Attach a data file (CSV, TSV, Parquet, Arrow, JSON)">
+          <button class="icon-btn" id="attach-file-btn" title="Attach a data file (CSV, TSV, Parquet, Arrow, JSON, .gz)">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M12 5v14"/><path d="M5 12h14"/>
             </svg>

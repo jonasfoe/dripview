@@ -36,6 +36,7 @@ export const SUPPORTED_DATA_EXTENSIONS = [
   "json",
   "jsonl",
   "ndjson",
+  "gz",
 ] as const;
 
 export const ATTACHABLE_DATA_EXTENSIONS = [
@@ -49,6 +50,7 @@ export const ATTACHABLE_DATA_EXTENSIONS = [
   "json",
   "jsonl",
   "ndjson",
+  "gz",
 ] as const;
 
 export interface DeepLinkTarget {

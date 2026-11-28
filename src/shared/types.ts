@@ -26,6 +26,8 @@ export const SUPPORTED_DATA_EXTENSIONS = [
   "db",
   "duckdb",
   "ddb",
+  "sqlite",
+  "sqlite3",
   "csv",
   "tsv",
   "parquet",
@@ -79,6 +81,8 @@ export interface ExtensionMessage {
   sortColumn?: string;
   sortDir?: SortDir;
   format?: string;
+  column?: string;
+  value?: string;
 }
 
 export interface QueryResultMsg {
@@ -116,9 +120,15 @@ export interface ExportCompleteMsg {
   path: string;
 }
 
+export interface CapabilitiesMsg {
+  type: "capabilities";
+  hasDripGrep: boolean;
+}
+
 export type WebviewIncomingMessage =
   | QueryResultMsg
   | SchemaLoadedMsg
   | HistoryLoadedMsg
   | ErrorMsg
-  | ExportCompleteMsg;
+  | ExportCompleteMsg
+  | CapabilitiesMsg;

@@ -1,7 +1,7 @@
 {
   "name": "dripview",
   "displayName": "DripView — DuckDB & Data Viewer",
-  "description": "Browse and query DuckDB, Parquet, Arrow/Feather, CSV, TSV, and JSON files directly inside VS Code",
+  "description": "Browse and query DuckDB, SQLite, Parquet, Arrow/Feather, CSV, TSV, and JSON files directly inside VS Code",
   "version": "0.1.0",
   "publisher": "dripgrep",
   "license": "MIT",
@@ -23,6 +23,7 @@
   ],
   "keywords": [
     "duckdb",
+    "sqlite",
     "parquet",
     "tsv",
     "arrow",
@@ -42,7 +43,7 @@
   "dataViewerDeepLink": {
     "version": 1,
     "command": "dripview.openAt",
-    "formats": ["duckdb", "parquet", "arrow_ipc", "csv", "tsv", "jsonl", "json"]
+    "formats": ["duckdb", "sqlite", "parquet", "arrow_ipc", "csv", "tsv", "jsonl", "json"]
   },
   "activationEvents": [
     "onCustomEditor:dripview.dataViewer",
@@ -57,6 +58,8 @@
           { "filenamePattern": "*.parquet" },
           { "filenamePattern": "*.duckdb" },
           { "filenamePattern": "*.ddb" },
+          { "filenamePattern": "*.sqlite" },
+          { "filenamePattern": "*.sqlite3" },
           { "filenamePattern": "*.arrow" },
           { "filenamePattern": "*.arrows" },
           { "filenamePattern": "*.ipc" },
@@ -96,7 +99,7 @@
       "explorer/context": [
         {
           "command": "dripview.openFile",
-          "when": "resourceExtname == .db || resourceExtname == .duckdb || resourceExtname == .ddb || resourceExtname == .csv || resourceExtname == .tsv || resourceExtname == .parquet || resourceExtname == .arrow || resourceExtname == .arrows || resourceExtname == .ipc || resourceExtname == .feather || resourceExtname == .json || resourceExtname == .jsonl || resourceExtname == .ndjson || resourceFilename =~ /\\.(csv|tsv|json|jsonl|ndjson)\\.gz$/i",
+          "when": "resourceExtname == .db || resourceExtname == .duckdb || resourceExtname == .ddb || resourceExtname == .sqlite || resourceExtname == .sqlite3 || resourceExtname == .csv || resourceExtname == .tsv || resourceExtname == .parquet || resourceExtname == .arrow || resourceExtname == .arrows || resourceExtname == .ipc || resourceExtname == .feather || resourceExtname == .json || resourceExtname == .jsonl || resourceExtname == .ndjson || resourceFilename =~ /\\.(csv|tsv|json|jsonl|ndjson)\\.gz$/i",
           "group": "navigation"
         }
       ]

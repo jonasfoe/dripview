@@ -166,6 +166,12 @@ export class DripViewSession implements vscode.Disposable {
       switch (msg.type) {
         case "ready": {
           this.webviewReady = true;
+          await this.webview.postMessage({
+            type: "capabilities",
+            hasDripGrep: Boolean(
+              vscode.extensions.getExtension("dripgrep.dripgrep")
+            ),
+          });
           await this.sendInitialState();
           break;
         }
@@ -288,6 +294,21 @@ export class DripViewSession implements vscode.Disposable {
             type: "schemaLoaded",
             schema: updatedSchema,
           });
+          break;
+        }
+        case "searchInDripGrep": {
+          const column = msg.column?.trim();
+          if (!column) break;
+          try {
+            await vscode.commands.executeCommand("dripgrep.searchWhere", {
+              column,
+              value: msg.value ?? "",
+            });
+          } catch {
+            void vscode.window.showInformationMessage(
+              "Install DripGrep (dripgrep.dripgrep) to search column:value across your workspace datasets."
+            );
+          }
           break;
         }
       }
@@ -544,6 +565,7 @@ export function getViewerHtml(
       <div class="cell-preview-header">
         <span id="cell-preview-title"></span>
         <div class="cell-preview-actions">
+          <button class="btn btn-secondary btn-sm" id="cell-preview-search" style="display:none" title="Search column:value across workspace datasets in DripGrep">Search in DripGrep</button>
           <button class="btn btn-secondary btn-sm" id="cell-preview-copy">Copy</button>
           <button class="icon-btn" id="cell-preview-close" title="Close">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">

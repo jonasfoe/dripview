@@ -15,9 +15,9 @@ Forked from [caioricciuti/vs-duckdb-viewer](https://github.com/caioricciuti/vs-d
 
 ## Features
 
-- **Auto-open** — `.parquet`, `.duckdb`, `.ddb`, `.arrow`, `.arrows`, `.ipc`, `.feather`, and gzipped data files (`.csv.gz`, `.tsv.gz`, `.jsonl.gz`, `.ndjson.gz`, `.json.gz`) open directly in DripView on click/double-click
+- **Auto-open** — `.parquet`, `.duckdb`, `.ddb`, `.sqlite`, `.sqlite3`, `.arrow`, `.arrows`, `.ipc`, `.feather`, and gzipped data files (`.csv.gz`, `.tsv.gz`, `.jsonl.gz`, `.ndjson.gz`, `.json.gz`) open directly in DripView on click/double-click
 - **Optional plain-text viewer** — Plain-text data files (`.csv`, `.tsv`, `.jsonl`, `.ndjson`, `.json`) register DripView in VS Code's **Open With…** / **Reopen Editor With…** menu without overriding your default text editor
-- **Multi-format support** — DuckDB databases (`.duckdb`, `.ddb`, `.db`), Parquet, Arrow IPC / Feather (via DuckDB `nanoarrow` extension), CSV, TSV, JSON, JSONL, and NDJSON (plain or `.gz`)
+- **Multi-format support** — DuckDB databases (`.duckdb`, `.ddb`, `.db`), SQLite databases (`.sqlite`, `.sqlite3`, and magic-byte-sniffed `.db` via DuckDB's `sqlite` extension), Parquet, Arrow IPC / Feather (via DuckDB `nanoarrow` extension), CSV, TSV, JSON, JSONL, and NDJSON (plain or `.gz`)
 - **Right-click opener** — Right-click any supported file → **Open with DripView**
 - **SQL editor** — CodeMirror 6 with syntax highlighting, bracket matching, search, and DuckDB autocomplete
 - **Visual query builder** — Build `SELECT`, `WHERE`, `GROUP BY`, `ORDER BY`, and `LIMIT` queries visually
@@ -27,10 +27,9 @@ Forked from [caioricciuti/vs-duckdb-viewer](https://github.com/caioricciuti/vs-d
 - **Charts & Snapshot Diff** — Bar/line/scatter SVG charts and snapshot comparison
 - **Export & copy** — Save query results to CSV, Parquet, or JSON on disk, or copy as CSV/JSON
 - **Deep-link API (`dripview.openAt` / `dataViewerDeepLink` v1)** — Programmatically open a file at a specific table, row, set of rows, column, or SQL filter (declared in `package.json` for automatic discovery by DripGrep and other tools)
+- **DripGrep trace action** — When **DripGrep** (`dripgrep.dripgrep`) is installed, right-clicking a grid cell or opening the cell inspect popout offers **Search `<column>:<value>` in DripGrep** (`dripgrep.searchWhere`)
 
-> **Note on Arrow/Feather files:** Opening `.arrow`, `.arrows`, `.ipc`, or `.feather` files lazily runs `LOAD nanoarrow` (installing DuckDB's `nanoarrow` community extension on first use, which requires internet access once and is cached locally afterward).
->
-> **Format outlook:** Planned additions include SQLite (`.sqlite`, `.sqlite3`).
+> **Note on Arrow & SQLite extensions:** Opening Arrow/Feather files lazily runs `LOAD nanoarrow` (`FROM community`), and opening SQLite files lazily runs `LOAD sqlite`. First use requires internet access once to download the DuckDB extension, which is cached locally afterward.
 
 ## Install
 

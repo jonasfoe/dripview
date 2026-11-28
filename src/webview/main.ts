@@ -24,6 +24,9 @@ let schemaTables: SchemaTable[] = [];
 let lastExecutedSql: string | null = null;
 let highlightRow: number | null = null;
 let highlightColumn: string | null = null;
+let hasDripGrep = false;
+let previewColumn: string | null = null;
+let previewRawValue: string | null = null;
 
 // ─── Query Builder State ───
 let builderMode = false;
@@ -72,6 +75,7 @@ const loading = $("loading");
 const cellPreview = $("cell-preview");
 const cellPreviewTitle = $("cell-preview-title");
 const cellPreviewBody = $("cell-preview-body");
+const cellPreviewSearchBtn = $("cell-preview-search") as HTMLButtonElement;
 const historyDropdown = $("history-dropdown");
 
 // New feature elements
@@ -116,6 +120,9 @@ const editor: EditorController = createEditor($("query-editor"), {
 // ─── Message handler ───
 bridge.onMessage((msg: WebviewIncomingMessage) => {
   switch (msg.type) {
+    case "capabilities":
+      hasDripGrep = msg.hasDripGrep;
+      break;
     case "schemaLoaded":
       schemaTables = msg.schema.tables;
       renderSchemaTree();
@@ -236,6 +243,15 @@ $("cell-preview-copy").addEventListener("click", () => {
 });
 cellPreview.addEventListener("click", (e) => {
   if (e.target === cellPreview) cellPreview.style.display = "none";
+});
+cellPreviewSearchBtn.addEventListener("click", () => {
+  if (!previewColumn || previewRawValue === null) return;
+  cellPreview.style.display = "none";
+  bridge.postMessage({
+    type: "searchInDripGrep",
+    column: previewColumn,
+    value: previewRawValue,
+  });
 });
 
 // ─── Mode toggle ───
@@ -745,37 +761,149 @@ function initSortHeaders(): void {
   });
 }
 
-// ─── Cell preview ───
+// ─── Cell preview & context menu ───
+
+function canSearchCell(col: ColumnInfo | undefined, value: unknown): boolean {
+  return (
+    hasDripGrep &&
+    Boolean(col?.name) &&
+    col!.name !== "_row" &&
+    value !== null &&
+    value !== undefined
+  );
+}
+
+function openCellPreview(ri: number, ci: number): void {
+  const value = currentRows[ri]?.[ci];
+  const col = currentColumns[ci];
+
+  cellPreviewTitle.textContent = col ? `${col.name} (${col.type})` : "";
+
+  const isNull = value === null || value === undefined;
+  const rawValue = isNull ? null : String(value);
+  previewColumn = col?.name ?? null;
+  previewRawValue = rawValue;
+
+  if (canSearchCell(col, value) && col && rawValue !== null) {
+    cellPreviewSearchBtn.style.display = "";
+    cellPreviewSearchBtn.title = `Search ${col.name}:${rawValue} in DripGrep`;
+  } else {
+    cellPreviewSearchBtn.style.display = "none";
+  }
+
+  let displayValue = rawValue ?? "NULL";
+  if (displayValue.startsWith("{") || displayValue.startsWith("[")) {
+    try {
+      displayValue = JSON.stringify(JSON.parse(displayValue), null, 2);
+    } catch {
+      // not JSON
+    }
+  }
+
+  cellPreviewBody.textContent = displayValue;
+  cellPreview.style.display = "flex";
+  ($("cell-preview-close") as HTMLElement).focus();
+}
+
+function showCellContextMenu(e: MouseEvent, ri: number, ci: number): void {
+  closeContextMenu();
+  const value = currentRows[ri]?.[ci];
+  const col = currentColumns[ci];
+  const isNull = value === null || value === undefined;
+  const rawValue = isNull ? "NULL" : String(value);
+
+  const menu = document.createElement("div");
+  menu.className = "context-menu";
+  menu.style.left = Math.max(4, Math.min(e.clientX, window.innerWidth - 250)) + "px";
+  menu.style.top = Math.max(4, Math.min(e.clientY, window.innerHeight - 150)) + "px";
+
+  const copyValItem = document.createElement("button");
+  copyValItem.className = "dropdown-item";
+  copyValItem.textContent = "Copy value";
+  copyValItem.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    closeContextMenu();
+    void navigator.clipboard.writeText(rawValue);
+  });
+  menu.appendChild(copyValItem);
+
+  if (col?.name && !isNull) {
+    const copyPairItem = document.createElement("button");
+    copyPairItem.className = "dropdown-item";
+    copyPairItem.textContent = "Copy column:value";
+    copyPairItem.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      closeContextMenu();
+      void navigator.clipboard.writeText(`${col.name}:${rawValue}`);
+    });
+    menu.appendChild(copyPairItem);
+  }
+
+  const inspectItem = document.createElement("button");
+  inspectItem.className = "dropdown-item";
+  inspectItem.textContent = "Inspect value";
+  inspectItem.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    closeContextMenu();
+    openCellPreview(ri, ci);
+  });
+  menu.appendChild(inspectItem);
+
+  if (canSearchCell(col, value) && col) {
+    const sep = document.createElement("div");
+    sep.className = "dropdown-separator";
+    menu.appendChild(sep);
+
+    const preview =
+      rawValue.length > 24 ? rawValue.slice(0, 24) + "…" : rawValue;
+    const searchItem = document.createElement("button");
+    searchItem.className = "dropdown-item";
+    searchItem.textContent = `Search ${col.name}:${preview} in DripGrep`;
+    searchItem.title = `Search ${col.name}:${rawValue} across workspace datasets in DripGrep`;
+    searchItem.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      closeContextMenu();
+      bridge.postMessage({
+        type: "searchInDripGrep",
+        column: col.name,
+        value: rawValue,
+      });
+    });
+    menu.appendChild(searchItem);
+  }
+
+  document.body.appendChild(menu);
+
+  setTimeout(() => {
+    const close = () => {
+      closeContextMenu();
+      document.removeEventListener("click", close);
+    };
+    document.addEventListener("click", close);
+  }, 0);
+}
 
 function initCellClick(): void {
-  dataGrid.querySelector("tbody")?.addEventListener("click", (e) => {
+  const tbody = dataGrid.querySelector("tbody");
+  if (!tbody) return;
+
+  tbody.addEventListener("click", (e) => {
     const td = (e.target as HTMLElement).closest(".cell-clickable") as HTMLElement | null;
     if (!td) return;
-
     const ri = parseInt(td.getAttribute("data-row") ?? "0");
     const ci = parseInt(td.getAttribute("data-col") ?? "0");
-    const value = currentRows[ri]?.[ci];
-    const col = currentColumns[ci];
+    openCellPreview(ri, ci);
+  });
 
-    cellPreviewTitle.textContent = col ? `${col.name} (${col.type})` : "";
-
-    let displayValue =
-      value === null || value === undefined ? "NULL" : String(value);
-
-    if (
-      displayValue.startsWith("{") ||
-      displayValue.startsWith("[")
-    ) {
-      try {
-        displayValue = JSON.stringify(JSON.parse(displayValue), null, 2);
-      } catch {
-        // not JSON
-      }
-    }
-
-    cellPreviewBody.textContent = displayValue;
-    cellPreview.style.display = "flex";
-    ($("cell-preview-close") as HTMLElement).focus();
+  tbody.addEventListener("contextmenu", (e) => {
+    const me = e as MouseEvent;
+    const td = (me.target as HTMLElement).closest(".cell-clickable") as HTMLElement | null;
+    if (!td) return;
+    me.preventDefault();
+    me.stopPropagation();
+    const ri = parseInt(td.getAttribute("data-row") ?? "0");
+    const ci = parseInt(td.getAttribute("data-col") ?? "0");
+    showCellContextMenu(me, ri, ci);
   });
 }
 

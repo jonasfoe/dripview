@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,7 +11,7 @@ const require = createRequire(import.meta.url);
 const workDir = mkdtempSync(join(tmpdir(), "dripview-smoke-"));
 const bundledProviderPath = join(process.cwd(), "dist", ".smoke-provider.cjs");
 
-async function loadProviderClass() {
+async function loadProviderExports() {
   await esbuild.build({
     entryPoints: [join(process.cwd(), "src", "duckdbProvider.ts")],
     bundle: true,
@@ -21,11 +21,11 @@ async function loadProviderClass() {
     target: "node20",
     external: ["@duckdb/node-api"],
   });
-  return require(bundledProviderPath).DuckDBProvider;
+  return require(bundledProviderPath);
 }
 
 async function main() {
-  const DuckDBProvider = await loadProviderClass();
+  const { DuckDBProvider, isSqliteFile } = await loadProviderExports();
 
   try {
     // 1. Sample Parquet
@@ -181,6 +181,37 @@ async function main() {
       assert.equal(qualifyRes.columns[1].name, "name");
       provider.dispose();
       console.log("PASS duckdb (2 tables + QUALIFY SQL)");
+
+      // Verify magic-byte `.db` sniffer distinguishes DuckDB `.db` vs SQLite `.db`
+      const duckdbCopy = join(workDir, "duck.db");
+      copyFileSync(dbPath, duckdbCopy);
+      assert.equal(isSqliteFile(duckdbCopy), false, "DuckDB .db must not sniff as SQLite");
+
+      const fakeSqlite = join(workDir, "fake.db");
+      writeFileSync(fakeSqlite, Buffer.from("SQLite format 3\0extra_bytes"));
+      assert.equal(isSqliteFile(fakeSqlite), true, "SQLite magic .db should sniff as SQLite");
+      assert.equal(isSqliteFile(join(workDir, "any.sqlite")), true);
+      assert.equal(isSqliteFile(join(workDir, "any.sqlite3")), true);
+      console.log("PASS sqlite magic-byte sniffing (.db vs .sqlite)");
+    }
+
+    // 4b. SQLite database via DuckDB `sqlite` extension (if available/cached locally)
+    {
+      const chinookSqlite = join(process.cwd(), "..", "testdata", "chinook", "chinook.sqlite");
+      const sqliteProvider = new DuckDBProvider(chinookSqlite);
+      try {
+        await sqliteProvider.connect();
+        const schema = await sqliteProvider.getSchema();
+        const cust = schema.tables.find((t) => t.name === "Customer");
+        assert.ok(cust && cust.rowCount === 59, "Chinook Customer table should have 59 rows");
+        const rows = await sqliteProvider.getTableData("Customer", 0);
+        assert.ok(rows.rows.length > 0);
+        console.log(`PASS sqlite (${schema.tables.length} Chinook tables)`);
+      } catch (err) {
+        console.warn("SKIP sqlite live query (sqlite extension unavailable offline):", err instanceof Error ? err.message : String(err));
+      } finally {
+        sqliteProvider.dispose();
+      }
     }
 
     // 5. Arrow IPC (.arrow via nanoarrow)

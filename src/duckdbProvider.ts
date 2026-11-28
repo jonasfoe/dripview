@@ -1,3 +1,4 @@
+import * as fs from "fs";
 import {
   DuckDBInstance,
   DuckDBConnection,
@@ -95,6 +96,34 @@ function readerFn(filePath: string): string {
   }
 }
 
+const SQLITE_MAGIC = Buffer.from("SQLite format 3\0", "ascii");
+
+/**
+ * Return `true` if `filePath` is a SQLite database (`.sqlite`/`.sqlite3`, or `.db`
+ * whose first 16 bytes match SQLite's header magic rather than DuckDB's format).
+ */
+export function isSqliteFile(filePath: string): boolean {
+  const lower = filePath.toLowerCase();
+  if (lower.endsWith(".sqlite") || lower.endsWith(".sqlite3")) {
+    return true;
+  }
+  if (!lower.endsWith(".db")) {
+    return false;
+  }
+  try {
+    const fd = fs.openSync(filePath, "r");
+    try {
+      const buf = Buffer.alloc(16);
+      const bytesRead = fs.readSync(fd, buf, 0, 16, 0);
+      return bytesRead === 16 && buf.equals(SQLITE_MAGIC);
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return false;
+  }
+}
+
 export function quoteIdent(name: string): string {
   return `"${name.replace(/"/g, '""')}"`;
 }
@@ -103,12 +132,15 @@ export class DuckDBProvider {
   private instance: DuckDBInstance | null = null;
   private connection: DuckDBConnection | null = null;
   private arrowLoaded = false;
+  private sqliteLoaded = false;
   readonly filePath: string;
   private isDataFileMode: boolean;
+  private isSqliteMode: boolean;
 
   constructor(filePath: string) {
     this.filePath = filePath;
     this.isDataFileMode = isDataFile(filePath);
+    this.isSqliteMode = !this.isDataFileMode && isSqliteFile(filePath);
   }
 
   async connect(): Promise<void> {
@@ -122,6 +154,15 @@ export class DuckDBProvider {
       await this.connection.run(
         `CREATE OR REPLACE VIEW data AS SELECT * FROM ${readerFn(this.filePath)}('${escaped}')`
       );
+    } else if (this.isSqliteMode) {
+      this.instance = await DuckDBInstance.create();
+      this.connection = await this.instance.connect();
+      await this.ensureSqliteExtension();
+      const escaped = this.filePath.replace(/'/g, "''");
+      await this.connection.run(
+        `ATTACH '${escaped}' AS sqlite_db (TYPE sqlite, READ_ONLY)`
+      );
+      await this.connection.run("USE sqlite_db");
     } else {
       this.instance = await DuckDBInstance.create(this.filePath, {
         access_mode: "READ_ONLY",
@@ -142,6 +183,7 @@ export class DuckDBProvider {
       SELECT table_name, column_name, data_type
       FROM information_schema.columns
       WHERE table_schema = 'main'
+        AND table_catalog = current_database()
       ORDER BY table_name, ordinal_position
     `);
     const colRows = colReader.getRows();
@@ -233,6 +275,7 @@ export class DuckDBProvider {
     this.connection = null;
     this.instance = null;
     this.arrowLoaded = false;
+    this.sqliteLoaded = false;
   }
 
   get canAttachFiles(): boolean {
@@ -273,6 +316,28 @@ export class DuckDBProvider {
       const detail = err instanceof Error ? err.message : String(err);
       throw new Error(
         `Failed to load DuckDB 'nanoarrow' extension for Arrow/Feather files (first open requires internet access to download it): ${detail}`
+      );
+    }
+  }
+
+  private async ensureSqliteExtension(): Promise<void> {
+    if (this.sqliteLoaded) return;
+    this.assertConnected();
+    try {
+      await this.connection!.run("LOAD sqlite");
+      this.sqliteLoaded = true;
+      return;
+    } catch {
+      // Not yet installed locally — try installing official DuckDB sqlite extension.
+    }
+    try {
+      await this.connection!.run("INSTALL sqlite");
+      await this.connection!.run("LOAD sqlite");
+      this.sqliteLoaded = true;
+    } catch (err: unknown) {
+      const detail = err instanceof Error ? err.message : String(err);
+      throw new Error(
+        `Failed to load DuckDB 'sqlite' extension for SQLite files (first open requires internet access to download it): ${detail}`
       );
     }
   }

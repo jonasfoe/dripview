@@ -41,7 +41,7 @@ export class DripViewEditorProvider
     const session = new DripViewSession(
       this.context,
       webviewPanel.webview,
-      document.uri.fsPath
+      document.uri
     );
 
     webviewPanel.onDidDispose(() => {

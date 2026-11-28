@@ -51,6 +51,7 @@
       "duckdb",
       "sqlite",
       "xlsx",
+      "mysql",
       "parquet",
       "arrow_ipc",
       "csv",
@@ -158,6 +159,17 @@
           "group": "navigation"
         }
       ]
+    },
+    "configuration": {
+      "title": "DripView",
+      "properties": {
+        "dripview.remoteEngine": {
+          "type": "string",
+          "enum": ["auto", "duckdb", "native"],
+          "default": "auto",
+          "description": "Engine used for remote database connections (dripdb://): 'auto' tries DuckDB ATTACH and falls back to the connection provider's native driver if unavailable."
+        }
+      }
     }
   },
   "scripts": {

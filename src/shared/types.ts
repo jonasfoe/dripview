@@ -72,6 +72,11 @@ export interface DeepLinkTarget {
     isRegex?: boolean;
     caseSensitive?: boolean;
   };
+  where?: {
+    column: string;
+    value: string;
+    matchCase?: boolean;
+  };
   sql?: string;
 }
 

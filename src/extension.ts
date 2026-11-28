@@ -9,7 +9,11 @@ export interface DripViewApi {
 }
 
 function normalizeUri(uri: vscode.Uri | string): vscode.Uri {
-  return typeof uri === "string" ? vscode.Uri.file(uri) : uri;
+  if (typeof uri !== "string") return uri;
+  if (/^[a-z][a-z0-9+.-]+:\/\//i.test(uri)) {
+    return vscode.Uri.parse(uri);
+  }
+  return vscode.Uri.file(uri);
 }
 
 export function activate(context: vscode.ExtensionContext): DripViewApi {

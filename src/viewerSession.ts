@@ -1,6 +1,8 @@
 import * as vscode from "vscode";
 import * as path from "path";
-import { DuckDBProvider, quoteIdent, stripDataExtension } from "./duckdbProvider";
+import { createProviderForUri } from "./connectionResolver";
+import type { IDataProvider } from "./dataProvider";
+import { quoteIdent, stripDataExtension } from "./duckdbProvider";
 import {
   ATTACHABLE_DATA_EXTENSIONS,
   PAGE_SIZE,
@@ -13,8 +15,44 @@ import {
 const HISTORY_KEY = "dripview.queryHistory";
 const MAX_HISTORY = 50;
 
+function quoteMysqlIdent(name: string): string {
+  return `\`${name.replace(/`/g, "``")}\``;
+}
+
+function escapeSqlStr(value: string): string {
+  return `'${value.replace(/'/g, "''")}'`;
+}
+
+function buildNativeMysqlWhereSql(
+  table: string,
+  where: { column: string; value: string; matchCase?: boolean }
+): string {
+  const qTable = quoteMysqlIdent(table);
+  const qCol = quoteMysqlIdent(where.column);
+  const rawVal = where.value;
+  const trimmed = rawVal.trim();
+  const hasGlob = rawVal.includes("*") || rawVal.includes("?");
+
+  let pred: string;
+  if (!hasGlob && /^-?\d+(?:\.\d+)?$/.test(trimmed)) {
+    pred = `${qCol} = ${trimmed}`;
+  } else if (hasGlob) {
+    const likePat = rawVal
+      .replace(/\\/g, "\\\\")
+      .replace(/%/g, "\\%")
+      .replace(/_/g, "\\_")
+      .replace(/\*/g, "%")
+      .replace(/\?/g, "_");
+    pred = `${qCol} LIKE ${escapeSqlStr(likePat)} ESCAPE '\\\\'`;
+  } else {
+    pred = `${qCol} = ${escapeSqlStr(rawVal)}`;
+  }
+
+  return `SELECT * FROM ${qTable} WHERE ${pred} LIMIT 200`;
+}
+
 export class DripViewSession implements vscode.Disposable {
-  private readonly provider: DuckDBProvider;
+  private provider: IDataProvider | null = null;
   private readonly disposables: vscode.Disposable[] = [];
   private cachedSchema: SchemaInfo | null = null;
   private webviewReady = false;
@@ -25,13 +63,15 @@ export class DripViewSession implements vscode.Disposable {
   constructor(
     private readonly context: vscode.ExtensionContext,
     private readonly webview: vscode.Webview,
-    private readonly filePath: string
+    private readonly sourceUri: vscode.Uri,
+    private readonly onLabelResolved?: (label: string) => void
   ) {
-    this.provider = new DuckDBProvider(filePath);
+    const displayPath =
+      sourceUri.scheme === "file" ? sourceUri.fsPath : sourceUri.toString();
     this.webview.html = getViewerHtml(
       this.webview,
       this.context.extensionUri,
-      this.filePath
+      displayPath
     );
     this.webview.onDidReceiveMessage(
       (msg: ExtensionMessage) => this.handleMessage(msg),
@@ -44,7 +84,10 @@ export class DripViewSession implements vscode.Disposable {
     this.pendingTarget = initialTarget;
     this.initError = null;
     try {
+      this.provider?.dispose();
+      this.provider = await createProviderForUri(this.sourceUri);
       await this.provider.connect();
+      this.onLabelResolved?.(this.provider.sourceLabel);
       this.cachedSchema = await this.provider.getSchema();
     } catch (err: unknown) {
       this.initError = err instanceof Error ? err.message : String(err);
@@ -77,6 +120,7 @@ export class DripViewSession implements vscode.Disposable {
   }
 
   async applyTarget(target: DeepLinkTarget): Promise<void> {
+    if (!this.provider) return;
     try {
       if (target.filterSql) {
         this.addToHistory(target.filterSql);
@@ -94,6 +138,19 @@ export class DripViewSession implements vscode.Disposable {
         this.cachedSchema = await this.provider.getSchema();
       }
       const table = target.table ?? this.cachedSchema.tables[0]?.name;
+
+      if (this.provider.engineKind === "native" && table && target.where) {
+        const nativeSql = buildNativeMysqlWhereSql(table, target.where);
+        this.addToHistory(nativeSql);
+        const result = await this.provider.runQuery(nativeSql);
+        await this.webview.postMessage({
+          type: "queryResult",
+          ...result,
+          executedSql: nativeSql,
+          highlightColumn: target.column,
+        });
+        return;
+      }
 
       const rowIdx =
         target.row !== undefined && target.row >= 0 ? target.row : undefined;
@@ -115,15 +172,19 @@ export class DripViewSession implements vscode.Disposable {
       }
 
       if (target.sql) {
-        this.addToHistory(target.sql);
-        const result = await this.provider.runQuery(target.sql);
-        await this.webview.postMessage({
-          type: "queryResult",
-          ...result,
-          executedSql: target.sql,
-          highlightColumn: target.column,
-        });
-        return;
+        const isDuckDbOnlySql =
+          target.sql.includes("EXCLUDE (") || target.sql.includes("QUALIFY ");
+        if (this.provider.engineKind === "duckdb" || !isDuckDbOnlySql) {
+          this.addToHistory(target.sql);
+          const result = await this.provider.runQuery(target.sql);
+          await this.webview.postMessage({
+            type: "queryResult",
+            ...result,
+            executedSql: target.sql,
+            highlightColumn: target.column,
+          });
+          return;
+        }
       }
 
       if (table && target.rows && target.rows.length > 0) {
@@ -177,6 +238,7 @@ export class DripViewSession implements vscode.Disposable {
         }
         case "getSchema":
         case "refresh": {
+          if (!this.provider) break;
           if (msg.type === "refresh") await this.provider.reconnect();
           const schema = await this.provider.getSchema();
           this.cachedSchema = schema;
@@ -187,6 +249,7 @@ export class DripViewSession implements vscode.Disposable {
           break;
         }
         case "selectTable": {
+          if (!this.provider) break;
           const result = await this.provider.getTableData(
             msg.table!,
             msg.page ?? 0,
@@ -204,6 +267,7 @@ export class DripViewSession implements vscode.Disposable {
           break;
         }
         case "runQuery": {
+          if (!this.provider) break;
           this.addToHistory(msg.sql!);
           const result = await this.provider.runQuery(msg.sql!);
           await this.webview.postMessage({
@@ -213,6 +277,10 @@ export class DripViewSession implements vscode.Disposable {
           break;
         }
         case "summarize": {
+          if (!this.provider) break;
+          if (this.provider.engineKind === "native") {
+            throw new Error("SUMMARIZE requires DuckDB engine mode.");
+          }
           const result = await this.provider.runQuery(
             `SUMMARIZE ${quoteIdent(msg.table!)}`
           );
@@ -223,9 +291,12 @@ export class DripViewSession implements vscode.Disposable {
           break;
         }
         case "describeTable": {
-          const result = await this.provider.runQuery(
-            `DESCRIBE ${quoteIdent(msg.table!)}`
-          );
+          if (!this.provider) break;
+          const descSql =
+            this.provider.engineKind === "native"
+              ? `DESCRIBE ${quoteMysqlIdent(msg.table!)}`
+              : `DESCRIBE ${quoteIdent(msg.table!)}`;
+          const result = await this.provider.runQuery(descSql);
           await this.webview.postMessage({
             type: "queryResult",
             ...result,
@@ -233,17 +304,23 @@ export class DripViewSession implements vscode.Disposable {
           break;
         }
         case "exportToFile": {
+          if (!this.provider) break;
+          if (this.provider.engineKind === "native") {
+            throw new Error("Exporting query results requires DuckDB engine mode.");
+          }
           const format = msg.format as "csv" | "parquet" | "json";
           const filterMap: Record<string, Record<string, string[]>> = {
             csv: { "CSV Files": ["csv"] },
             parquet: { "Parquet Files": ["parquet"] },
             json: { "JSON Files": ["json"] },
           };
+          const baseName =
+            this.sourceUri.scheme === "file"
+              ? stripDataExtension(this.sourceUri.fsPath)
+              : stripDataExtension(this.provider.sourceLabel);
           const saveUri = await vscode.window.showSaveDialog({
             filters: filterMap[format],
-            defaultUri: vscode.Uri.file(
-              `${stripDataExtension(this.filePath)}_export.${format}`
-            ),
+            defaultUri: vscode.Uri.file(`${baseName}_export.${format}`),
           });
           if (!saveUri) break;
           const escaped = saveUri.fsPath.replace(/'/g, "''");
@@ -268,11 +345,12 @@ export class DripViewSession implements vscode.Disposable {
           break;
         }
         case "requestAttachFile": {
+          if (!this.provider) break;
           if (!this.provider.canAttachFiles) {
             await this.webview.postMessage({
               type: "error",
               message:
-                "Attach is only supported when viewing data files (CSV, TSV, Parquet, Arrow, JSON, and .gz).",
+                "Attach is only supported when viewing data files or DuckDB-attached databases.",
             });
             break;
           }
@@ -327,7 +405,7 @@ export class DripViewSession implements vscode.Disposable {
   }
 
   dispose(): void {
-    this.provider.dispose();
+    this.provider?.dispose();
     for (const d of this.disposables) {
       d.dispose();
     }

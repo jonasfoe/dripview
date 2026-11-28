@@ -1,9 +1,11 @@
 import * as fs from "fs";
+import * as path from "path";
 import {
   DuckDBInstance,
   DuckDBConnection,
   DuckDBResultReader,
 } from "@duckdb/node-api";
+import type { IDataProvider, MysqlConnectionParams } from "./dataProvider";
 import { readXlsxSheetNames } from "./xlsxSheets";
 import {
   PAGE_SIZE,
@@ -138,14 +140,19 @@ export function quoteIdent(name: string): string {
   return `"${name.replace(/"/g, '""')}"`;
 }
 
-export class DuckDBProvider {
+export class DuckDBProvider implements IDataProvider {
   private static readonly IDLE_CLOSE_MS = 1000;
   private instance: DuckDBInstance | null = null;
   private connection: DuckDBConnection | null = null;
   private arrowLoaded = false;
   private sqliteLoaded = false;
   private excelLoaded = false;
+  private mysqlLoaded = false;
   readonly filePath: string;
+  readonly sourceLabel: string;
+  readonly sourceTooltip: string;
+  readonly engineKind = "duckdb" as const;
+  private readonly mysqlParams?: MysqlConnectionParams;
   private isDataFileMode: boolean;
   private isSqliteMode: boolean;
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
@@ -153,10 +160,24 @@ export class DuckDBProvider {
   private connectPromise: Promise<void> | null = null;
   private disposed = false;
 
-  constructor(filePath: string) {
+  constructor(filePath: string, mysqlParams?: MysqlConnectionParams) {
     this.filePath = filePath;
-    this.isDataFileMode = isDataFile(filePath);
-    this.isSqliteMode = !this.isDataFileMode && isSqliteFile(filePath);
+    this.mysqlParams = mysqlParams;
+    if (mysqlParams) {
+      this.sourceLabel = mysqlParams.name;
+      this.sourceTooltip = `${mysqlParams.user}@${mysqlParams.host}:${mysqlParams.port}/${mysqlParams.database} (DuckDB ATTACH)`;
+      this.isDataFileMode = false;
+      this.isSqliteMode = false;
+    } else {
+      this.sourceLabel = path.basename(filePath);
+      this.sourceTooltip = filePath;
+      this.isDataFileMode = isDataFile(filePath);
+      this.isSqliteMode = !this.isDataFileMode && isSqliteFile(filePath);
+    }
+  }
+
+  static forMysql(params: MysqlConnectionParams): DuckDBProvider {
+    return new DuckDBProvider(params.database, params);
   }
 
   isConnectionOpen(): boolean {
@@ -182,9 +203,9 @@ export class DuckDBProvider {
   }
 
   private scheduleIdleClose(): void {
-    // Keep in-memory data-file sessions open so attached views stay intact;
+    // Keep in-memory data-file and remote-DB sessions open so attached views stay intact;
     // release OS locks on file-backed DBs (.duckdb, .ddb, .sqlite, .sqlite3, .db).
-    if (this.isDataFileMode || this.disposed) return;
+    if (this.isDataFileMode || this.mysqlParams || this.disposed) return;
     this.clearIdleTimer();
     this.idleTimer = setTimeout(() => {
       this.idleTimer = null;
@@ -242,6 +263,26 @@ export class DuckDBProvider {
         `ATTACH '${escaped}' AS sqlite_db (TYPE sqlite, READ_ONLY)`
       );
       await this.connection.run("USE sqlite_db");
+    } else if (this.mysqlParams) {
+      this.instance = await DuckDBInstance.create();
+      this.connection = await this.instance.connect();
+      await this.ensureMysqlExtension();
+      const esc = (v: string) => v.replace(/'/g, "''");
+      const p = this.mysqlParams;
+      await this.connection.run(`
+        CREATE OR REPLACE SECRET __dripview_mysql (
+          TYPE MYSQL,
+          HOST '${esc(p.host)}',
+          PORT ${Math.floor(p.port)},
+          DATABASE '${esc(p.database)}',
+          USER '${esc(p.user)}',
+          PASSWORD '${esc(p.password)}'
+        )
+      `);
+      await this.connection.run(
+        "ATTACH '' AS mysql_db (TYPE MYSQL, SECRET __dripview_mysql, READ_ONLY)"
+      );
+      await this.connection.run("USE mysql_db");
     } else {
       this.instance = await DuckDBInstance.create(this.filePath, {
         access_mode: "READ_ONLY",
@@ -267,6 +308,7 @@ export class DuckDBProvider {
     this.arrowLoaded = false;
     this.sqliteLoaded = false;
     this.excelLoaded = false;
+    this.mysqlLoaded = false;
   }
 
   private async withConnection<T>(
@@ -290,6 +332,31 @@ export class DuckDBProvider {
 
   async getSchema(): Promise<SchemaInfo> {
     return this.withConnection(async (conn) => {
+      if (this.mysqlParams) {
+        const escapedDb = this.mysqlParams.database.replace(/'/g, "''");
+        const colReader = await conn.runAndReadAll(`
+          SELECT table_name, column_name, data_type
+          FROM information_schema.columns
+          WHERE (table_catalog = current_database() AND table_schema = '${escapedDb}')
+             OR (table_catalog = 'memory' AND table_schema = 'main')
+          ORDER BY table_name, ordinal_position
+        `);
+        const colRows = colReader.getRows();
+        const tableMap = new Map<string, SchemaColumn[]>();
+        for (const row of colRows) {
+          const tableName = row[0] as string;
+          const colName = row[1] as string;
+          const colType = row[2] as string;
+          if (!tableMap.has(tableName)) tableMap.set(tableName, []);
+          tableMap.get(tableName)!.push({ name: colName, type: colType });
+        }
+        const tables: SchemaTable[] = [];
+        for (const [name, columns] of tableMap) {
+          tables.push({ name, rowCount: -1, columns });
+        }
+        return { tables };
+      }
+
       const colReader = await conn.runAndReadAll(`
         SELECT table_name, column_name, data_type
         FROM information_schema.columns
@@ -344,16 +411,21 @@ export class DuckDBProvider {
       const countSql = `SELECT COUNT(*)::INTEGER FROM ${quotedTable}`;
 
       const start = performance.now();
-      const [dataReader, countReader] = await Promise.all([
-        conn.runAndReadAll(dataSql),
-        conn.runAndReadAll(countSql),
-      ]);
+      const dataReader = await conn.runAndReadAll(dataSql);
+      const rows = sanitizeRows(dataReader.getRowsJS());
+      let totalRows = rows.length;
+      try {
+        const countReader = await conn.runAndReadAll(countSql);
+        totalRows = Number(countReader.getRows()[0][0]);
+      } catch {
+        // Fallback to page length if remote count fails.
+      }
       const timeMs = Math.round(performance.now() - start);
 
       return {
         columns: extractColumns(dataReader),
-        rows: sanitizeRows(dataReader.getRowsJS()),
-        totalRows: Number(countReader.getRows()[0][0]),
+        rows,
+        totalRows,
         timeMs,
       };
     });
@@ -381,14 +453,14 @@ export class DuckDBProvider {
   }
 
   get canAttachFiles(): boolean {
-    return this.isDataFileMode;
+    return this.isDataFileMode || Boolean(this.mysqlParams);
   }
 
   async attachFile(filePath: string, alias: string): Promise<void> {
     this.assertConnected();
-    if (!this.isDataFileMode) {
+    if (!this.canAttachFiles) {
       throw new Error(
-        "Attach is only supported when viewing data files (CSV, TSV, XLSX, Parquet, Arrow, JSON)."
+        "Attach is only supported when viewing data files or attached remote databases."
       );
     }
     if (isArrowFile(filePath)) {
@@ -398,8 +470,11 @@ export class DuckDBProvider {
       await this.ensureExcelExtension();
     }
     const escaped = filePath.replace(/'/g, "''");
+    const targetView = this.mysqlParams
+      ? `memory.main.${quoteIdent(alias)}`
+      : quoteIdent(alias);
     await this.connection!.run(
-      `CREATE OR REPLACE VIEW ${quoteIdent(alias)} AS SELECT * FROM ${readerFn(filePath)}('${escaped}')`
+      `CREATE OR REPLACE VIEW ${targetView} AS SELECT * FROM ${readerFn(filePath)}('${escaped}')`
     );
   }
 
@@ -465,6 +540,28 @@ export class DuckDBProvider {
       const detail = err instanceof Error ? err.message : String(err);
       throw new Error(
         `Failed to load DuckDB 'excel' extension for XLSX files (first open requires internet access to download it): ${detail}`
+      );
+    }
+  }
+
+  private async ensureMysqlExtension(): Promise<void> {
+    if (this.mysqlLoaded) return;
+    this.assertConnected();
+    try {
+      await this.connection!.run("LOAD mysql");
+      this.mysqlLoaded = true;
+      return;
+    } catch {
+      // Not yet installed locally — try installing official DuckDB mysql extension.
+    }
+    try {
+      await this.connection!.run("INSTALL mysql");
+      await this.connection!.run("LOAD mysql");
+      this.mysqlLoaded = true;
+    } catch (err: unknown) {
+      const detail = err instanceof Error ? err.message : String(err);
+      throw new Error(
+        `Failed to load DuckDB 'mysql' extension (first open requires internet access to download it): ${detail}`
       );
     }
   }

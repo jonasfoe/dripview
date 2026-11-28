@@ -1,7 +1,7 @@
 {
   "name": "dripview",
   "displayName": "DripView — DuckDB & Data Viewer",
-  "description": "Browse and query DuckDB, SQLite, Parquet, Arrow/Feather, CSV, TSV, and JSON files directly inside VS Code",
+  "description": "Browse and query DuckDB, SQLite, Excel (XLSX), Parquet, Arrow/Feather, CSV, TSV, and JSON files directly inside VS Code",
   "version": "0.1.0",
   "publisher": "dripgrep",
   "license": "MIT",
@@ -24,6 +24,8 @@
   "keywords": [
     "duckdb",
     "sqlite",
+    "xlsx",
+    "excel",
     "parquet",
     "tsv",
     "arrow",
@@ -39,11 +41,23 @@
     "viewer"
   ],
   "main": "./dist/extension.js",
-  "extensionKind": ["workspace"],
+  "extensionKind": [
+    "workspace"
+  ],
   "dataViewerDeepLink": {
     "version": 1,
     "command": "dripview.openAt",
-    "formats": ["duckdb", "sqlite", "parquet", "arrow_ipc", "csv", "tsv", "jsonl", "json"]
+    "formats": [
+      "duckdb",
+      "sqlite",
+      "xlsx",
+      "parquet",
+      "arrow_ipc",
+      "csv",
+      "tsv",
+      "jsonl",
+      "json"
+    ]
   },
   "activationEvents": [
     "onCustomEditor:dripview.dataViewer",
@@ -55,20 +69,51 @@
         "viewType": "dripview.dataViewer",
         "displayName": "DripView — DuckDB & Data Viewer",
         "selector": [
-          { "filenamePattern": "*.parquet" },
-          { "filenamePattern": "*.duckdb" },
-          { "filenamePattern": "*.ddb" },
-          { "filenamePattern": "*.sqlite" },
-          { "filenamePattern": "*.sqlite3" },
-          { "filenamePattern": "*.arrow" },
-          { "filenamePattern": "*.arrows" },
-          { "filenamePattern": "*.ipc" },
-          { "filenamePattern": "*.feather" },
-          { "filenamePattern": "*.csv.gz" },
-          { "filenamePattern": "*.tsv.gz" },
-          { "filenamePattern": "*.jsonl.gz" },
-          { "filenamePattern": "*.ndjson.gz" },
-          { "filenamePattern": "*.json.gz" }
+          {
+            "filenamePattern": "*.parquet"
+          },
+          {
+            "filenamePattern": "*.duckdb"
+          },
+          {
+            "filenamePattern": "*.ddb"
+          },
+          {
+            "filenamePattern": "*.sqlite"
+          },
+          {
+            "filenamePattern": "*.sqlite3"
+          },
+          {
+            "filenamePattern": "*.xlsx"
+          },
+          {
+            "filenamePattern": "*.arrow"
+          },
+          {
+            "filenamePattern": "*.arrows"
+          },
+          {
+            "filenamePattern": "*.ipc"
+          },
+          {
+            "filenamePattern": "*.feather"
+          },
+          {
+            "filenamePattern": "*.csv.gz"
+          },
+          {
+            "filenamePattern": "*.tsv.gz"
+          },
+          {
+            "filenamePattern": "*.jsonl.gz"
+          },
+          {
+            "filenamePattern": "*.ndjson.gz"
+          },
+          {
+            "filenamePattern": "*.json.gz"
+          }
         ],
         "priority": "default"
       },
@@ -76,11 +121,21 @@
         "viewType": "dripview.textDataViewer",
         "displayName": "DripView — DuckDB & Data Viewer",
         "selector": [
-          { "filenamePattern": "*.csv" },
-          { "filenamePattern": "*.tsv" },
-          { "filenamePattern": "*.jsonl" },
-          { "filenamePattern": "*.ndjson" },
-          { "filenamePattern": "*.json" }
+          {
+            "filenamePattern": "*.csv"
+          },
+          {
+            "filenamePattern": "*.tsv"
+          },
+          {
+            "filenamePattern": "*.jsonl"
+          },
+          {
+            "filenamePattern": "*.ndjson"
+          },
+          {
+            "filenamePattern": "*.json"
+          }
         ],
         "priority": "option"
       }
@@ -99,7 +154,7 @@
       "explorer/context": [
         {
           "command": "dripview.openFile",
-          "when": "resourceExtname == .db || resourceExtname == .duckdb || resourceExtname == .ddb || resourceExtname == .sqlite || resourceExtname == .sqlite3 || resourceExtname == .csv || resourceExtname == .tsv || resourceExtname == .parquet || resourceExtname == .arrow || resourceExtname == .arrows || resourceExtname == .ipc || resourceExtname == .feather || resourceExtname == .json || resourceExtname == .jsonl || resourceExtname == .ndjson || resourceFilename =~ /\\.(csv|tsv|json|jsonl|ndjson)\\.gz$/i",
+          "when": "resourceExtname == .db || resourceExtname == .duckdb || resourceExtname == .ddb || resourceExtname == .sqlite || resourceExtname == .sqlite3 || resourceExtname == .xlsx || resourceExtname == .csv || resourceExtname == .tsv || resourceExtname == .parquet || resourceExtname == .arrow || resourceExtname == .arrows || resourceExtname == .ipc || resourceExtname == .feather || resourceExtname == .json || resourceExtname == .jsonl || resourceExtname == .ndjson || resourceFilename =~ /\\.(csv|tsv|json|jsonl|ndjson)\\.gz$/i",
           "group": "navigation"
         }
       ]
@@ -120,7 +175,7 @@
     "vscode:prepublish": "node esbuild.config.js --production"
   },
   "dependencies": {
-    "@duckdb/node-api": "1.5.1-r.1"
+    "@duckdb/node-api": "2.0.1-r.1"
   },
   "devDependencies": {
     "@codemirror/autocomplete": "^6.20.1",

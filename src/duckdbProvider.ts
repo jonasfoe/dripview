@@ -4,6 +4,7 @@ import {
   DuckDBConnection,
   DuckDBResultReader,
 } from "@duckdb/node-api";
+import { readXlsxSheetNames } from "./xlsxSheets";
 import {
   PAGE_SIZE,
   type ColumnInfo,
@@ -12,6 +13,8 @@ import {
   type SchemaColumn,
   type SortDir,
 } from "./shared/types";
+
+export { readXlsxSheetNames };
 
 export type { ColumnInfo, SchemaInfo, SchemaTable, SchemaColumn };
 
@@ -30,6 +33,7 @@ export interface TableInfo {
 const DATA_FILE_EXTS = new Set([
   ".csv",
   ".tsv",
+  ".xlsx",
   ".parquet",
   ".arrow",
   ".arrows",
@@ -75,11 +79,17 @@ function isArrowFile(filePath: string): boolean {
   return ARROW_FILE_EXTS.has(getLogicalExtension(filePath));
 }
 
+function isXlsxFile(filePath: string): boolean {
+  return getLogicalExtension(filePath) === ".xlsx";
+}
+
 function readerFn(filePath: string): string {
   switch (getLogicalExtension(filePath)) {
     case ".csv":
     case ".tsv":
       return "read_csv_auto";
+    case ".xlsx":
+      return "read_xlsx";
     case ".parquet":
       return "read_parquet";
     case ".arrow":
@@ -129,13 +139,19 @@ export function quoteIdent(name: string): string {
 }
 
 export class DuckDBProvider {
+  private static readonly IDLE_CLOSE_MS = 1000;
   private instance: DuckDBInstance | null = null;
   private connection: DuckDBConnection | null = null;
   private arrowLoaded = false;
   private sqliteLoaded = false;
+  private excelLoaded = false;
   readonly filePath: string;
   private isDataFileMode: boolean;
   private isSqliteMode: boolean;
+  private idleTimer: ReturnType<typeof setTimeout> | null = null;
+  private activeOps = 0;
+  private connectPromise: Promise<void> | null = null;
+  private disposed = false;
 
   constructor(filePath: string) {
     this.filePath = filePath;
@@ -143,7 +159,57 @@ export class DuckDBProvider {
     this.isSqliteMode = !this.isDataFileMode && isSqliteFile(filePath);
   }
 
+  isConnectionOpen(): boolean {
+    return this.connection !== null;
+  }
+
   async connect(): Promise<void> {
+    this.disposed = false;
+    await this.ensureConnected();
+    this.scheduleIdleClose();
+  }
+
+  async reconnect(): Promise<void> {
+    this.closeHandles();
+    await this.connect();
+  }
+
+  private clearIdleTimer(): void {
+    if (this.idleTimer !== null) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = null;
+    }
+  }
+
+  private scheduleIdleClose(): void {
+    // Keep in-memory data-file sessions open so attached views stay intact;
+    // release OS locks on file-backed DBs (.duckdb, .ddb, .sqlite, .sqlite3, .db).
+    if (this.isDataFileMode || this.disposed) return;
+    this.clearIdleTimer();
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = null;
+      if (this.activeOps === 0 && !this.disposed) {
+        this.closeHandles();
+      }
+    }, DuckDBProvider.IDLE_CLOSE_MS);
+    this.idleTimer.unref?.();
+  }
+
+  private async ensureConnected(): Promise<DuckDBConnection> {
+    this.clearIdleTimer();
+    if (this.connection) {
+      return this.connection;
+    }
+    if (!this.connectPromise) {
+      this.connectPromise = this.openHandles().finally(() => {
+        this.connectPromise = null;
+      });
+    }
+    await this.connectPromise;
+    return this.connection!;
+  }
+
+  private async openHandles(): Promise<void> {
     if (this.isDataFileMode) {
       this.instance = await DuckDBInstance.create();
       this.connection = await this.instance.connect();
@@ -151,6 +217,19 @@ export class DuckDBProvider {
         await this.ensureArrowExtension();
       }
       const escaped = this.filePath.replace(/'/g, "''");
+      if (isXlsxFile(this.filePath)) {
+        await this.ensureExcelExtension();
+        const sheets = readXlsxSheetNames(this.filePath);
+        if (sheets.length > 0) {
+          for (const sheet of sheets) {
+            const escapedSheet = sheet.replace(/'/g, "''");
+            await this.connection.run(
+              `CREATE OR REPLACE VIEW ${quoteIdent(sheet)} AS SELECT * FROM read_xlsx('${escaped}', sheet = '${escapedSheet}')`
+            );
+          }
+          return;
+        }
+      }
       await this.connection.run(
         `CREATE OR REPLACE VIEW data AS SELECT * FROM ${readerFn(this.filePath)}('${escaped}')`
       );
@@ -171,97 +250,8 @@ export class DuckDBProvider {
     }
   }
 
-  async reconnect(): Promise<void> {
-    this.dispose();
-    await this.connect();
-  }
-
-  async getSchema(): Promise<SchemaInfo> {
-    this.assertConnected();
-
-    const colReader = await this.connection!.runAndReadAll(`
-      SELECT table_name, column_name, data_type
-      FROM information_schema.columns
-      WHERE table_schema = 'main'
-        AND table_catalog = current_database()
-      ORDER BY table_name, ordinal_position
-    `);
-    const colRows = colReader.getRows();
-
-    const tableMap = new Map<string, SchemaColumn[]>();
-    for (const row of colRows) {
-      const tableName = row[0] as string;
-      const colName = row[1] as string;
-      const colType = row[2] as string;
-      if (!tableMap.has(tableName)) tableMap.set(tableName, []);
-      tableMap.get(tableName)!.push({ name: colName, type: colType });
-    }
-
-    const tables: SchemaTable[] = [];
-    for (const [name, columns] of tableMap) {
-      let rowCount = -1;
-      try {
-        const countReader = await this.connection!.runAndReadAll(
-          `SELECT COUNT(*)::INTEGER FROM ${quoteIdent(name)}`
-        );
-        rowCount = Number(countReader.getRows()[0][0]);
-      } catch {
-        // ignore
-      }
-      tables.push({ name, rowCount, columns });
-    }
-
-    return { tables };
-  }
-
-  async getTableData(
-    table: string,
-    page: number,
-    sortCol?: string,
-    sortDirection?: SortDir
-  ): Promise<QueryResult> {
-    this.assertConnected();
-    const offset = page * PAGE_SIZE;
-    const quotedTable = quoteIdent(table);
-    let dataSql = `SELECT * FROM ${quotedTable}`;
-    if (sortCol) {
-      const dir = sortDirection === "DESC" ? "DESC" : "ASC";
-      dataSql += ` ORDER BY ${quoteIdent(sortCol)} ${dir}`;
-    }
-    dataSql += ` LIMIT ${PAGE_SIZE} OFFSET ${offset}`;
-    const countSql = `SELECT COUNT(*)::INTEGER FROM ${quotedTable}`;
-
-    const start = performance.now();
-    const [dataReader, countReader] = await Promise.all([
-      this.connection!.runAndReadAll(dataSql),
-      this.connection!.runAndReadAll(countSql),
-    ]);
-    const timeMs = Math.round(performance.now() - start);
-
-    return {
-      columns: extractColumns(dataReader),
-      rows: sanitizeRows(dataReader.getRowsJS()),
-      totalRows: Number(countReader.getRows()[0][0]),
-      timeMs,
-    };
-  }
-
-  async runQuery(sql: string): Promise<QueryResult> {
-    this.assertConnected();
-    const start = performance.now();
-    const reader = await this.connection!.runAndReadAll(sql);
-    const timeMs = Math.round(performance.now() - start);
-    const rows = sanitizeRows(reader.getRowsJS());
-
-    return {
-      columns: extractColumns(reader),
-      rows,
-      totalRows: rows.length,
-      timeMs,
-    };
-  }
-
-  dispose(): void {
+  private closeHandles(): void {
+    this.clearIdleTimer();
     try {
       this.connection?.disconnectSync();
     } catch {
@@ -276,6 +266,118 @@ export class DuckDBProvider {
     this.instance = null;
     this.arrowLoaded = false;
     this.sqliteLoaded = false;
+    this.excelLoaded = false;
+  }
+
+  private async withConnection<T>(
+    fn: (conn: DuckDBConnection) => Promise<T>
+  ): Promise<T> {
+    if (this.disposed) {
+      throw new Error("DuckDBProvider has been disposed.");
+    }
+    this.clearIdleTimer();
+    this.activeOps++;
+    try {
+      const conn = await this.ensureConnected();
+      return await fn(conn);
+    } finally {
+      this.activeOps--;
+      if (this.activeOps === 0) {
+        this.scheduleIdleClose();
+      }
+    }
+  }
+
+  async getSchema(): Promise<SchemaInfo> {
+    return this.withConnection(async (conn) => {
+      const colReader = await conn.runAndReadAll(`
+        SELECT table_name, column_name, data_type
+        FROM information_schema.columns
+        WHERE table_schema = 'main'
+          AND table_catalog = current_database()
+        ORDER BY table_name, ordinal_position
+      `);
+      const colRows = colReader.getRows();
+
+      const tableMap = new Map<string, SchemaColumn[]>();
+      for (const row of colRows) {
+        const tableName = row[0] as string;
+        const colName = row[1] as string;
+        const colType = row[2] as string;
+        if (!tableMap.has(tableName)) tableMap.set(tableName, []);
+        tableMap.get(tableName)!.push({ name: colName, type: colType });
+      }
+
+      const tables: SchemaTable[] = [];
+      for (const [name, columns] of tableMap) {
+        let rowCount = -1;
+        try {
+          const countReader = await conn.runAndReadAll(
+            `SELECT COUNT(*)::INTEGER FROM ${quoteIdent(name)}`
+          );
+          rowCount = Number(countReader.getRows()[0][0]);
+        } catch {
+          // ignore
+        }
+        tables.push({ name, rowCount, columns });
+      }
+
+      return { tables };
+    });
+  }
+
+  async getTableData(
+    table: string,
+    page: number,
+    sortCol?: string,
+    sortDirection?: SortDir
+  ): Promise<QueryResult> {
+    return this.withConnection(async (conn) => {
+      const offset = page * PAGE_SIZE;
+      const quotedTable = quoteIdent(table);
+      let dataSql = `SELECT * FROM ${quotedTable}`;
+      if (sortCol) {
+        const dir = sortDirection === "DESC" ? "DESC" : "ASC";
+        dataSql += ` ORDER BY ${quoteIdent(sortCol)} ${dir}`;
+      }
+      dataSql += ` LIMIT ${PAGE_SIZE} OFFSET ${offset}`;
+      const countSql = `SELECT COUNT(*)::INTEGER FROM ${quotedTable}`;
+
+      const start = performance.now();
+      const [dataReader, countReader] = await Promise.all([
+        conn.runAndReadAll(dataSql),
+        conn.runAndReadAll(countSql),
+      ]);
+      const timeMs = Math.round(performance.now() - start);
+
+      return {
+        columns: extractColumns(dataReader),
+        rows: sanitizeRows(dataReader.getRowsJS()),
+        totalRows: Number(countReader.getRows()[0][0]),
+        timeMs,
+      };
+    });
+  }
+
+  async runQuery(sql: string): Promise<QueryResult> {
+    return this.withConnection(async (conn) => {
+      const start = performance.now();
+      const reader = await conn.runAndReadAll(sql);
+      const timeMs = Math.round(performance.now() - start);
+      const rows = sanitizeRows(reader.getRowsJS());
+
+      return {
+        columns: extractColumns(reader),
+        rows,
+        totalRows: rows.length,
+        timeMs,
+      };
+    });
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    this.closeHandles();
   }
 
   get canAttachFiles(): boolean {
@@ -286,11 +388,14 @@ export class DuckDBProvider {
     this.assertConnected();
     if (!this.isDataFileMode) {
       throw new Error(
-        "Attach is only supported when viewing data files (CSV, TSV, Parquet, Arrow, JSON)."
+        "Attach is only supported when viewing data files (CSV, TSV, XLSX, Parquet, Arrow, JSON)."
       );
     }
     if (isArrowFile(filePath)) {
       await this.ensureArrowExtension();
+    }
+    if (isXlsxFile(filePath)) {
+      await this.ensureExcelExtension();
     }
     const escaped = filePath.replace(/'/g, "''");
     await this.connection!.run(
@@ -338,6 +443,28 @@ export class DuckDBProvider {
       const detail = err instanceof Error ? err.message : String(err);
       throw new Error(
         `Failed to load DuckDB 'sqlite' extension for SQLite files (first open requires internet access to download it): ${detail}`
+      );
+    }
+  }
+
+  private async ensureExcelExtension(): Promise<void> {
+    if (this.excelLoaded) return;
+    this.assertConnected();
+    try {
+      await this.connection!.run("LOAD excel");
+      this.excelLoaded = true;
+      return;
+    } catch {
+      // Not yet installed locally — try installing official DuckDB excel extension.
+    }
+    try {
+      await this.connection!.run("INSTALL excel");
+      await this.connection!.run("LOAD excel");
+      this.excelLoaded = true;
+    } catch (err: unknown) {
+      const detail = err instanceof Error ? err.message : String(err);
+      throw new Error(
+        `Failed to load DuckDB 'excel' extension for XLSX files (first open requires internet access to download it): ${detail}`
       );
     }
   }

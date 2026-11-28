@@ -28,6 +28,7 @@ export const SUPPORTED_DATA_EXTENSIONS = [
   "ddb",
   "sqlite",
   "sqlite3",
+  "xlsx",
   "csv",
   "tsv",
   "parquet",
@@ -44,6 +45,7 @@ export const SUPPORTED_DATA_EXTENSIONS = [
 export const ATTACHABLE_DATA_EXTENSIONS = [
   "csv",
   "tsv",
+  "xlsx",
   "parquet",
   "arrow",
   "arrows",

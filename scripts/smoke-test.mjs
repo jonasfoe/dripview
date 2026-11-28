@@ -25,7 +25,7 @@ async function loadProviderExports() {
 }
 
 async function main() {
-  const { DuckDBProvider, isSqliteFile } = await loadProviderExports();
+  const { DuckDBProvider, isSqliteFile, readXlsxSheetNames } = await loadProviderExports();
 
   try {
     // 1. Sample Parquet
@@ -161,6 +161,7 @@ async function main() {
       const conn = await inst.connect();
       await conn.run("CREATE TABLE users (id INTEGER, name VARCHAR); INSERT INTO users VALUES (1, 'Alice'), (2, 'Bob');");
       await conn.run("CREATE TABLE items (sku VARCHAR, qty INTEGER); INSERT INTO items VALUES ('A-1', 10);");
+      await conn.run("CREATE TABLE variant_items (id INTEGER, payload VARIANT); INSERT INTO variant_items VALUES (1, 'hello'::VARIANT), (2, 42::VARIANT), (3, {'city':'Berlin'}::VARIANT);");
       conn.disconnectSync();
       inst.closeSync();
 
@@ -169,8 +170,11 @@ async function main() {
       const schema = await provider.getSchema();
       assert.deepEqual(
         schema.tables.map((t) => t.name),
-        ["items", "users"]
+        ["items", "users", "variant_items"]
       );
+      const variantRes = await provider.getTableData("variant_items", 0);
+      assert.equal(variantRes.totalRows, 3);
+      assert.equal(variantRes.rows.length, 3);
       const usersRes = await provider.getTableData("users", 0);
       assert.equal(usersRes.totalRows, 2);
       const qualifyRes = await provider.runQuery(
@@ -193,6 +197,18 @@ async function main() {
       assert.equal(isSqliteFile(join(workDir, "any.sqlite")), true);
       assert.equal(isSqliteFile(join(workDir, "any.sqlite3")), true);
       console.log("PASS sqlite magic-byte sniffing (.db vs .sqlite)");
+
+      // Verify idle-close releases file-backed handle after inactivity and reconnects transparently
+      const idleProvider = new DuckDBProvider(dbPath);
+      await idleProvider.connect();
+      assert.equal(idleProvider.isConnectionOpen(), true);
+      await new Promise((resolve) => setTimeout(resolve, 1250));
+      assert.equal(idleProvider.isConnectionOpen(), false, "file-backed DB should idle-close");
+      const reconnectedRes = await idleProvider.getTableData("users", 0);
+      assert.equal(reconnectedRes.totalRows, 2);
+      assert.equal(idleProvider.isConnectionOpen(), true);
+      idleProvider.dispose();
+      console.log("PASS duckdb idle-close + transparent reconnect");
     }
 
     // 4b. SQLite database via DuckDB `sqlite` extension (if available/cached locally)
@@ -211,6 +227,26 @@ async function main() {
         console.warn("SKIP sqlite live query (sqlite extension unavailable offline):", err instanceof Error ? err.message : String(err));
       } finally {
         sqliteProvider.dispose();
+      }
+    }
+
+    // 4c. Multi-sheet XLSX sheet discovery & DuckDB `excel` extension (if available/cached)
+    {
+      const chinookXlsx = join(process.cwd(), "..", "testdata", "chinook", "chinook.xlsx");
+      const sheets = readXlsxSheetNames(chinookXlsx);
+      assert.ok(sheets.includes("Artist") && sheets.includes("Customer") && sheets.length === 11);
+      console.log(`PASS xlsx sheet discovery (${sheets.length} sheets)`);
+
+      const xlsxProvider = new DuckDBProvider(chinookXlsx);
+      try {
+        await xlsxProvider.connect();
+        const schema = await xlsxProvider.getSchema();
+        assert.equal(schema.tables.length, 11);
+        console.log(`PASS xlsx live query (${schema.tables.length} sheet views)`);
+      } catch (err) {
+        console.warn("SKIP xlsx live query (excel extension unavailable offline):", err instanceof Error ? err.message : String(err));
+      } finally {
+        xlsxProvider.dispose();
       }
     }
 

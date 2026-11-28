@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="images/icon.svg" alt="DripView logo" width="80" />
+  <img src="images/icon.png" alt="DripView logo" width="80" />
   <h1>DripView — DuckDB &amp; Data Viewer</h1>
   <p>
     Fast DuckDB, Parquet, Arrow, and CSV/TSV inspection in VS Code — zero boilerplate, all drip.

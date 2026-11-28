@@ -330,7 +330,12 @@ function runQuery(): void {
   } else {
     sql = editor.getValue().trim();
   }
-  if (!sql || sql.startsWith("--")) return;
+  const nonCommentSql = sql
+    .split("\n")
+    .filter((line) => !line.trimStart().startsWith("--"))
+    .join("\n")
+    .trim();
+  if (!nonCommentSql) return;
   lastExecutedSql = sql;
   highlightRow = null;
   highlightColumn = null;

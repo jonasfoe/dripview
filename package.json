@@ -39,6 +39,11 @@
   ],
   "main": "./dist/extension.js",
   "extensionKind": ["workspace"],
+  "dataViewerDeepLink": {
+    "version": 1,
+    "command": "dripview.openAt",
+    "formats": ["duckdb", "parquet", "arrow_ipc", "csv", "tsv", "jsonl", "json"]
+  },
   "activationEvents": [
     "onCustomEditor:dripview.dataViewer"
   ],

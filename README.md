@@ -25,7 +25,7 @@ Forked from [caioricciuti/vs-duckdb-viewer](https://github.com/caioricciuti/vs-d
 - **Data profiling & DESCRIBE** — One-click `SUMMARIZE` and `DESCRIBE`
 - **Charts & Snapshot Diff** — Bar/line/scatter SVG charts and snapshot comparison
 - **Export & copy** — Save query results to CSV, Parquet, or JSON on disk, or copy as CSV/JSON
-- **Deep-link API (`dripview.openAt`)** — Programmatically open a file at a specific table, row, column, or SQL filter
+- **Deep-link API (`dripview.openAt` / `dataViewerDeepLink` v1)** — Programmatically open a file at a specific table, row, set of rows, column, or SQL filter (declared in `package.json` for automatic discovery by DripGrep and other tools)
 
 > **Note on Arrow/Feather files:** Opening `.arrow`, `.arrows`, `.ipc`, or `.feather` files lazily runs `LOAD nanoarrow` (installing DuckDB's `nanoarrow` community extension on first use, which requires internet access once and is cached locally afterward).
 

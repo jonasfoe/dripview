@@ -94,22 +94,66 @@ export class DripViewSession implements vscode.Disposable {
         this.cachedSchema = await this.provider.getSchema();
       }
       const table = target.table ?? this.cachedSchema.tables[0]?.name;
+
+      const rowIdx =
+        target.row !== undefined && target.row >= 0 ? target.row : undefined;
+      if (table && rowIdx !== undefined) {
+        const page = Math.floor(rowIdx / PAGE_SIZE);
+        const highlightRow = rowIdx % PAGE_SIZE;
+        const offsetClause = page > 0 ? ` OFFSET ${page * PAGE_SIZE}` : "";
+        const result = await this.provider.getTableData(table, page);
+        await this.webview.postMessage({
+          type: "queryResult",
+          ...result,
+          table,
+          page,
+          highlightRow,
+          highlightColumn: target.column,
+          executedSql: `SELECT * FROM ${quoteIdent(table)} LIMIT ${PAGE_SIZE}${offsetClause}`,
+        });
+        return;
+      }
+
+      if (table && target.rows && target.rows.length > 0) {
+        const rowList = target.rows
+          .filter((r) => Number.isInteger(r) && r >= 0)
+          .join(", ");
+        if (rowList) {
+          const rowsSql = `SELECT row_number() OVER () - 1 AS _row, * FROM ${quoteIdent(table)} QUALIFY _row IN (${rowList})`;
+          this.addToHistory(rowsSql);
+          const result = await this.provider.runQuery(rowsSql);
+          await this.webview.postMessage({
+            type: "queryResult",
+            ...result,
+            executedSql: rowsSql,
+            highlightColumn: target.column,
+          });
+          return;
+        }
+      }
+
+      if (target.sql) {
+        this.addToHistory(target.sql);
+        const result = await this.provider.runQuery(target.sql);
+        await this.webview.postMessage({
+          type: "queryResult",
+          ...result,
+          executedSql: target.sql,
+          highlightColumn: target.column,
+        });
+        return;
+      }
+
       if (!table) return;
 
-      const rowIdx = target.row !== undefined && target.row >= 0 ? target.row : undefined;
-      const page = rowIdx !== undefined ? Math.floor(rowIdx / PAGE_SIZE) : 0;
-      const highlightRow = rowIdx !== undefined ? rowIdx % PAGE_SIZE : undefined;
-
-      const offsetClause = page > 0 ? ` OFFSET ${page * PAGE_SIZE}` : "";
-      const result = await this.provider.getTableData(table, page);
+      const result = await this.provider.getTableData(table, 0);
       await this.webview.postMessage({
         type: "queryResult",
         ...result,
         table,
-        page,
-        highlightRow,
+        page: 0,
         highlightColumn: target.column,
-        executedSql: `SELECT * FROM ${quoteIdent(table)} LIMIT ${PAGE_SIZE}${offsetClause}`,
+        executedSql: `SELECT * FROM ${quoteIdent(table)} LIMIT ${PAGE_SIZE}`,
       });
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);

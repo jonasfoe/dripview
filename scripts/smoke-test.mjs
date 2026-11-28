@@ -37,8 +37,20 @@ async function main() {
       assert.ok(table.rowCount > 0, "Parquet rowCount should be > 0");
       const res = await provider.getTableData("data", 0);
       assert.ok(res.rows.length > 0, "Parquet getTableData should return rows");
+      const firstCol = table.columns[0].name;
+      const quotedCol = `"${firstCol.replace(/"/g, '""')}"`;
+      const escapedSample = join(process.cwd(), "test", "sample.parquet").replace(/'/g, "''");
+      const commentSql =
+        `-- Note: test comment + file_row_number + EXCLUDE\n` +
+        `SELECT file_row_number AS _row, ${quotedCol}, * EXCLUDE (${quotedCol}, file_row_number)\n` +
+        `FROM read_parquet('${escapedSample}', file_row_number = true)\n` +
+        `WHERE file_row_number IN (0, 2);`;
+      const sqlRes = await provider.runQuery(commentSql);
+      assert.equal(sqlRes.rows.length, 2, "Parquet file_row_number IN (0, 2) should return 2 rows");
+      assert.equal(sqlRes.columns[0].name, "_row");
+      assert.equal(sqlRes.columns[1].name, firstCol);
       provider.dispose();
-      console.log(`PASS parquet (${table.rowCount} rows)`);
+      console.log(`PASS parquet (${table.rowCount} rows + file_row_number SQL)`);
     }
 
     // 2. Sample CSV
@@ -93,8 +105,14 @@ async function main() {
       );
       const usersRes = await provider.getTableData("users", 0);
       assert.equal(usersRes.totalRows, 2);
+      const qualifyRes = await provider.runQuery(
+        `SELECT row_number() OVER () - 1 AS _row, "name", * EXCLUDE ("name") FROM "users" QUALIFY _row IN (0, 1);`
+      );
+      assert.equal(qualifyRes.rows.length, 2, "QUALIFY _row IN (0, 1) should return 2 rows");
+      assert.equal(qualifyRes.columns[0].name, "_row");
+      assert.equal(qualifyRes.columns[1].name, "name");
       provider.dispose();
-      console.log("PASS duckdb (2 tables)");
+      console.log("PASS duckdb (2 tables + QUALIFY SQL)");
     }
 
     // 5. Arrow IPC (.arrow via nanoarrow)

@@ -52,11 +52,21 @@ export const ATTACHABLE_DATA_EXTENSIONS = [
 ] as const;
 
 export interface DeepLinkTarget {
+  version?: 1;
+  kind?: "schema" | "value" | "metadata";
   table?: string;
   row?: number;
+  rows?: number[];
   column?: string;
+  fieldPath?: string;
   filterSql?: string;
   searchTerm?: string;
+  query?: {
+    pattern?: string;
+    isRegex?: boolean;
+    caseSensitive?: boolean;
+  };
+  sql?: string;
 }
 
 export interface ExtensionMessage {

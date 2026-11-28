@@ -1,4 +1,5 @@
 import * as fs from "fs";
+import * as os from "os";
 import * as path from "path";
 import {
   DuckDBInstance,
@@ -140,6 +141,40 @@ export function quoteIdent(name: string): string {
   return `"${name.replace(/"/g, '""')}"`;
 }
 
+function escapeSqlLiteral(value: string): string {
+  return value.replace(/'/g, "''");
+}
+
+function isSqliteLockError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return /database is locked|database is busy|SQLITE_BUSY|SQLITE_LOCKED/i.test(msg);
+}
+
+/**
+ * Build a read-only immutable SQLite URI safe across POSIX paths, Windows drive letters,
+ * and Windows UNC paths (e.g. `\\wsl.localhost\Ubuntu\...` -> `file:////wsl.localhost/Ubuntu/...`).
+ */
+export function buildSqliteImmutableUri(filePath: string): string {
+  const resolved =
+    path.isAbsolute(filePath) ||
+    filePath.startsWith("\\\\") ||
+    /^[A-Za-z]:[/\\]/.test(filePath)
+      ? filePath
+      : path.resolve(filePath);
+  let normalized = resolved.replace(/\\/g, "/");
+  if (/^\/\/\?\/UNC\//i.test(normalized)) {
+    normalized = `//${normalized.slice(8)}`;
+  } else if (normalized.startsWith("//?/")) {
+    normalized = normalized.slice(4);
+  }
+  const prefix = normalized.startsWith("//") ? "file://" : "file:";
+  const encoded = normalized
+    .replace(/%/g, "%25")
+    .replace(/\?/g, "%3F")
+    .replace(/#/g, "%23");
+  return `${prefix}${encoded}?mode=ro&immutable=1`;
+}
+
 export class DuckDBProvider implements IDataProvider {
   private static readonly IDLE_CLOSE_MS = 1000;
   private instance: DuckDBInstance | null = null;
@@ -154,9 +189,14 @@ export class DuckDBProvider implements IDataProvider {
   readonly engineKind = "duckdb" as const;
   private readonly mysqlParams?: MysqlConnectionParams;
   private isDataFileMode: boolean;
+  private isXlsxMode: boolean;
   private isSqliteMode: boolean;
+  private xlsxSheets: string[] = [];
+  private loadedXlsxSheets = new Set<string>();
+  private sqliteTempDir: string | null = null;
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
   private activeOps = 0;
+  private opChain: Promise<void> = Promise.resolve();
   private connectPromise: Promise<void> | null = null;
   private disposed = false;
 
@@ -167,11 +207,13 @@ export class DuckDBProvider implements IDataProvider {
       this.sourceLabel = mysqlParams.name;
       this.sourceTooltip = `${mysqlParams.user}@${mysqlParams.host}:${mysqlParams.port}/${mysqlParams.database} (DuckDB ATTACH)`;
       this.isDataFileMode = false;
+      this.isXlsxMode = false;
       this.isSqliteMode = false;
     } else {
       this.sourceLabel = path.basename(filePath);
       this.sourceTooltip = filePath;
       this.isDataFileMode = isDataFile(filePath);
+      this.isXlsxMode = isXlsxFile(filePath);
       this.isSqliteMode = !this.isDataFileMode && isSqliteFile(filePath);
     }
   }
@@ -237,20 +279,17 @@ export class DuckDBProvider implements IDataProvider {
       if (isArrowFile(this.filePath)) {
         await this.ensureArrowExtension();
       }
-      const escaped = this.filePath.replace(/'/g, "''");
-      if (isXlsxFile(this.filePath)) {
+      if (this.isXlsxMode) {
         await this.ensureExcelExtension();
-        const sheets = readXlsxSheetNames(this.filePath);
-        if (sheets.length > 0) {
-          for (const sheet of sheets) {
-            const escapedSheet = sheet.replace(/'/g, "''");
-            await this.connection.run(
-              `CREATE OR REPLACE VIEW ${quoteIdent(sheet)} AS SELECT * FROM read_xlsx('${escaped}', sheet = '${escapedSheet}')`
-            );
-          }
+        this.xlsxSheets = readXlsxSheetNames(this.filePath);
+        this.loadedXlsxSheets.clear();
+        if (this.xlsxSheets.length > 0) {
           return;
         }
+        await this.loadXlsxTableOrFallback(this.connection, "data");
+        return;
       }
+      const escaped = escapeSqlLiteral(this.filePath);
       await this.connection.run(
         `CREATE OR REPLACE VIEW data AS SELECT * FROM ${readerFn(this.filePath)}('${escaped}')`
       );
@@ -258,11 +297,7 @@ export class DuckDBProvider implements IDataProvider {
       this.instance = await DuckDBInstance.create();
       this.connection = await this.instance.connect();
       await this.ensureSqliteExtension();
-      const escaped = this.filePath.replace(/'/g, "''");
-      await this.connection.run(
-        `ATTACH '${escaped}' AS sqlite_db (TYPE sqlite, READ_ONLY)`
-      );
-      await this.connection.run("USE sqlite_db");
+      await this.attachSqlite(this.connection);
     } else if (this.mysqlParams) {
       this.instance = await DuckDBInstance.create();
       this.connection = await this.instance.connect();
@@ -291,6 +326,98 @@ export class DuckDBProvider implements IDataProvider {
     }
   }
 
+  private async attachSqlite(conn: DuckDBConnection): Promise<void> {
+    const probeSql =
+      "SELECT table_name FROM information_schema.tables WHERE table_catalog = current_database() LIMIT 1";
+    const escaped = escapeSqlLiteral(this.filePath);
+    try {
+      await conn.run(`ATTACH '${escaped}' AS sqlite_db (TYPE sqlite, READ_ONLY)`);
+      await conn.run("USE sqlite_db");
+      await conn.runAndReadAll(probeSql);
+      return;
+    } catch (err: unknown) {
+      if (!isSqliteLockError(err)) {
+        throw err;
+      }
+      try {
+        await conn.run("USE memory");
+        await conn.run("DETACH IF EXISTS sqlite_db");
+      } catch {
+        /* ignore cleanup */
+      }
+    }
+
+    // Tier 2: retry via UNC-safe read-only immutable SQLite URI
+    const immutableUri = escapeSqlLiteral(buildSqliteImmutableUri(this.filePath));
+    try {
+      await conn.run(
+        `ATTACH '${immutableUri}' AS sqlite_db (TYPE sqlite, READ_ONLY)`
+      );
+      await conn.run("USE sqlite_db");
+      await conn.runAndReadAll(probeSql);
+      return;
+    } catch {
+      try {
+        await conn.run("USE memory");
+        await conn.run("DETACH IF EXISTS sqlite_db");
+      } catch {
+        /* ignore cleanup */
+      }
+    }
+
+    // Tier 3: copy to a local OS temp dir (bypasses cross-FS/9P UNC locks like \\wsl.localhost)
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "dripview-sqlite-"));
+    this.sqliteTempDir = tmpDir;
+    const baseName = path.basename(this.filePath) || "database.sqlite";
+    const localDb = path.join(tmpDir, baseName);
+    fs.copyFileSync(this.filePath, localDb);
+    const walSrc = `${this.filePath}-wal`;
+    if (fs.existsSync(walSrc)) {
+      try {
+        fs.copyFileSync(walSrc, `${localDb}-wal`);
+      } catch {
+        /* optional wal copy */
+      }
+    }
+    const escapedLocal = escapeSqlLiteral(localDb);
+    await conn.run(
+      `ATTACH '${escapedLocal}' AS sqlite_db (TYPE sqlite, READ_ONLY)`
+    );
+    await conn.run("USE sqlite_db");
+    await conn.runAndReadAll(probeSql);
+  }
+
+  private async loadXlsxTableOrFallback(
+    conn: DuckDBConnection,
+    tableName: string,
+    sheetName?: string
+  ): Promise<void> {
+    const escaped = escapeSqlLiteral(this.filePath);
+    const sheetClause = sheetName
+      ? `, sheet = '${escapeSqlLiteral(sheetName)}'`
+      : "";
+    try {
+      await conn.run(
+        `CREATE OR REPLACE TABLE ${quoteIdent(tableName)} AS SELECT * FROM read_xlsx('${escaped}'${sheetClause}, empty_as_varchar = true)`
+      );
+    } catch {
+      await conn.run(
+        `CREATE OR REPLACE TABLE ${quoteIdent(tableName)} AS SELECT * FROM read_xlsx('${escaped}'${sheetClause}, all_varchar = true)`
+      );
+    }
+  }
+
+  private async ensureXlsxSheetLoaded(
+    conn: DuckDBConnection,
+    sheet: string
+  ): Promise<void> {
+    if (this.loadedXlsxSheets.has(sheet)) {
+      return;
+    }
+    await this.loadXlsxTableOrFallback(conn, sheet, sheet);
+    this.loadedXlsxSheets.add(sheet);
+  }
+
   private closeHandles(): void {
     this.clearIdleTimer();
     try {
@@ -303,31 +430,86 @@ export class DuckDBProvider implements IDataProvider {
     } catch {
       /* already closed */
     }
+    if (this.sqliteTempDir) {
+      try {
+        fs.rmSync(this.sqliteTempDir, { recursive: true, force: true });
+      } catch {
+        /* ignore cleanup errors */
+      }
+      this.sqliteTempDir = null;
+    }
     this.connection = null;
     this.instance = null;
     this.arrowLoaded = false;
     this.sqliteLoaded = false;
     this.excelLoaded = false;
     this.mysqlLoaded = false;
+    this.loadedXlsxSheets.clear();
   }
 
-  private async withConnection<T>(
+  private withConnection<T>(
     fn: (conn: DuckDBConnection) => Promise<T>
   ): Promise<T> {
     if (this.disposed) {
-      throw new Error("DuckDBProvider has been disposed.");
+      return Promise.reject(new Error("DuckDBProvider has been disposed."));
     }
-    this.clearIdleTimer();
-    this.activeOps++;
-    try {
-      const conn = await this.ensureConnected();
-      return await fn(conn);
-    } finally {
-      this.activeOps--;
-      if (this.activeOps === 0) {
-        this.scheduleIdleClose();
+    const run = this.opChain.then(async () => {
+      if (this.disposed) {
+        throw new Error("DuckDBProvider has been disposed.");
       }
+      this.clearIdleTimer();
+      this.activeOps++;
+      try {
+        const conn = await this.ensureConnected();
+        return await fn(conn);
+      } finally {
+        this.activeOps--;
+        if (this.activeOps === 0) {
+          this.scheduleIdleClose();
+        }
+      }
+    });
+    this.opChain = run.then(
+      () => undefined,
+      () => undefined
+    );
+    return run;
+  }
+
+  private async querySchemaTables(conn: DuckDBConnection): Promise<SchemaTable[]> {
+    const colReader = await conn.runAndReadAll(`
+      SELECT table_name, column_name, data_type
+      FROM information_schema.columns
+      WHERE table_schema = 'main'
+        AND table_catalog = current_database()
+      ORDER BY table_name, ordinal_position
+    `);
+    const colRows = colReader.getRows();
+
+    const tableMap = new Map<string, SchemaColumn[]>();
+    for (const row of colRows) {
+      const tableName = row[0] as string;
+      const colName = row[1] as string;
+      const colType = row[2] as string;
+      if (!tableMap.has(tableName)) tableMap.set(tableName, []);
+      tableMap.get(tableName)!.push({ name: colName, type: colType });
     }
+
+    const tables: SchemaTable[] = [];
+    for (const [name, columns] of tableMap) {
+      let rowCount = -1;
+      try {
+        const countReader = await conn.runAndReadAll(
+          `SELECT COUNT(*)::INTEGER FROM ${quoteIdent(name)}`
+        );
+        rowCount = Number(countReader.getRows()[0][0]);
+      } catch {
+        // ignore
+      }
+      tables.push({ name, rowCount, columns });
+    }
+
+    return tables;
   }
 
   async getSchema(): Promise<SchemaInfo> {
@@ -357,39 +539,21 @@ export class DuckDBProvider implements IDataProvider {
         return { tables };
       }
 
-      const colReader = await conn.runAndReadAll(`
-        SELECT table_name, column_name, data_type
-        FROM information_schema.columns
-        WHERE table_schema = 'main'
-          AND table_catalog = current_database()
-        ORDER BY table_name, ordinal_position
-      `);
-      const colRows = colReader.getRows();
-
-      const tableMap = new Map<string, SchemaColumn[]>();
-      for (const row of colRows) {
-        const tableName = row[0] as string;
-        const colName = row[1] as string;
-        const colType = row[2] as string;
-        if (!tableMap.has(tableName)) tableMap.set(tableName, []);
-        tableMap.get(tableName)!.push({ name: colName, type: colType });
+      if (this.isXlsxMode && this.xlsxSheets.length > 0) {
+        const loadedMap =
+          this.loadedXlsxSheets.size > 0
+            ? new Map(
+                (await this.querySchemaTables(conn)).map((t) => [t.name, t])
+              )
+            : new Map<string, SchemaTable>();
+        const tables: SchemaTable[] = this.xlsxSheets.map(
+          (sheet) =>
+            loadedMap.get(sheet) ?? { name: sheet, rowCount: -1, columns: [] }
+        );
+        return { tables };
       }
 
-      const tables: SchemaTable[] = [];
-      for (const [name, columns] of tableMap) {
-        let rowCount = -1;
-        try {
-          const countReader = await conn.runAndReadAll(
-            `SELECT COUNT(*)::INTEGER FROM ${quoteIdent(name)}`
-          );
-          rowCount = Number(countReader.getRows()[0][0]);
-        } catch {
-          // ignore
-        }
-        tables.push({ name, rowCount, columns });
-      }
-
-      return { tables };
+      return { tables: await this.querySchemaTables(conn) };
     });
   }
 
@@ -400,6 +564,10 @@ export class DuckDBProvider implements IDataProvider {
     sortDirection?: SortDir
   ): Promise<QueryResult> {
     return this.withConnection(async (conn) => {
+      if (this.isXlsxMode && this.xlsxSheets.includes(table)) {
+        await this.ensureXlsxSheetLoaded(conn, table);
+      }
+
       const offset = page * PAGE_SIZE;
       const quotedTable = quoteIdent(table);
       let dataSql = `SELECT * FROM ${quotedTable}`;
@@ -433,6 +601,21 @@ export class DuckDBProvider implements IDataProvider {
 
   async runQuery(sql: string): Promise<QueryResult> {
     return this.withConnection(async (conn) => {
+      if (
+        this.isXlsxMode &&
+        this.xlsxSheets.length > 0 &&
+        this.loadedXlsxSheets.size < this.xlsxSheets.length
+      ) {
+        const lowerSql = sql.toLowerCase();
+        const referenced = this.xlsxSheets.filter((sheet) =>
+          lowerSql.includes(sheet.toLowerCase())
+        );
+        const toLoad = referenced.length > 0 ? referenced : this.xlsxSheets;
+        for (const sheet of toLoad) {
+          await this.ensureXlsxSheetLoaded(conn, sheet);
+        }
+      }
+
       const start = performance.now();
       const reader = await conn.runAndReadAll(sql);
       const timeMs = Math.round(performance.now() - start);

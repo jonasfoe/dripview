@@ -119,6 +119,23 @@ export class DripViewSession implements vscode.Disposable {
     }
   }
 
+  private async maybeUpdateLazySchema(
+    table: string,
+    result: { totalRows: number; columns: { name: string; type: string }[] }
+  ): Promise<void> {
+    if (!this.cachedSchema) return;
+    const entry = this.cachedSchema.tables.find((t) => t.name === table);
+    if (!entry || (entry.rowCount >= 0 && entry.columns.length > 0)) {
+      return;
+    }
+    entry.rowCount = result.totalRows;
+    entry.columns = result.columns.map((c) => ({ name: c.name, type: c.type }));
+    await this.webview.postMessage({
+      type: "schemaLoaded",
+      schema: this.cachedSchema,
+    });
+  }
+
   async applyTarget(target: DeepLinkTarget): Promise<void> {
     if (!this.provider) return;
     try {
@@ -168,6 +185,7 @@ export class DripViewSession implements vscode.Disposable {
           highlightColumn: target.column,
           executedSql: `SELECT * FROM ${quoteIdent(table)} LIMIT ${PAGE_SIZE}${offsetClause}`,
         });
+        await this.maybeUpdateLazySchema(table, result);
         return;
       }
 
@@ -216,6 +234,7 @@ export class DripViewSession implements vscode.Disposable {
         highlightColumn: target.column,
         executedSql: `SELECT * FROM ${quoteIdent(table)} LIMIT ${PAGE_SIZE}`,
       });
+      await this.maybeUpdateLazySchema(table, result);
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
       await this.webview.postMessage({ type: "error", message });
@@ -264,6 +283,9 @@ export class DripViewSession implements vscode.Disposable {
             sortColumn: msg.sortColumn,
             sortDir: msg.sortDir,
           });
+          if (msg.table) {
+            await this.maybeUpdateLazySchema(msg.table, result);
+          }
           break;
         }
         case "runQuery": {

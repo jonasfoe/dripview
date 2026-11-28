@@ -5,7 +5,10 @@ src/**
 scripts/**
 test/**
 node_modules/**
-!node_modules/@duckdb/**
+!node_modules/@duckdb/node-bindings/**
+!node_modules/@duckdb/node-bindings-*/**
+node_modules/**/*.d.ts
+node_modules/**/README.md
 **/*.map
 *.ts
 .gitignore

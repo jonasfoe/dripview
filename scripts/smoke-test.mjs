@@ -19,13 +19,18 @@ async function loadProviderExports() {
     platform: "node",
     format: "cjs",
     target: "node20",
-    external: ["@duckdb/node-api"],
+    external: ["@duckdb/node-bindings"],
   });
   return require(bundledProviderPath);
 }
 
 async function main() {
-  const { DuckDBProvider, isSqliteFile, readXlsxSheetNames } = await loadProviderExports();
+  const {
+    DuckDBProvider,
+    isSqliteFile,
+    readXlsxSheetNames,
+    buildSqliteImmutableUri,
+  } = await loadProviderExports();
 
   try {
     // 1. Sample Parquet
@@ -230,8 +235,26 @@ async function main() {
       }
     }
 
-    // 4c. Multi-sheet XLSX sheet discovery & DuckDB `excel` extension (if available/cached)
+    // 4c. SQLite immutable URI builder + Multi-sheet XLSX lazy loading & Invoice mixed-type fallback
     {
+      assert.equal(
+        buildSqliteImmutableUri("/home/user/a#b?1%.sqlite"),
+        "file:/home/user/a%23b%3F1%25.sqlite?mode=ro&immutable=1"
+      );
+      assert.equal(
+        buildSqliteImmutableUri("\\\\wsl.localhost\\Ubuntu\\home\\chinook.sqlite"),
+        "file:////wsl.localhost/Ubuntu/home/chinook.sqlite?mode=ro&immutable=1"
+      );
+      assert.equal(
+        buildSqliteImmutableUri("\\\\?\\UNC\\wsl.localhost\\Ubuntu\\db.sqlite"),
+        "file:////wsl.localhost/Ubuntu/db.sqlite?mode=ro&immutable=1"
+      );
+      assert.equal(
+        buildSqliteImmutableUri("C:\\data\\db.sqlite"),
+        "file:C:/data/db.sqlite?mode=ro&immutable=1"
+      );
+      console.log("PASS sqlite immutable URI formatting (POSIX, drive, UNC)");
+
       const chinookXlsx = join(process.cwd(), "..", "testdata", "chinook", "chinook.xlsx");
       const sheets = readXlsxSheetNames(chinookXlsx);
       assert.ok(sheets.includes("Artist") && sheets.includes("Customer") && sheets.length === 11);
@@ -242,7 +265,16 @@ async function main() {
         await xlsxProvider.connect();
         const schema = await xlsxProvider.getSchema();
         assert.equal(schema.tables.length, 11);
-        console.log(`PASS xlsx live query (${schema.tables.length} sheet views)`);
+        assert.ok(
+          schema.tables.every((t) => t.rowCount === -1 && t.columns.length === 0),
+          "XLSX getSchema() should stay lazy before any sheet is opened"
+        );
+        const invoiceData = await xlsxProvider.getTableData("Invoice", 0);
+        assert.ok(invoiceData.totalRows === 412 && invoiceData.rows.length > 0);
+        const refreshedSchema = await xlsxProvider.getSchema();
+        const invEntry = refreshedSchema.tables.find((t) => t.name === "Invoice");
+        assert.ok(invEntry && invEntry.rowCount === 412 && invEntry.columns.length > 0);
+        console.log(`PASS xlsx lazy sheet + Invoice parse (${invoiceData.totalRows} rows)`);
       } catch (err) {
         console.warn("SKIP xlsx live query (excel extension unavailable offline):", err instanceof Error ? err.message : String(err));
       } finally {

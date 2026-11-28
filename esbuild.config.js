@@ -11,7 +11,7 @@ const extensionBuild = {
   platform: "node",
   format: "cjs",
   target: "node20",
-  external: ["vscode", "@duckdb/node-api"],
+  external: ["vscode", "@duckdb/node-bindings"],
   sourcemap: !production,
   minify: production,
 };

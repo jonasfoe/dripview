@@ -1,6 +1,15 @@
-# DripView — DuckDB & Data Viewer
-
-Browse and query DuckDB databases, Parquet, Arrow/Feather, CSV, TSV, and JSON files directly inside VS Code.
+<div align="center">
+  <img src="images/icon.svg" alt="DripView logo" width="80" />
+  <h1>DripView — DuckDB &amp; Data Viewer</h1>
+  <p>
+    Fast DuckDB, Parquet, Arrow, and CSV/TSV inspection in VS Code — zero boilerplate, all drip.
+  </p>
+  <p>
+    <a href="#ai-native-development">
+      <img src="https://img.shields.io/badge/development-AI--native-8B5CF6?style=flat-square" alt="AI-Native Development" />
+    </a>
+  </p>
+</div>
 
 Forked from [caioricciuti/vs-duckdb-viewer](https://github.com/caioricciuti/vs-duckdb-viewer) (MIT) with cross-platform native VSIX packaging, `.tsv` and Apache Arrow IPC / Feather support, deduplicated webview hosting, and deep-linking (`dripview.openAt`) for integration with **DripGrep**.
 
@@ -59,6 +68,14 @@ Platform-specific `.vsix` targets are built in CI via `.github/workflows/release
 | Explain query | `Ctrl+Shift+Enter` / `Cmd+Shift+Enter` |
 | Focus editor  | `Ctrl+L` / `Cmd+L`                     |
 | Close modal   | `Escape`                               |
+
+## AI-Native Development
+
+This project is built using an **AI-native workflow**: AI coding agents write a large share of the implementation, while architecture, design decisions, review, and automated verification are human-directed. Every change is still expected to meet normal engineering standards — clean architecture, strict typing, tests, and real verification against actual data files.
+
+**Contributions:** AI-assisted PRs and issues are explicitly welcome (see [CONTRIBUTING.md](CONTRIBUTING.md)). The bar is the same regardless of how the code was written: keep changes focused, make sure tests and checks pass, and be able to explain and stand behind what you submit.
+
+If you prefer software developed strictly without AI assistance, this probably isn't the project for you — no hard feelings.
 
 ## License
 

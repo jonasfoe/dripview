@@ -114,6 +114,18 @@ export class DripViewSession implements vscode.Disposable {
         return;
       }
 
+      if (target.sql) {
+        this.addToHistory(target.sql);
+        const result = await this.provider.runQuery(target.sql);
+        await this.webview.postMessage({
+          type: "queryResult",
+          ...result,
+          executedSql: target.sql,
+          highlightColumn: target.column,
+        });
+        return;
+      }
+
       if (table && target.rows && target.rows.length > 0) {
         const rowList = target.rows
           .filter((r) => Number.isInteger(r) && r >= 0)
@@ -130,18 +142,6 @@ export class DripViewSession implements vscode.Disposable {
           });
           return;
         }
-      }
-
-      if (target.sql) {
-        this.addToHistory(target.sql);
-        const result = await this.provider.runQuery(target.sql);
-        await this.webview.postMessage({
-          type: "queryResult",
-          ...result,
-          executedSql: target.sql,
-          highlightColumn: target.column,
-        });
-        return;
       }
 
       if (!table) return;

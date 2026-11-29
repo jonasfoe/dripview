@@ -5,6 +5,7 @@ export interface SchemaColumn {
 
 export interface SchemaTable {
   name: string;
+  catalog?: string;
   schema?: string;
   tableName?: string;
   rowCount: number;
@@ -61,6 +62,14 @@ export const SUPPORTED_DATA_EXTENSIONS = [
   "jsonl",
   "ndjson",
   "gz",
+] as const;
+
+export const DATABASE_FILE_EXTENSIONS = [
+  "duckdb",
+  "ddb",
+  "sqlite",
+  "sqlite3",
+  "db",
 ] as const;
 
 export const ATTACHABLE_DATA_EXTENSIONS = [

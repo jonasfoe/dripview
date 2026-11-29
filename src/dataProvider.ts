@@ -14,8 +14,17 @@ export interface MysqlConnectionParams {
   readOnly: true;
 }
 
+export interface DataConnectionSummary {
+  id: string;
+  uri: string;
+  name: string;
+  detail: string;
+  format: string;
+}
+
 export interface DataConnectionProviderApiV1 {
   readonly version: 1;
+  listConnections?(): Promise<DataConnectionSummary[]>;
   getConnectionParams(uri: string): Promise<MysqlConnectionParams | null>;
   getSchema(uri: string): Promise<SchemaInfo>;
   getTableData(
@@ -66,5 +75,7 @@ export interface IDataProvider {
   ): Promise<IQueryResult>;
   runQuery(sql: string, maxRows?: number): Promise<IQueryResult>;
   attachFile(filePath: string, alias: string): Promise<void>;
+  attachDatabase(filePath: string, alias: string): Promise<void>;
+  attachRemoteDatabase(params: MysqlConnectionParams, alias: string): Promise<void>;
   dispose(): void;
 }

@@ -149,6 +149,15 @@ export function quoteTableRef(
 ): string {
   const entry = schemaTables?.find((t) => t.name === table);
   if (entry) {
+    if (entry.catalog && entry.tableName) {
+      if (entry.catalog === "temp") {
+        return `${quoteIdent("temp")}.${quoteIdent("main")}.${quoteIdent(entry.tableName)}`;
+      }
+      if (entry.schema && entry.schema !== "main") {
+        return `${quoteIdent(entry.catalog)}.${quoteIdent(entry.schema)}.${quoteIdent(entry.tableName)}`;
+      }
+      return `${quoteIdent(entry.catalog)}.${quoteIdent(entry.tableName)}`;
+    }
     if (entry.schema && entry.schema !== "main" && entry.tableName) {
       return `${quoteIdent(entry.schema)}.${quoteIdent(entry.tableName)}`;
     }
@@ -206,6 +215,20 @@ export function buildSqliteImmutableUri(filePath: string): string {
   return `${prefix}${encoded}?mode=ro&immutable=1`;
 }
 
+type AttachedSource =
+  | { kind: "file"; filePath: string; alias: string; useTempView: boolean }
+  | { kind: "duckdb"; filePath: string; alias: string }
+  | { kind: "sqlite"; filePath: string; alias: string }
+  | { kind: "mysql"; params: MysqlConnectionParams; alias: string };
+
+const RESERVED_CATALOG_ALIASES = new Set([
+  "memory",
+  "temp",
+  "system",
+  "sqlite_db",
+  "mysql_db",
+]);
+
 export class DuckDBProvider implements IDataProvider {
   private static readonly IDLE_CLOSE_MS = 1000;
   private instance: DuckDBInstance | null = null;
@@ -224,7 +247,11 @@ export class DuckDBProvider implements IDataProvider {
   private isSqliteMode: boolean;
   private xlsxSheets: string[] = [];
   private loadedXlsxSheets = new Set<string>();
-  private tableCatalog = new Map<string, { schema: string; table: string }>();
+  private tableCatalog = new Map<
+    string,
+    { catalog?: string; schema: string; table: string }
+  >();
+  private attachedSources: AttachedSource[] = [];
   private sqliteTempDir: string | null = null;
   private sqliteAttachMode: "direct" | "immutable" | "snapshot" | null = null;
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
@@ -281,11 +308,15 @@ export class DuckDBProvider implements IDataProvider {
   private scheduleIdleClose(): void {
     // Keep in-memory data-file, remote-DB, and lock-free SQLite (`immutable` / `snapshot`)
     // sessions open so subsequent actions are instant; only release OS locks for `direct` DBs.
+    const hasLocalDbAttachment = this.attachedSources.some(
+      (s) => s.kind === "duckdb" || s.kind === "sqlite"
+    );
     if (
-      this.isDataFileMode ||
-      this.mysqlParams ||
-      this.sqliteAttachMode === "immutable" ||
-      this.sqliteAttachMode === "snapshot" ||
+      (!hasLocalDbAttachment &&
+        (this.isDataFileMode ||
+          this.mysqlParams ||
+          this.sqliteAttachMode === "immutable" ||
+          this.sqliteAttachMode === "snapshot")) ||
       this.disposed
     ) {
       return;
@@ -325,16 +356,15 @@ export class DuckDBProvider implements IDataProvider {
         await this.ensureExcelExtension();
         this.xlsxSheets = readXlsxSheetNames(this.filePath);
         this.loadedXlsxSheets.clear();
-        if (this.xlsxSheets.length > 0) {
-          return;
+        if (this.xlsxSheets.length === 0) {
+          await this.loadXlsxTableOrFallback(this.connection, "data");
         }
-        await this.loadXlsxTableOrFallback(this.connection, "data");
-        return;
+      } else {
+        const escaped = escapeSqlLiteral(this.filePath);
+        await this.connection.run(
+          `CREATE OR REPLACE VIEW data AS SELECT * FROM ${readerFn(this.filePath)}('${escaped}')`
+        );
       }
-      const escaped = escapeSqlLiteral(this.filePath);
-      await this.connection.run(
-        `CREATE OR REPLACE VIEW data AS SELECT * FROM ${readerFn(this.filePath)}('${escaped}')`
-      );
     } else if (this.isSqliteMode) {
       this.instance = await DuckDBInstance.create();
       this.connection = await this.instance.connect();
@@ -365,6 +395,10 @@ export class DuckDBProvider implements IDataProvider {
         access_mode: "READ_ONLY",
       });
       this.connection = await this.instance.connect();
+    }
+
+    for (const src of this.attachedSources) {
+      await this.applyAttachedSource(this.connection!, src);
     }
   }
 
@@ -503,7 +537,6 @@ export class DuckDBProvider implements IDataProvider {
     this.excelLoaded = false;
     this.mysqlLoaded = false;
     this.loadedXlsxSheets.clear();
-    this.tableCatalog.clear();
   }
 
   private withConnection<T>(
@@ -538,6 +571,15 @@ export class DuckDBProvider implements IDataProvider {
   private quoteTableRef(table: string): string {
     const entry = this.tableCatalog.get(table);
     if (entry) {
+      if (entry.catalog) {
+        if (entry.catalog === "temp") {
+          return `${quoteIdent("temp")}.${quoteIdent("main")}.${quoteIdent(entry.table)}`;
+        }
+        if (entry.schema !== "main") {
+          return `${quoteIdent(entry.catalog)}.${quoteIdent(entry.schema)}.${quoteIdent(entry.table)}`;
+        }
+        return `${quoteIdent(entry.catalog)}.${quoteIdent(entry.table)}`;
+      }
       return entry.schema === "main"
         ? quoteIdent(entry.table)
         : `${quoteIdent(entry.schema)}.${quoteIdent(entry.table)}`;
@@ -549,10 +591,21 @@ export class DuckDBProvider implements IDataProvider {
       table.includes(".")
     ) {
       const dotIdx = table.indexOf(".");
-      const schema = table.slice(0, dotIdx);
-      const tableName = table.slice(dotIdx + 1);
-      if (schema && tableName) {
-        return `${quoteIdent(schema)}.${quoteIdent(tableName)}`;
+      const first = table.slice(0, dotIdx);
+      const rest = table.slice(dotIdx + 1);
+      if (first && rest) {
+        if (
+          rest.includes(".") &&
+          this.attachedSources.some((s) => s.alias === first)
+        ) {
+          const secondDot = rest.indexOf(".");
+          const schema = rest.slice(0, secondDot);
+          const tableName = rest.slice(secondDot + 1);
+          if (schema && tableName) {
+            return `${quoteIdent(first)}.${quoteIdent(schema)}.${quoteIdent(tableName)}`;
+          }
+        }
+        return `${quoteIdent(first)}.${quoteIdent(rest)}`;
       }
     }
     return quoteIdent(table);
@@ -571,7 +624,6 @@ export class DuckDBProvider implements IDataProvider {
     `);
     const colRows = colReader.getRows();
 
-    this.tableCatalog.clear();
     const tableMap = new Map<
       string,
       { schema: string; tableName: string; columns: SchemaColumn[] }
@@ -620,8 +672,131 @@ export class DuckDBProvider implements IDataProvider {
     return tables;
   }
 
+  private async queryAttachedTables(
+    conn: DuckDBConnection
+  ): Promise<SchemaTable[]> {
+    const tables: SchemaTable[] = [];
+
+    const hasTempViews = this.attachedSources.some(
+      (s) => s.kind === "file" && s.useTempView
+    );
+    if (hasTempViews) {
+      const tempReader = await conn.runAndReadAll(`
+        SELECT table_name, column_name, data_type
+        FROM information_schema.columns
+        WHERE table_catalog = 'temp'
+          AND table_schema = 'main'
+        ORDER BY table_name, ordinal_position
+      `);
+      const tempMap = new Map<string, SchemaColumn[]>();
+      for (const row of tempReader.getRows()) {
+        const tableName = row[0] as string;
+        const colName = row[1] as string;
+        const colType = row[2] as string;
+        if (!tempMap.has(tableName)) {
+          tempMap.set(tableName, []);
+        }
+        tempMap.get(tableName)!.push({ name: colName, type: colType });
+      }
+      for (const [tableName, columns] of tempMap) {
+        this.tableCatalog.set(tableName, {
+          catalog: "temp",
+          schema: "main",
+          table: tableName,
+        });
+        let rowCount = -1;
+        try {
+          const countReader = await conn.runAndReadAll(
+            `SELECT COUNT(*)::INTEGER FROM ${this.quoteTableRef(tableName)}`
+          );
+          rowCount = Number(countReader.getRows()[0][0]);
+        } catch {
+          // ignore
+        }
+        tables.push({
+          name: tableName,
+          catalog: "temp",
+          schema: "main",
+          tableName,
+          rowCount,
+          columns,
+        });
+      }
+    }
+
+    for (const src of this.attachedSources) {
+      if (src.kind === "file") continue;
+      const schemaFilter =
+        src.kind === "mysql"
+          ? `table_schema = '${escapeSqlLiteral(src.params.database)}'`
+          : `table_schema NOT IN ('information_schema', 'pg_catalog')`;
+      const colReader = await conn.runAndReadAll(`
+        SELECT table_schema, table_name, column_name, data_type
+        FROM information_schema.columns
+        WHERE table_catalog = '${escapeSqlLiteral(src.alias)}'
+          AND ${schemaFilter}
+        ORDER BY CASE WHEN table_schema = 'main' THEN 0 ELSE 1 END,
+                 table_schema,
+                 table_name,
+                 ordinal_position
+      `);
+      const colMap = new Map<
+        string,
+        { schema: string; tableName: string; columns: SchemaColumn[] }
+      >();
+      for (const row of colReader.getRows()) {
+        const tableSchema = row[0] as string;
+        const tableName = row[1] as string;
+        const colName = row[2] as string;
+        const colType = row[3] as string;
+        const displayName =
+          src.kind === "mysql" || tableSchema === "main"
+            ? `${src.alias}.${tableName}`
+            : `${src.alias}.${tableSchema}.${tableName}`;
+        if (!colMap.has(displayName)) {
+          colMap.set(displayName, {
+            schema: tableSchema,
+            tableName,
+            columns: [],
+          });
+          this.tableCatalog.set(displayName, {
+            catalog: src.alias,
+            schema: tableSchema,
+            table: tableName,
+          });
+        }
+        colMap.get(displayName)!.columns.push({ name: colName, type: colType });
+      }
+      for (const [displayName, info] of colMap) {
+        let rowCount = -1;
+        if (src.kind !== "mysql") {
+          try {
+            const countReader = await conn.runAndReadAll(
+              `SELECT COUNT(*)::INTEGER FROM ${this.quoteTableRef(displayName)}`
+            );
+            rowCount = Number(countReader.getRows()[0][0]);
+          } catch {
+            // ignore
+          }
+        }
+        tables.push({
+          name: displayName,
+          catalog: src.alias,
+          schema: info.schema,
+          tableName: info.tableName,
+          rowCount,
+          columns: info.columns,
+        });
+      }
+    }
+
+    return tables;
+  }
+
   async getSchema(): Promise<SchemaInfo> {
     return this.withConnection(async (conn) => {
+      this.tableCatalog.clear();
+
       if (this.mysqlParams) {
         const escapedDb = this.mysqlParams.database.replace(/'/g, "''");
         const colReader = await conn.runAndReadAll(`
@@ -644,7 +819,8 @@ export class DuckDBProvider implements IDataProvider {
         for (const [name, columns] of tableMap) {
           tables.push({ name, rowCount: -1, columns });
         }
-        return { tables };
+        const attached = await this.queryAttachedTables(conn);
+        return { tables: [...tables, ...attached] };
       }
 
       if (this.isXlsxMode && this.xlsxSheets.length > 0) {
@@ -658,10 +834,13 @@ export class DuckDBProvider implements IDataProvider {
           (sheet) =>
             loadedMap.get(sheet) ?? { name: sheet, rowCount: -1, columns: [] }
         );
-        return { tables };
+        const attached = await this.queryAttachedTables(conn);
+        return { tables: [...tables, ...attached] };
       }
 
-      return { tables: await this.querySchemaTables(conn) };
+      const primary = await this.querySchemaTables(conn);
+      const attached = await this.queryAttachedTables(conn);
+      return { tables: [...primary, ...attached] };
     });
   }
 
@@ -754,33 +933,155 @@ export class DuckDBProvider implements IDataProvider {
 
   dispose(): void {
     this.disposed = true;
+    this.attachedSources = [];
+    this.tableCatalog.clear();
     this.closeHandles();
   }
 
   get canAttachFiles(): boolean {
-    return this.isDataFileMode || Boolean(this.mysqlParams);
+    return true;
+  }
+
+  private allocateAlias(raw: string): string {
+    const base =
+      raw
+        .replace(/[^a-zA-Z0-9_]+/g, "_")
+        .replace(/^_+|_+$/g, "") || "attached";
+    const used = new Set(RESERVED_CATALOG_ALIASES);
+    if (this.isDataFileMode) {
+      used.add("data");
+    }
+    for (const src of this.attachedSources) {
+      used.add(src.alias.toLowerCase());
+    }
+    let candidate = base;
+    let suffix = 2;
+    while (used.has(candidate.toLowerCase())) {
+      candidate = `${base}_${suffix}`;
+      suffix++;
+    }
+    return candidate;
+  }
+
+  private async applyAttachedSource(
+    conn: DuckDBConnection,
+    src: AttachedSource
+  ): Promise<void> {
+    switch (src.kind) {
+      case "file": {
+        if (isArrowFile(src.filePath)) {
+          await this.ensureArrowExtension();
+        }
+        if (isXlsxFile(src.filePath)) {
+          await this.ensureExcelExtension();
+        }
+        const escaped = escapeSqlLiteral(src.filePath);
+        const targetView = src.useTempView
+          ? `CREATE OR REPLACE TEMP VIEW ${quoteIdent(src.alias)}`
+          : this.mysqlParams
+            ? `CREATE OR REPLACE VIEW memory.main.${quoteIdent(src.alias)}`
+            : `CREATE OR REPLACE VIEW ${quoteIdent(src.alias)}`;
+        await conn.run(
+          `${targetView} AS SELECT * FROM ${readerFn(src.filePath)}('${escaped}')`
+        );
+        break;
+      }
+      case "duckdb": {
+        const escaped = escapeSqlLiteral(src.filePath);
+        await conn.run(
+          `ATTACH '${escaped}' AS ${quoteIdent(src.alias)} (READ_ONLY)`
+        );
+        break;
+      }
+      case "sqlite": {
+        await this.ensureSqliteExtension();
+        const qAlias = quoteIdent(src.alias);
+        if (!isUncPath(src.filePath)) {
+          try {
+            await conn.run(
+              `ATTACH '${escapeSqlLiteral(src.filePath)}' AS ${qAlias} (TYPE sqlite, READ_ONLY, BUSY_TIMEOUT 250)`
+            );
+            return;
+          } catch (err: unknown) {
+            if (!isSqliteLockError(err)) {
+              throw err;
+            }
+            try {
+              await conn.run(`DETACH IF EXISTS ${qAlias}`);
+            } catch {
+              /* ignore cleanup */
+            }
+          }
+        }
+        const immutableUri = escapeSqlLiteral(
+          buildSqliteImmutableUri(src.filePath)
+        );
+        await conn.run(
+          `ATTACH '${immutableUri}' AS ${qAlias} (TYPE sqlite, READ_ONLY)`
+        );
+        break;
+      }
+      case "mysql": {
+        await this.ensureMysqlExtension();
+        const p = src.params;
+        const secretName = `__dripview_mysql_${src.alias}`;
+        await conn.run(`
+          CREATE OR REPLACE SECRET ${quoteIdent(secretName)} (
+            TYPE MYSQL,
+            HOST '${escapeSqlLiteral(p.host)}',
+            PORT ${Math.floor(p.port)},
+            DATABASE '${escapeSqlLiteral(p.database)}',
+            USER '${escapeSqlLiteral(p.user)}',
+            PASSWORD '${escapeSqlLiteral(p.password)}'
+          )
+        `);
+        await conn.run(
+          `ATTACH '' AS ${quoteIdent(src.alias)} (TYPE MYSQL, SECRET ${quoteIdent(secretName)}, READ_ONLY)`
+        );
+        break;
+      }
+    }
   }
 
   async attachFile(filePath: string, alias: string): Promise<void> {
-    this.assertConnected();
-    if (!this.canAttachFiles) {
-      throw new Error(
-        "Attach is only supported when viewing data files or attached remote databases."
-      );
-    }
-    if (isArrowFile(filePath)) {
-      await this.ensureArrowExtension();
-    }
-    if (isXlsxFile(filePath)) {
-      await this.ensureExcelExtension();
-    }
-    const escaped = filePath.replace(/'/g, "''");
-    const targetView = this.mysqlParams
-      ? `memory.main.${quoteIdent(alias)}`
-      : quoteIdent(alias);
-    await this.connection!.run(
-      `CREATE OR REPLACE VIEW ${targetView} AS SELECT * FROM ${readerFn(filePath)}('${escaped}')`
-    );
+    await this.withConnection(async (conn) => {
+      const safeAlias = this.allocateAlias(alias);
+      const src: AttachedSource = {
+        kind: "file",
+        filePath,
+        alias: safeAlias,
+        useTempView: !this.isDataFileMode && !this.mysqlParams,
+      };
+      await this.applyAttachedSource(conn, src);
+      this.attachedSources.push(src);
+    });
+  }
+
+  async attachDatabase(filePath: string, alias: string): Promise<void> {
+    await this.withConnection(async (conn) => {
+      const safeAlias = this.allocateAlias(alias);
+      const src: AttachedSource = isSqliteFile(filePath)
+        ? { kind: "sqlite", filePath, alias: safeAlias }
+        : { kind: "duckdb", filePath, alias: safeAlias };
+      await this.applyAttachedSource(conn, src);
+      this.attachedSources.push(src);
+    });
+  }
+
+  async attachRemoteDatabase(
+    params: MysqlConnectionParams,
+    alias: string
+  ): Promise<void> {
+    await this.withConnection(async (conn) => {
+      const safeAlias = this.allocateAlias(alias);
+      const src: AttachedSource = {
+        kind: "mysql",
+        params,
+        alias: safeAlias,
+      };
+      await this.applyAttachedSource(conn, src);
+      this.attachedSources.push(src);
+    });
   }
 
   private async ensureArrowExtension(): Promise<void> {

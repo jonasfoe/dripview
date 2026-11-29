@@ -1,10 +1,19 @@
 import * as vscode from "vscode";
 import * as path from "path";
-import { createProviderForUri } from "./connectionResolver";
-import type { IDataProvider, IQueryResult } from "./dataProvider";
+import {
+  createProviderForUri,
+  listRemoteConnections,
+  resolveMysqlConnectionParams,
+} from "./connectionResolver";
+import type {
+  DataConnectionSummary,
+  IDataProvider,
+  IQueryResult,
+} from "./dataProvider";
 import { quoteTableRef, stripDataExtension } from "./duckdbProvider";
 import {
   ATTACHABLE_DATA_EXTENSIONS,
+  DATABASE_FILE_EXTENSIONS,
   MAX_QUERY_ROWS,
   PAGE_SIZE,
   resolveSchemaTargetMode,
@@ -548,33 +557,7 @@ export class DripViewSession implements vscode.Disposable {
           break;
         }
         case "requestAttachFile": {
-          if (!this.provider) break;
-          if (!this.provider.canAttachFiles) {
-            await this.webview.postMessage({
-              type: "error",
-              message:
-                "Attach is only supported when viewing data files or DuckDB-attached databases.",
-            });
-            break;
-          }
-          const files = await vscode.window.showOpenDialog({
-            canSelectFiles: true,
-            canSelectFolders: false,
-            canSelectMany: false,
-            filters: {
-              "Data Files": [...ATTACHABLE_DATA_EXTENSIONS],
-            },
-          });
-          if (!files || files.length === 0) break;
-          const attachPath = files[0].fsPath;
-          const alias = stripDataExtension(path.basename(attachPath));
-          await this.provider.attachFile(attachPath, alias);
-          const updatedSchema = await this.provider.getSchema();
-          this.cachedSchema = updatedSchema;
-          await this.webview.postMessage({
-            type: "schemaLoaded",
-            schema: updatedSchema,
-          });
+          await this.promptAttachSource();
           break;
         }
         case "searchInDripGrep": {
@@ -596,6 +579,197 @@ export class DripViewSession implements vscode.Disposable {
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
       await this.webview.postMessage({ type: "error", message });
+    }
+  }
+
+  private defaultDialogUri(): vscode.Uri | undefined {
+    if (this.sourceUri.scheme === "file") {
+      return vscode.Uri.file(path.dirname(this.sourceUri.fsPath));
+    }
+    return vscode.workspace.workspaceFolders?.[0]?.uri;
+  }
+
+  private async refreshAttachedSchema(): Promise<void> {
+    if (!this.provider) return;
+    const updatedSchema = await this.provider.getSchema();
+    this.cachedSchema = updatedSchema;
+    await this.webview.postMessage({
+      type: "schemaLoaded",
+      schema: updatedSchema,
+    });
+  }
+
+  private async attachDataFileDialog(): Promise<void> {
+    if (!this.provider) return;
+    const files = await vscode.window.showOpenDialog({
+      canSelectFiles: true,
+      canSelectFolders: false,
+      canSelectMany: false,
+      defaultUri: this.defaultDialogUri(),
+      openLabel: "Attach Data File",
+      filters: {
+        "Data Files": [...ATTACHABLE_DATA_EXTENSIONS],
+      },
+    });
+    if (!files || files.length === 0) return;
+    const attachPath = files[0].fsPath;
+    const alias = stripDataExtension(path.basename(attachPath));
+    await this.provider.attachFile(attachPath, alias);
+    await this.refreshAttachedSchema();
+  }
+
+  private async attachLocalDatabaseDialog(): Promise<void> {
+    if (!this.provider) return;
+    const files = await vscode.window.showOpenDialog({
+      canSelectFiles: true,
+      canSelectFolders: false,
+      canSelectMany: false,
+      defaultUri: this.defaultDialogUri(),
+      openLabel: "Attach Database",
+      filters: {
+        "Database Files": [...DATABASE_FILE_EXTENSIONS],
+      },
+    });
+    if (!files || files.length === 0) return;
+    const dbPath = files[0].fsPath;
+    const alias = stripDataExtension(path.basename(dbPath));
+    await this.provider.attachDatabase(dbPath, alias);
+    await this.refreshAttachedSchema();
+  }
+
+  private async attachRemoteConnection(
+    conn: DataConnectionSummary
+  ): Promise<void> {
+    if (!this.provider) return;
+    const params = await resolveMysqlConnectionParams(conn.uri);
+    if (!params) {
+      throw new Error(`Database connection '${conn.name}' not found.`);
+    }
+    const alias = params.database || params.name;
+    await this.provider.attachRemoteDatabase(params, alias);
+    await this.refreshAttachedSchema();
+  }
+
+  async promptAttachDatabase(): Promise<void> {
+    await this.showAttachPicker({ includeDataFiles: false });
+  }
+
+  async promptAttachSource(): Promise<void> {
+    await this.showAttachPicker({ includeDataFiles: true });
+  }
+
+  private async showAttachPicker(opts: {
+    includeDataFiles: boolean;
+  }): Promise<void> {
+    if (!this.provider) return;
+    if (this.provider.engineKind === "native") {
+      const msg =
+        "Attaching files or databases requires DuckDB engine mode (unavailable in native MySQL fallback).";
+      await this.webview.postMessage({ type: "error", message: msg });
+      void vscode.window.showErrorMessage(msg);
+      return;
+    }
+
+    try {
+      const { hasProvider, addCommand, connections } =
+        await listRemoteConnections();
+
+      type AttachItem = vscode.QuickPickItem & {
+        action?: "dataFile" | "localDb" | "remote" | "addRemote" | "installDripDb";
+        conn?: DataConnectionSummary;
+      };
+
+      const items: AttachItem[] = [];
+      if (opts.includeDataFiles) {
+        items.push({
+          label: "$(file-add) Attach Data File…",
+          description: "CSV, TSV, Parquet, Arrow, Excel (.xlsx), JSON, .gz",
+          action: "dataFile",
+        });
+      }
+      items.push({
+        label: "$(database) Attach Local Database File…",
+        description: ".duckdb, .ddb, .sqlite, .sqlite3, .db",
+        action: "localDb",
+      });
+
+      if (connections.length > 0 || hasProvider) {
+        items.push({
+          label: "Remote Databases (DripDB)",
+          kind: vscode.QuickPickItemKind.Separator,
+        });
+      }
+      for (const conn of connections) {
+        items.push({
+          label: `$(plug) ${conn.name}`,
+          description: conn.detail,
+          action: "remote",
+          conn,
+        });
+      }
+      if (hasProvider && addCommand) {
+        items.push({
+          label: "$(add) Add New Database Connection…",
+          description: "Configure a new MySQL connection in DripDB and attach it",
+          action: "addRemote",
+        });
+      } else if (!hasProvider) {
+        items.push({
+          label: "$(extensions) Install DripDB for MySQL connections…",
+          description: "dripgrep.dripdb",
+          action: "installDripDb",
+        });
+      }
+
+      const picked = await vscode.window.showQuickPick(items, {
+        title: opts.includeDataFiles
+          ? "Attach Data File or Database"
+          : "Attach Database to DripView",
+        placeHolder: opts.includeDataFiles
+          ? "Choose a data file, local database, or DripDB connection to attach"
+          : "Choose a local database file or DripDB connection to attach",
+      });
+      if (!picked || !picked.action) return;
+
+      switch (picked.action) {
+        case "dataFile":
+          await this.attachDataFileDialog();
+          break;
+        case "localDb":
+          await this.attachLocalDatabaseDialog();
+          break;
+        case "remote":
+          if (picked.conn) {
+            await this.attachRemoteConnection(picked.conn);
+          }
+          break;
+        case "addRemote": {
+          if (!addCommand) break;
+          const prevIds = new Set(connections.map((c) => c.id));
+          const created = await vscode.commands.executeCommand<
+            { id?: string } | undefined
+          >(addCommand);
+          const refreshed = await listRemoteConnections();
+          const targetConn =
+            (created?.id &&
+              refreshed.connections.find((c) => c.id === created.id)) ||
+            refreshed.connections.find((c) => !prevIds.has(c.id));
+          if (targetConn) {
+            await this.attachRemoteConnection(targetConn);
+          }
+          break;
+        }
+        case "installDripDb":
+          await vscode.commands.executeCommand(
+            "extension.open",
+            "dripgrep.dripdb"
+          );
+          break;
+      }
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      await this.webview.postMessage({ type: "error", message });
+      void vscode.window.showErrorMessage(`Attach failed: ${message}`);
     }
   }
 
@@ -648,7 +822,7 @@ export function getViewerHtml(
       <div class="sidebar-header">
         <span class="sidebar-title">Schema</span>
         <div class="sidebar-header-actions">
-          <button class="icon-btn" id="attach-file-btn" title="Attach a data file (CSV, TSV, Parquet, Arrow, JSON, .gz)">
+          <button class="icon-btn" id="attach-file-btn" title="Attach a data file or database">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M12 5v14"/><path d="M5 12h14"/>
             </svg>

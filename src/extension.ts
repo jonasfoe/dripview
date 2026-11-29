@@ -1,7 +1,14 @@
 import * as vscode from "vscode";
-import { DripViewPanel } from "./webviewPanel";
+import { listRemoteConnections } from "./connectionResolver";
+import type { DataConnectionSummary } from "./dataProvider";
 import { DripViewEditorProvider } from "./customEditorProvider";
-import { SUPPORTED_DATA_EXTENSIONS, type DeepLinkTarget } from "./shared/types";
+import { sessionRegistry } from "./sessionRegistry";
+import {
+  DATABASE_FILE_EXTENSIONS,
+  SUPPORTED_DATA_EXTENSIONS,
+  type DeepLinkTarget,
+} from "./shared/types";
+import { DripViewPanel } from "./webviewPanel";
 
 export interface DripViewApi {
   openFile(uri?: vscode.Uri | string): Promise<void>;
@@ -38,6 +45,7 @@ export function activate(context: vscode.ExtensionContext): DripViewApi {
         canSelectFiles: true,
         canSelectFolders: false,
         canSelectMany: false,
+        defaultUri: vscode.workspace.workspaceFolders?.[0]?.uri,
         filters: {
           "Data Files": [...SUPPORTED_DATA_EXTENSIONS],
         },
@@ -46,6 +54,116 @@ export function activate(context: vscode.ExtensionContext): DripViewApi {
       targetUri = files[0];
     }
     await DripViewPanel.createOrShow(context, targetUri);
+  };
+
+  const openDatabase = async (): Promise<void> => {
+    const { hasProvider, addCommand, connections } =
+      await listRemoteConnections();
+
+    type OpenDbItem = vscode.QuickPickItem & {
+      action?: "remote" | "addRemote" | "localDb" | "installDripDb";
+      conn?: DataConnectionSummary;
+    };
+
+    const items: OpenDbItem[] = [];
+    for (const conn of connections) {
+      items.push({
+        label: `$(database) ${conn.name}`,
+        description: conn.detail,
+        action: "remote",
+        conn,
+      });
+    }
+    if (hasProvider && addCommand) {
+      items.push({
+        label: "$(add) Add New Database Connection…",
+        description: "Configure a new MySQL connection in DripDB and open it",
+        action: "addRemote",
+      });
+    } else if (!hasProvider) {
+      items.push({
+        label: "$(extensions) Install DripDB for MySQL connections…",
+        description: "dripgrep.dripdb",
+        action: "installDripDb",
+      });
+    }
+    items.push({
+      label: "$(folder-opened) Open Local Database File…",
+      description: ".duckdb, .ddb, .sqlite, .sqlite3, .db",
+      action: "localDb",
+    });
+
+    const picked = await vscode.window.showQuickPick(items, {
+      title: "DripView: Open Database",
+      placeHolder: "Select a DripDB connection or open a local database file",
+    });
+    if (!picked || !picked.action) return;
+
+    switch (picked.action) {
+      case "remote":
+        if (picked.conn) {
+          await DripViewPanel.createOrShow(
+            context,
+            vscode.Uri.parse(picked.conn.uri)
+          );
+        }
+        break;
+      case "addRemote": {
+        if (!addCommand) break;
+        const prevIds = new Set(connections.map((c) => c.id));
+        const created = await vscode.commands.executeCommand<
+          { id?: string } | undefined
+        >(addCommand);
+        const refreshed = await listRemoteConnections();
+        const targetConn =
+          (created?.id &&
+            refreshed.connections.find((c) => c.id === created.id)) ||
+          refreshed.connections.find((c) => !prevIds.has(c.id));
+        if (targetConn) {
+          await DripViewPanel.createOrShow(
+            context,
+            vscode.Uri.parse(targetConn.uri)
+          );
+        }
+        break;
+      }
+      case "localDb": {
+        const files = await vscode.window.showOpenDialog({
+          canSelectFiles: true,
+          canSelectFolders: false,
+          canSelectMany: false,
+          defaultUri: vscode.workspace.workspaceFolders?.[0]?.uri,
+          openLabel: "Open Database",
+          filters: {
+            "Database Files": [...DATABASE_FILE_EXTENSIONS],
+          },
+        });
+        if (!files || files.length === 0) return;
+        await DripViewPanel.createOrShow(context, files[0]);
+        break;
+      }
+      case "installDripDb":
+        await vscode.commands.executeCommand(
+          "extension.open",
+          "dripgrep.dripdb"
+        );
+        break;
+    }
+  };
+
+  const attachDatabase = async (): Promise<void> => {
+    const active = sessionRegistry.getActive();
+    if (!active?.session.promptAttachDatabase) {
+      const choice = await vscode.window.showInformationMessage(
+        "Open a DripView tab first to attach a database, or open a database directly.",
+        "Open Database…"
+      );
+      if (choice === "Open Database…") {
+        await openDatabase();
+      }
+      return;
+    }
+    await active.session.promptAttachDatabase();
   };
 
   const openAt = async (
@@ -64,12 +182,22 @@ export function activate(context: vscode.ExtensionContext): DripViewApi {
     openFile
   );
   const openAtCmd = vscode.commands.registerCommand("dripview.openAt", openAt);
+  const openDbCmd = vscode.commands.registerCommand(
+    "dripview.openDatabase",
+    openDatabase
+  );
+  const attachDbCmd = vscode.commands.registerCommand(
+    "dripview.attachDatabase",
+    attachDatabase
+  );
 
   context.subscriptions.push(
     editorProvider,
     textEditorProvider,
     openFileCmd,
-    openAtCmd
+    openAtCmd,
+    openDbCmd,
+    attachDbCmd
   );
   console.log(
     "[DripView] Custom editor provider registered for viewType:",

@@ -411,6 +411,15 @@ function quoteIdentSql(name: string): string {
 
 function quoteTableSql(name: string): string {
   const entry = schemaTables.find((t) => t.name === name);
+  if (entry?.catalog && entry.tableName) {
+    if (entry.catalog === "temp") {
+      return `${quoteIdentSql("temp")}.${quoteIdentSql("main")}.${quoteIdentSql(entry.tableName)}`;
+    }
+    if (entry.schema && entry.schema !== "main") {
+      return `${quoteIdentSql(entry.catalog)}.${quoteIdentSql(entry.schema)}.${quoteIdentSql(entry.tableName)}`;
+    }
+    return `${quoteIdentSql(entry.catalog)}.${quoteIdentSql(entry.tableName)}`;
+  }
   if (entry && entry.schema && entry.schema !== "main" && entry.tableName) {
     return `${quoteIdentSql(entry.schema)}.${quoteIdentSql(entry.tableName)}`;
   }
@@ -532,10 +541,10 @@ function renderSchemaTree(): void {
     return;
   }
 
-  const hasNonMainSchema = schemaTables.some((t) =>
-    Boolean(t.schema && t.schema !== "main")
+  const hasGroups = schemaTables.some((t) =>
+    Boolean(t.catalog || (t.schema && t.schema !== "main"))
   );
-  if (!hasNonMainSchema) {
+  if (!hasGroups) {
     schemaTables.forEach((t) => {
       tableList.appendChild(createSchemaTableItem(t, t.name));
     });
@@ -544,16 +553,23 @@ function renderSchemaTree(): void {
 
   const groups = new Map<string, SchemaTable[]>();
   for (const t of schemaTables) {
-    const schemaName = t.schema ?? "main";
-    if (!groups.has(schemaName)) groups.set(schemaName, []);
-    groups.get(schemaName)!.push(t);
+    const groupName =
+      t.catalog === "temp"
+        ? "attached"
+        : t.catalog
+          ? t.schema && t.schema !== "main"
+            ? `${t.catalog}.${t.schema}`
+            : t.catalog
+          : t.schema ?? "main";
+    if (!groups.has(groupName)) groups.set(groupName, []);
+    groups.get(groupName)!.push(t);
   }
 
-  for (const [schemaName, tables] of groups) {
+  for (const [groupName, tables] of groups) {
     const header = document.createElement("li");
     header.className = "tree-schema-header";
-    header.textContent = schemaName;
-    header.title = `Schema: ${schemaName}`;
+    header.textContent = groupName;
+    header.title = `Schema: ${groupName}`;
     tableList.appendChild(header);
     for (const t of tables) {
       tableList.appendChild(createSchemaTableItem(t, t.tableName ?? t.name));

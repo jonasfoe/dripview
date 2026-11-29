@@ -80,17 +80,32 @@ const functionCompletions: Completion[] = DUCKDB_FUNCTIONS.map((fn) => ({
 let tableCompletions: Completion[] = [];
 let columnCompletions: Completion[] = [];
 
+function quoteCompletionIdent(name: string): string {
+  return `"${name.replace(/"/g, '""')}"`;
+}
+
 export function updateSchema(tables: SchemaTable[]): void {
-  tableCompletions = tables.map((t) => ({
-    label: t.name,
-    type: "class",
-    apply:
-      t.schema && t.schema !== "main" && t.tableName
-        ? `"${t.schema.replace(/"/g, '""')}"."${t.tableName.replace(/"/g, '""')}"`
-        : undefined,
-    detail: `${t.rowCount.toLocaleString()} rows`,
-    boost: 2,
-  }));
+  tableCompletions = tables.map((t) => {
+    let apply: string | undefined;
+    if (t.catalog && t.tableName) {
+      if (t.catalog === "temp") {
+        apply = `${quoteCompletionIdent("temp")}.${quoteCompletionIdent("main")}.${quoteCompletionIdent(t.tableName)}`;
+      } else if (t.schema && t.schema !== "main") {
+        apply = `${quoteCompletionIdent(t.catalog)}.${quoteCompletionIdent(t.schema)}.${quoteCompletionIdent(t.tableName)}`;
+      } else {
+        apply = `${quoteCompletionIdent(t.catalog)}.${quoteCompletionIdent(t.tableName)}`;
+      }
+    } else if (t.schema && t.schema !== "main" && t.tableName) {
+      apply = `${quoteCompletionIdent(t.schema)}.${quoteCompletionIdent(t.tableName)}`;
+    }
+    return {
+      label: t.name,
+      type: "class",
+      apply,
+      detail: `${t.rowCount.toLocaleString()} rows`,
+      boost: 2,
+    };
+  });
 
   columnCompletions = [];
   for (const table of tables) {

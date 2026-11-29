@@ -68,5 +68,17 @@ export class RemoteDbProvider implements IDataProvider {
     );
   }
 
+  async attachDatabase(): Promise<void> {
+    throw new Error(
+      "Attaching databases requires DuckDB engine mode (unavailable in native MySQL fallback)."
+    );
+  }
+
+  async attachRemoteDatabase(): Promise<void> {
+    throw new Error(
+      "Attaching remote databases requires DuckDB engine mode (unavailable in native MySQL fallback)."
+    );
+  }
+
   dispose(): void {}
 }

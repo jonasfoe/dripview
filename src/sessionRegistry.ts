@@ -9,11 +9,13 @@ export interface SessionUriLike {
 
 export interface SessionPanelLike {
   readonly visible?: boolean;
+  readonly active?: boolean;
   reveal(): void;
 }
 
 export interface SessionTargetLike {
   applyTarget(target: DeepLinkTarget): Promise<void>;
+  promptAttachDatabase?(): Promise<void>;
 }
 
 export interface RegisteredSession {
@@ -61,8 +63,25 @@ export class SessionRegistry {
   get(uri: SessionUriLike): RegisteredSession | undefined {
     const list = this.entries.get(uriSessionKey(uri));
     if (!list || list.length === 0) return undefined;
+    const active = list.find((e) => e.panel.active === true);
+    if (active) return active;
     const visible = list.find((e) => e.panel.visible === true);
     return visible ?? list[list.length - 1];
+  }
+
+  getActive(): RegisteredSession | undefined {
+    let firstVisible: RegisteredSession | undefined;
+    for (const list of this.entries.values()) {
+      for (const entry of list) {
+        if (entry.panel.active === true) {
+          return entry;
+        }
+        if (!firstVisible && entry.panel.visible === true) {
+          firstVisible = entry;
+        }
+      }
+    }
+    return firstVisible;
   }
 
   size(): number {

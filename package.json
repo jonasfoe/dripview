@@ -149,6 +149,14 @@
       {
         "command": "dripview.openAt",
         "title": "Open with DripView at Location"
+      },
+      {
+        "command": "dripview.openDatabase",
+        "title": "DripView: Open Database"
+      },
+      {
+        "command": "dripview.attachDatabase",
+        "title": "DripView: Attach Database"
       }
     ],
     "menus": {

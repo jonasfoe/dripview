@@ -448,6 +448,19 @@ async function main() {
       assert.equal(registry.get(uriDotDot), ceEntry);
       registry.register(uri1, panelEntry);
       assert.equal(registry.get(uri1), panelEntry, "visible panel should be preferred");
+      assert.equal(registry.getActive(), panelEntry, "visible panel returned when none marked active");
+      const activeEntry = {
+        panel: { visible: true, active: true, reveal() {} },
+        session: { async applyTarget() {} },
+      };
+      const uri2 = {
+        scheme: "file",
+        fsPath: "/tmp/other.parquet",
+        toString: () => "file:///tmp/other.parquet",
+      };
+      registry.register(uri2, activeEntry);
+      assert.equal(registry.getActive(), activeEntry, "active panel should be preferred over merely visible");
+      registry.unregister(uri2, activeEntry);
       assert.equal(registry.size(), 2);
       registry.unregister(uri1, panelEntry);
       assert.equal(registry.get(uri1), ceEntry);
@@ -532,6 +545,58 @@ async function main() {
         { native: false }
       );
       console.log("PASS resolveSchemaTargetMode (native vs partial-schema vs value)");
+
+      // Multi-database & file attach + idle-close replay
+      const primaryDb = join(workDir, "primary.duckdb");
+      const secondaryDb = join(workDir, "two.duckdb");
+      const extraCsv = join(workDir, "extra.csv");
+      writeFileSync(extraCsv, "id,tag\n1,vip\n", "utf8");
+
+      for (const [dbFile, setupSql] of [
+        [primaryDb, "CREATE TABLE t1 (id INTEGER); INSERT INTO t1 VALUES (1);"],
+        [secondaryDb, "CREATE TABLE t2 (id INTEGER, name VARCHAR); INSERT INTO t2 VALUES (1, 'alice'); CREATE SCHEMA s2; CREATE TABLE s2.t3 (x INTEGER); INSERT INTO s2.t3 VALUES (99);"],
+      ]) {
+        const inst = await DuckDBInstance.create(dbFile);
+        const conn = await inst.connect();
+        await conn.run(setupSql);
+        conn.disconnectSync();
+        inst.closeSync();
+      }
+
+      const attachProvider = new DuckDBProvider(primaryDb);
+      await attachProvider.connect();
+      await attachProvider.attachDatabase(secondaryDb, "two");
+      await attachProvider.attachFile(extraCsv, "extra");
+
+      const attachedSchema = await attachProvider.getSchema();
+      assert.ok(attachedSchema.tables.some((t) => t.name === "t1"));
+      assert.ok(attachedSchema.tables.some((t) => t.name === "two.t2" && t.catalog === "two"));
+      const s2t3 = attachedSchema.tables.find((t) => t.name === "two.s2.t3");
+      assert.ok(s2t3 && s2t3.catalog === "two" && s2t3.schema === "s2" && s2t3.tableName === "t3");
+      const extraEntry = attachedSchema.tables.find((t) => t.name === "extra");
+      assert.ok(extraEntry && extraEntry.catalog === "temp");
+      assert.equal(quoteTableRef("two.s2.t3", attachedSchema.tables), '"two"."s2"."t3"');
+      assert.equal(quoteTableRef("extra", attachedSchema.tables), '"temp"."main"."extra"');
+
+      const s2Res = await attachProvider.getTableData("two.s2.t3", 0);
+      assert.equal(s2Res.rows[0][0], 99);
+
+      const joinRes = await attachProvider.runQuery(
+        'SELECT t1.id, two.t2.name, extra.tag FROM t1 JOIN two.t2 ON t1.id = two.t2.id JOIN temp.main.extra ON t1.id = extra.id'
+      );
+      assert.deepEqual(joinRes.rows, [[1, "alice", "vip"]]);
+
+      // Wait for idle-close and confirm attachments replay transparently
+      await new Promise((resolve) => setTimeout(resolve, 1250));
+      assert.equal(attachProvider.isConnectionOpen(), false);
+      const afterReplay = await attachProvider.getTableData("two.s2.t3", 0);
+      assert.equal(afterReplay.rows[0][0], 99);
+      const afterJoin = await attachProvider.runQuery(
+        'SELECT extra.tag FROM temp.main.extra'
+      );
+      assert.deepEqual(afterJoin.rows, [["vip"]]);
+      attachProvider.dispose();
+      console.log("PASS multi-database & file attach + idle-close replay");
     }
   } finally {
     rmSync(workDir, { recursive: true, force: true });

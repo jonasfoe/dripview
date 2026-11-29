@@ -23,7 +23,7 @@ Forked from [caioricciuti/vs-duckdb-viewer](https://github.com/caioricciuti/vs-d
 - **Visual query builder** — Build `SELECT`, `WHERE`, `GROUP BY`, `ORDER BY`, and `LIMIT` queries visually
 - **Schema tree** — Expandable sidebar grouped by schema (beyond `main`) showing tables, columns, types, and row counts
 - **Large-result & cell safety** — Custom SQL queries stream with a 10,000-row safety cap and paginate one page at a time from the extension host; oversized cells are truncated in the grid and loaded on demand on click/copy, while nested `Struct`/`List`/`Map`/`VARIANT` values render as BigInt-safe JSON
-- **Attach files** — Join multiple CSV, TSV, Parquet, Arrow, JSON, or `.gz` data files together in SQL
+- **Open & attach databases (`DripView: Open Database` / `DripView: Attach Database`)** — Open local `.duckdb`/`.sqlite` files or saved **DripDB** (`dripgrep.dripdb`) MySQL connections straight from the Command Palette, or attach additional data files, local databases, and DripDB connections into the active viewer via the Schema pane **`+`** button or **`DripView: Attach Database`** to query and join across sources in SQL
 - **Data profiling & DESCRIBE** — One-click `SUMMARIZE` and `DESCRIBE`
 - **Charts & Snapshot Diff** — Bar/line/scatter SVG charts and snapshot comparison
 - **Export & copy** — Save query results to CSV, Parquet, or JSON on disk, or copy as CSV/JSON

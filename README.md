@@ -33,8 +33,19 @@ Forked from [caioricciuti/vs-duckdb-viewer](https://github.com/caioricciuti/vs-d
 <p align="center">
   <img src="images/screenshot-viewer.png" alt="DripView in VSCodium (placeholder 1280x720)" width="860" />
   <br />
-  <sub><em>Placeholder (1280×720, 16:9) — Full VSCodium window with DripView highlighted and companion DripGrep sidebar dimmed. All-in-one demo video coming before release.</em></sub>
+  <sub><em>Placeholder (1280×720, 16:9) — Full VSCodium window with DripView highlighted and companion DripGrep sidebar dimmed.</em></sub>
 </p>
+
+<details>
+<summary><strong>▶ Watch the 90-second ecosystem walkthrough (DripGrep + DripView + DripDB)</strong></summary>
+
+<p align="center">
+  <img src="images/video-placeholder.png" alt="90-second ecosystem walkthrough video placeholder (1280x720)" width="780" />
+  <br />
+  <sub><em>Video placeholder (1280×720, 16:9) — Expandable so it adds zero clutter above the fold. Before release, swap in a clickable play-poster thumbnail linking to the hosted walkthrough video (works on GitHub, VS Code Marketplace, and Open VSX).</em></sub>
+</p>
+
+</details>
 
 ## Features
 

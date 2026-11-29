@@ -154,7 +154,7 @@ bridge.onMessage((msg: WebviewIncomingMessage) => {
       renderHistory(msg.history);
       break;
     case "exportComplete":
-      statusBar.innerHTML = `<span class="status-item">Exported to ${msg.path}</span>`;
+      statusBar.innerHTML = `<span class="status-item">Exported to ${esc(msg.path)}</span>`;
       hideLoading();
       break;
     case "error":

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,12 +8,116 @@ import esbuild from "esbuild";
 import { DuckDBInstance } from "@duckdb/node-api";
 
 const require = createRequire(import.meta.url);
+const Module = require("node:module");
 const workDir = mkdtempSync(join(tmpdir(), "dripview-smoke-"));
 const bundledProviderPath = join(process.cwd(), "dist", ".smoke-provider.cjs");
 const bundledTypesPath = join(process.cwd(), "dist", ".smoke-types.cjs");
 const bundledRegistryPath = join(process.cwd(), "dist", ".smoke-registry.cjs");
+const bundledRemotePath = join(process.cwd(), "dist", ".smoke-remote.cjs");
+const bundledResolverPath = join(process.cwd(), "dist", ".smoke-resolver.cjs");
 
-async function loadTestExports() {
+function crc32(buf) {
+  let crc = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) {
+    crc ^= buf[i];
+    for (let j = 0; j < 8; j++) {
+      crc = (crc >>> 1) ^ (0xedb88320 & -(crc & 1));
+    }
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function writeMinimalXlsx(outPath) {
+  const files = [
+    [
+      "[Content_Types].xml",
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>',
+    ],
+    [
+      "_rels/.rels",
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>',
+    ],
+    [
+      "xl/workbook.xml",
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Users" sheetId="1" r:id="rId1"/><sheet name="Orders" sheetId="2" r:id="rId2"/></sheets></workbook>',
+    ],
+    [
+      "xl/_rels/workbook.xml.rels",
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/></Relationships>',
+    ],
+    [
+      "xl/worksheets/sheet1.xml",
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>id</t></is></c><c r="B1" t="inlineStr"><is><t>name</t></is></c></row><row r="2"><c r="A2"><v>1</v></c><c r="B2" t="inlineStr"><is><t>Alice</t></is></c></row></sheetData></worksheet>',
+    ],
+    [
+      "xl/worksheets/sheet2.xml",
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>order_id</t></is></c></row><row r="2"><c r="A2"><v>10</v></c></row></sheetData></worksheet>',
+    ],
+  ];
+
+  const localParts = [];
+  const centralParts = [];
+  let offset = 0;
+
+  for (const [name, content] of files) {
+    const nameBuf = Buffer.from(name, "utf8");
+    const dataBuf = Buffer.from(content, "utf8");
+    const sum = crc32(dataBuf);
+
+    const local = Buffer.alloc(30 + nameBuf.length);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(0, 6);
+    local.writeUInt16LE(0, 8);
+    local.writeUInt16LE(0, 10);
+    local.writeUInt16LE(0, 12);
+    local.writeUInt32LE(sum, 14);
+    local.writeUInt32LE(dataBuf.length, 18);
+    local.writeUInt32LE(dataBuf.length, 22);
+    local.writeUInt16LE(nameBuf.length, 26);
+    local.writeUInt16LE(0, 28);
+    nameBuf.copy(local, 30);
+
+    const central = Buffer.alloc(46 + nameBuf.length);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(20, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(0, 8);
+    central.writeUInt16LE(0, 10);
+    central.writeUInt16LE(0, 12);
+    central.writeUInt16LE(0, 14);
+    central.writeUInt32LE(sum, 16);
+    central.writeUInt32LE(dataBuf.length, 20);
+    central.writeUInt32LE(dataBuf.length, 24);
+    central.writeUInt16LE(nameBuf.length, 28);
+    central.writeUInt16LE(0, 30);
+    central.writeUInt16LE(0, 32);
+    central.writeUInt16LE(0, 34);
+    central.writeUInt16LE(0, 36);
+    central.writeUInt32LE(0, 38);
+    central.writeUInt32LE(offset, 42);
+    nameBuf.copy(central, 46);
+
+    localParts.push(local, dataBuf);
+    centralParts.push(central);
+    offset += local.length + dataBuf.length;
+  }
+
+  const centralBuf = Buffer.concat(centralParts);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(0, 4);
+  eocd.writeUInt16LE(0, 6);
+  eocd.writeUInt16LE(files.length, 8);
+  eocd.writeUInt16LE(files.length, 10);
+  eocd.writeUInt32LE(centralBuf.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+  eocd.writeUInt16LE(0, 20);
+
+  writeFileSync(outPath, Buffer.concat([...localParts, centralBuf, eocd]));
+}
+
+async function loadTestExports(mockVscode) {
   await Promise.all([
     esbuild.build({
       entryPoints: [join(process.cwd(), "src", "duckdbProvider.ts")],
@@ -40,15 +144,154 @@ async function loadTestExports() {
       format: "cjs",
       target: "node20",
     }),
+    esbuild.build({
+      entryPoints: [join(process.cwd(), "src", "remoteDbProvider.ts")],
+      bundle: true,
+      outfile: bundledRemotePath,
+      platform: "node",
+      format: "cjs",
+      target: "node20",
+    }),
+    esbuild.build({
+      entryPoints: [join(process.cwd(), "src", "connectionResolver.ts")],
+      bundle: true,
+      outfile: bundledResolverPath,
+      platform: "node",
+      format: "cjs",
+      target: "node20",
+      external: ["vscode", "@duckdb/node-bindings"],
+    }),
   ]);
+
+  const origLoad = Module._load;
+  Module._load = function (request, parent, isMain) {
+    if (request === "vscode") return mockVscode;
+    return origLoad.call(this, request, parent, isMain);
+  };
+  let resolverExports;
+  try {
+    resolverExports = require(bundledResolverPath);
+  } finally {
+    Module._load = origLoad;
+  }
+
   return {
     ...require(bundledProviderPath),
     ...require(bundledTypesPath),
     ...require(bundledRegistryPath),
+    ...require(bundledRemotePath),
+    ...resolverExports,
   };
 }
 
 async function main() {
+  let mockRemoteEngine = "auto";
+  const mockParams = {
+    id: "conn-1",
+    name: "Mock MySQL",
+    dialect: "mysql",
+    host: "127.0.0.1",
+    port: 1,
+    database: "appdb",
+    user: "ro",
+    password: "secret",
+    ssl: "disable",
+    defaultEnabled: true,
+    readOnly: true,
+  };
+  const mockApi = {
+    version: 1,
+    async listConnections() {
+      return [
+        {
+          id: "conn-1",
+          name: "Mock MySQL",
+          dialect: "mysql",
+          host: "127.0.0.1",
+          port: 1,
+          database: "appdb",
+          uri: "dripdb://mysql/conn-1",
+          defaultEnabled: true,
+        },
+      ];
+    },
+    async getConnectionParams(uri) {
+      return uri === "dripdb://mysql/conn-1" ? mockParams : null;
+    },
+    async getSchema() {
+      return {
+        tables: [
+          {
+            name: "users",
+            rowCount: 2,
+            columns: [
+              { name: "id", type: "INT" },
+              { name: "email", type: "VARCHAR" },
+            ],
+          },
+        ],
+      };
+    },
+    async getTableData(_uri, table, page) {
+      return {
+        columns: [
+          { name: "id", type: "INT" },
+          { name: "email", type: "VARCHAR" },
+        ],
+        rows: [
+          [1, `${table}@page${page}`],
+          [2, "b@example.com"],
+        ],
+        totalRows: 2,
+        executionTimeMs: 1,
+      };
+    },
+    async runReadOnlyQuery() {
+      return {
+        columns: [{ name: "id", type: "INT" }],
+        rows: [[1], [2], [3]],
+        totalRows: 3,
+        executionTimeMs: 1,
+      };
+    },
+  };
+  const mockVscode = {
+    Uri: {
+      parse(raw) {
+        const idx = raw.indexOf(":");
+        return {
+          scheme: idx === -1 ? "" : raw.slice(0, idx),
+          fsPath: raw,
+          toString: () => raw,
+        };
+      },
+    },
+    extensions: {
+      all: [
+        {
+          id: "dripgrep.dripdb",
+          packageJSON: {
+            dataConnectionProvider: { version: 1, schemes: ["dripdb"] },
+            dataSearchSource: { version: 1, addCommand: "dripgrepDb.addConnection" },
+          },
+        },
+      ],
+      getExtension(id) {
+        if (id !== "dripgrep.dripdb") return undefined;
+        return { isActive: true, exports: mockApi };
+      },
+    },
+    workspace: {
+      getConfiguration() {
+        return {
+          get(_key, fallback) {
+            return mockRemoteEngine ?? fallback;
+          },
+        };
+      },
+    },
+  };
+
   const {
     DuckDBProvider,
     isSqliteFile,
@@ -61,7 +304,11 @@ async function main() {
     truncatePageRows,
     SessionRegistry,
     uriSessionKey,
-  } = await loadTestExports();
+    RemoteDbProvider,
+    discoverConnectionProviders,
+    listRemoteConnections,
+    createProviderForUri,
+  } = await loadTestExports(mockVscode);
 
   try {
     // 1. Sample Parquet
@@ -300,26 +547,30 @@ async function main() {
       console.log("PASS duckdb idle-close + transparent reconnect");
     }
 
-    // 4b. SQLite database via DuckDB `sqlite` extension (if available/cached locally)
+    // 4b. SQLite database via DuckDB `sqlite` extension (optional external Chinook fixture)
     {
       const chinookSqlite = join(process.cwd(), "..", "testdata", "chinook", "chinook.sqlite");
-      const sqliteProvider = new DuckDBProvider(chinookSqlite);
-      try {
-        await sqliteProvider.connect();
-        const schema = await sqliteProvider.getSchema();
-        const cust = schema.tables.find((t) => t.name === "Customer");
-        assert.ok(cust && cust.rowCount === 59, "Chinook Customer table should have 59 rows");
-        const rows = await sqliteProvider.getTableData("Customer", 0);
-        assert.ok(rows.rows.length > 0);
-        console.log(`PASS sqlite (${schema.tables.length} Chinook tables)`);
-      } catch (err) {
-        console.warn("SKIP sqlite live query (sqlite extension unavailable offline):", err instanceof Error ? err.message : String(err));
-      } finally {
-        sqliteProvider.dispose();
+      if (existsSync(chinookSqlite)) {
+        const sqliteProvider = new DuckDBProvider(chinookSqlite);
+        try {
+          await sqliteProvider.connect();
+          const schema = await sqliteProvider.getSchema();
+          const cust = schema.tables.find((t) => t.name === "Customer");
+          assert.ok(cust && cust.rowCount === 59, "Chinook Customer table should have 59 rows");
+          const rows = await sqliteProvider.getTableData("Customer", 0);
+          assert.ok(rows.rows.length > 0);
+          console.log(`PASS sqlite (${schema.tables.length} Chinook tables)`);
+        } catch (err) {
+          console.warn("SKIP sqlite live query (sqlite extension unavailable offline):", err instanceof Error ? err.message : String(err));
+        } finally {
+          sqliteProvider.dispose();
+        }
+      } else {
+        console.log("SKIP chinook sqlite live check (external ../testdata not present)");
       }
     }
 
-    // 4c. SQLite immutable URI builder + Multi-sheet XLSX lazy loading & Invoice mixed-type fallback
+    // 4c. SQLite immutable URI builder + Synthetic & optional Chinook XLSX lazy loading
     {
       assert.equal(
         isUncPath("\\\\wsl.localhost\\Ubuntu\\home\\chinook.sqlite"),
@@ -350,30 +601,55 @@ async function main() {
       );
       console.log("PASS sqlite immutable URI formatting (POSIX, drive, UNC)");
 
-      const chinookXlsx = join(process.cwd(), "..", "testdata", "chinook", "chinook.xlsx");
-      const sheets = readXlsxSheetNames(chinookXlsx);
-      assert.ok(sheets.includes("Artist") && sheets.includes("Customer") && sheets.length === 11);
-      console.log(`PASS xlsx sheet discovery (${sheets.length} sheets)`);
+      const synthXlsx = join(workDir, "synthetic.xlsx");
+      writeMinimalXlsx(synthXlsx);
+      assert.deepEqual(readXlsxSheetNames(synthXlsx), ["Users", "Orders"]);
+      console.log("PASS xlsx sheet discovery (synthetic 2-sheet workbook)");
 
-      const xlsxProvider = new DuckDBProvider(chinookXlsx);
+      const synthXlsxProvider = new DuckDBProvider(synthXlsx);
       try {
-        await xlsxProvider.connect();
-        const schema = await xlsxProvider.getSchema();
-        assert.equal(schema.tables.length, 11);
-        assert.ok(
-          schema.tables.every((t) => t.rowCount === -1 && t.columns.length === 0),
-          "XLSX getSchema() should stay lazy before any sheet is opened"
+        await synthXlsxProvider.connect();
+        const synthSchema = await synthXlsxProvider.getSchema();
+        assert.deepEqual(
+          synthSchema.tables.map((t) => t.name),
+          ["Users", "Orders"]
         );
-        const invoiceData = await xlsxProvider.getTableData("Invoice", 0);
-        assert.ok(invoiceData.totalRows === 412 && invoiceData.rows.length > 0);
-        const refreshedSchema = await xlsxProvider.getSchema();
-        const invEntry = refreshedSchema.tables.find((t) => t.name === "Invoice");
-        assert.ok(invEntry && invEntry.rowCount === 412 && invEntry.columns.length > 0);
-        console.log(`PASS xlsx lazy sheet + Invoice parse (${invoiceData.totalRows} rows)`);
+        const usersData = await synthXlsxProvider.getTableData("Users", 0);
+        assert.equal(usersData.totalRows, 1);
+        assert.equal(usersData.rows[0][1], "Alice");
+        console.log("PASS xlsx live query (synthetic workbook)");
       } catch (err) {
         console.warn("SKIP xlsx live query (excel extension unavailable offline):", err instanceof Error ? err.message : String(err));
       } finally {
-        xlsxProvider.dispose();
+        synthXlsxProvider.dispose();
+      }
+
+      const chinookXlsx = join(process.cwd(), "..", "testdata", "chinook", "chinook.xlsx");
+      if (existsSync(chinookXlsx)) {
+        const sheets = readXlsxSheetNames(chinookXlsx);
+        assert.ok(sheets.includes("Artist") && sheets.includes("Customer") && sheets.length === 11);
+        console.log(`PASS chinook xlsx sheet discovery (${sheets.length} sheets)`);
+
+        const xlsxProvider = new DuckDBProvider(chinookXlsx);
+        try {
+          await xlsxProvider.connect();
+          const schema = await xlsxProvider.getSchema();
+          assert.equal(schema.tables.length, 11);
+          assert.ok(
+            schema.tables.every((t) => t.rowCount === -1 && t.columns.length === 0),
+            "XLSX getSchema() should stay lazy before any sheet is opened"
+          );
+          const invoiceData = await xlsxProvider.getTableData("Invoice", 0);
+          assert.ok(invoiceData.totalRows === 412 && invoiceData.rows.length > 0);
+          const refreshedSchema = await xlsxProvider.getSchema();
+          const invEntry = refreshedSchema.tables.find((t) => t.name === "Invoice");
+          assert.ok(invEntry && invEntry.rowCount === 412 && invEntry.columns.length > 0);
+          console.log(`PASS chinook xlsx lazy sheet + Invoice parse (${invoiceData.totalRows} rows)`);
+        } catch (err) {
+          console.warn("SKIP chinook xlsx live query (excel extension unavailable offline):", err instanceof Error ? err.message : String(err));
+        } finally {
+          xlsxProvider.dispose();
+        }
       }
     }
 
@@ -598,11 +874,53 @@ async function main() {
       attachProvider.dispose();
       console.log("PASS multi-database & file attach + idle-close replay");
     }
+
+    // 7. RemoteDbProvider & connectionResolver (auto -> native fallback)
+    {
+      const discovered = discoverConnectionProviders(mockVscode.extensions.all);
+      assert.equal(discovered.length, 1);
+      assert.deepEqual(discovered[0].schemes, ["dripdb"]);
+
+      const listed = await listRemoteConnections();
+      assert.equal(listed.hasProvider, true);
+      assert.equal(listed.addCommand, "dripgrepDb.addConnection");
+      assert.equal(listed.connections.length, 1);
+
+      const directRemote = new RemoteDbProvider("dripdb://mysql/conn-1", mockParams, mockApi);
+      assert.equal(directRemote.engineKind, "native");
+      assert.equal(directRemote.canAttachFiles, false);
+      const remoteSchema = await directRemote.getSchema();
+      assert.equal(remoteSchema.tables[0].name, "users");
+      const remoteData = await directRemote.getTableData("users", 2);
+      assert.equal(remoteData.rows[0][1], "users@page2");
+      const cappedQuery = await directRemote.runQuery("SELECT id FROM users", 2);
+      assert.equal(cappedQuery.rows.length, 2);
+      assert.equal(cappedQuery.truncated, true);
+      await assert.rejects(() => directRemote.attachFile("/tmp/a.csv", "a"), /DuckDB engine mode/);
+
+      mockRemoteEngine = "native";
+      const nativeProvider = await createProviderForUri(mockVscode.Uri.parse("dripdb://mysql/conn-1"));
+      await nativeProvider.connect();
+      assert.equal(nativeProvider.engineKind, "native");
+      nativeProvider.dispose();
+
+      mockRemoteEngine = "auto";
+      const autoProvider = await createProviderForUri(mockVscode.Uri.parse("dripdb://mysql/conn-1"));
+      await autoProvider.connect();
+      assert.equal(autoProvider.engineKind, "native", "auto mode should fall back to native when DuckDB ATTACH fails");
+      const autoSchema = await autoProvider.getSchema();
+      assert.equal(autoSchema.tables[0].name, "users");
+      autoProvider.dispose();
+
+      console.log("PASS RemoteDbProvider & connectionResolver (native + auto fallback)");
+    }
   } finally {
     rmSync(workDir, { recursive: true, force: true });
     rmSync(bundledProviderPath, { force: true });
     rmSync(bundledTypesPath, { force: true });
     rmSync(bundledRegistryPath, { force: true });
+    rmSync(bundledRemotePath, { force: true });
+    rmSync(bundledResolverPath, { force: true });
   }
 }
 

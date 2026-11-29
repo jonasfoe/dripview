@@ -1,24 +1,27 @@
 # Changelog
 
-## 0.1.0 — 2026-11-27
+All notable changes to **DripView — DuckDB & Data Viewer** (`dripgrep.dripview`) will be documented in this file.
 
-Initial release of **DripView — DuckDB & Data Viewer** (`dripgrep.dripview`), forked from `caioricciuti/vs-duckdb-viewer` v2.0.0 (MIT).
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [0.1.0] - 2026-11-29
+
+Initial release of **DripView — DuckDB & Data Viewer** (`dripgrep.dripview`), forked from `caioricciuti/vs-duckdb-viewer` (MIT).
 
 ### Added
-
-- **TSV support** — `.tsv` files now appear in the Explorer context menu, file picker, and attach dialog via `read_csv_auto`.
-- **Apache Arrow IPC / Feather support** — `.arrow`, `.arrows`, `.ipc`, and `.feather` files supported via DuckDB's `nanoarrow` community extension (loaded lazily on demand).
-- **Cross-platform CI & VSIX release workflows** — `.github/workflows/ci.yml` and `.github/workflows/release.yml` build and verify platform-specific `.vsix` packages (`linux-x64`, `linux-arm64`, `darwin-arm64`, `darwin-x64`, `win32-x64`) with `@duckdb/node-bindings-*` binaries bundled.
-- **Deep-link API (`dripview.openAt`)** — Command and extension API accepting `{ table, row, column, filterSql, searchTerm }` with row/column highlighting in the grid for future DripGrep integration.
-- **Host-agnostic `HostBridge`** — Abstracted webview messaging in `src/webview/bridge.ts` to enable future browser/GitLab Web IDE DuckDB-WASM hosts.
-- **Smoke test script** — `npm run smoke-test` exercises Parquet, CSV, TSV, DuckDB, and Arrow loading against `DuckDBProvider`.
+- **Expanded format support:** `.tsv`, Apache Arrow IPC / Feather (`.arrow`, `.arrows`, `.ipc`, `.feather` via `nanoarrow`), SQLite (`.sqlite`, `.sqlite3`, magic-byte-sniffed `.db` with `?mode=ro&immutable=1` busy-lock fallback), multi-sheet Excel (`.xlsx` via ZIP sheet discovery + lazy `excel` extension), and gzipped `.csv.gz`, `.tsv.gz`, `.jsonl.gz`, `.ndjson.gz`, `.json.gz` files.
+- **Live MySQL remote connections (`dripdb://` via `dataConnectionProvider` v1):** Connect to saved **DripDB** (`dripgrep.dripdb`) databases via DuckDB `ATTACH ... TYPE MYSQL, READ_ONLY` (with local file joins) or native `mysql2` fallback (`dripview.remoteEngine`).
+- **Multi-database & file attach:** Attach secondary DuckDB, SQLite, MySQL, and data files together in SQL with transparent replay across idle-close.
+- **Deep-link API (`dripview.openAt` / `dataViewerDeepLink` v1):** Open files at a specific table, row(s), column, or SQL query (`target.sql` prioritized), with Custom Editor tab reuse and horizontal/vertical cell highlight scrolling.
+- **DripGrep Trace Value action:** Right-click a cell or use the cell inspect popout to launch `dripgrep.searchWhere` when **DripGrep** is installed.
+- **Large-result, nested type, & concurrency hardening:** 10,000-row streaming safety cap with host-side pagination, oversized cell truncation with on-demand inspection, BigInt-safe JSON rendering (`Struct`/`List`/`Map`/`VARIANT`), multi-schema sidebar grouping, and non-blocking idle-close of read-only `.duckdb`/`.sqlite` handles.
+- **Cross-platform CI & VSIX packaging:** Matrix builds for `linux-x64`, `linux-arm64`, `darwin-arm64`, `darwin-x64`, and `win32-x64` bundling `@duckdb/node-bindings-*`, plus `HostBridge` abstraction and `THIRD_PARTY_NOTICES.md`.
 
 ### Changed
-
-- Rebranded extension ID to `dripgrep.dripview` and display name to **DripView — DuckDB & Data Viewer**.
-- Deduplicated shared webview host & DuckDB session logic from `customEditorProvider.ts` and `webviewPanel.ts` into `src/viewerSession.ts`.
-- Escaped SQL identifiers consistently with `quoteIdent()`.
+- Rebranded extension ID to `dripgrep.dripview` and configured `extensionKind: ["workspace"]`.
+- Deduplicated webview host and DuckDB session management into `src/viewerSession.ts` and escaped SQL identifiers consistently.
 
 ---
 
-*For earlier upstream history (`0.1.0`–`1.1.1`), see `caioricciuti/vs-duckdb-viewer`.*
+*For earlier upstream history, see `caioricciuti/vs-duckdb-viewer`.*

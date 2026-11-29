@@ -4,23 +4,53 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      target:
+        description: "Target to build (all for full release matrix)"
+        required: false
+        type: choice
+        default: all
+        options:
+          - all
+          - win32-x64
+          - linux-x64
+          - linux-arm64
+          - darwin-arm64
+          - darwin-x64
 
 jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.set-matrix.outputs.matrix }}
+    steps:
+      - id: set-matrix
+        shell: python
+        env:
+          TARGET: ${{ inputs.target || 'all' }}
+        run: |
+          import json, os
+
+          full = [
+              {"target": "linux-x64", "os": "ubuntu-latest"},
+              {"target": "linux-arm64", "os": "ubuntu-24.04-arm"},
+              {"target": "darwin-arm64", "os": "macos-15"},
+              {"target": "darwin-x64", "os": "macos-15-intel"},
+              {"target": "win32-x64", "os": "windows-latest"},
+          ]
+          sel = os.environ["TARGET"]
+          items = full if sel == "all" else [m for m in full if m["target"] == sel]
+          if not items:
+              raise ValueError(f"Unknown target: {sel}")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+              f.write(f"matrix={json.dumps(items)}\n")
+
   package:
+    needs: [prepare]
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - target: linux-x64
-            os: ubuntu-latest
-          - target: linux-arm64
-            os: ubuntu-24.04-arm
-          - target: darwin-arm64
-            os: macos-15
-          - target: darwin-x64
-            os: macos-15-intel
-          - target: win32-x64
-            os: windows-latest
+        include: ${{ fromJSON(needs.prepare.outputs.matrix) }}
 
     runs-on: ${{ matrix.os }}
 

@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="https://raw.githubusercontent.com/jonasfoe/dripview/main/images/icon.png" alt="DripView logo" width="80" />
+  <img src="images/icon.png" alt="DripView logo" width="80" />
   <h1>DripView — DuckDB &amp; Data Viewer</h1>
   <p>
     Fast DuckDB, Parquet, Arrow, SQLite, Excel, and CSV/TSV inspection in VS Code — zero boilerplate, all drip.
@@ -50,21 +50,17 @@ Forked from [caioricciuti/vs-duckdb-viewer](https://github.com/caioricciuti/vs-d
 
 ## Features
 
-- **Auto-open** — `.parquet`, `.duckdb`, `.ddb`, `.sqlite`, `.sqlite3`, `.xlsx`, `.arrow`, `.arrows`, `.ipc`, `.feather`, and gzipped data files (`.csv.gz`, `.tsv.gz`, `.jsonl.gz`, `.ndjson.gz`, `.json.gz`) open directly in DripView on click/double-click
-- **Optional plain-text viewer** — Plain-text data files (`.csv`, `.tsv`, `.jsonl`, `.ndjson`, `.json`) register DripView in VS Code's **Open With…** / **Reopen Editor With…** menu without overriding your default text editor
-- **Multi-format & remote MySQL / PostgreSQL support** — DuckDB databases (`.duckdb`, `.ddb`, `.db`), SQLite databases (`.sqlite`, `.sqlite3`, and magic-byte-sniffed `.db` via DuckDB's `sqlite` extension), multi-sheet Excel workbooks (`.xlsx` via DuckDB's `excel` extension), live MySQL and PostgreSQL connections (`dripdb://` via **`dripgrep.dripdb`** using DuckDB `ATTACH ... TYPE MYSQL / POSTGRES, READ_ONLY` or native `mysql2` / `pg` fallback configurable via `dripview.remoteEngine`), Parquet, Arrow IPC / Feather (via DuckDB `nanoarrow` extension), CSV, TSV, JSON, JSONL, and NDJSON (plain or `.gz`)
-- **Non-blocking DB handles** — Idle-closes read-only `.duckdb` and `.sqlite` handles shortly after queries settle (reopening transparently on the next action) so open viewer tabs don't lock databases against external scripts or `dripgrep`
-- **Right-click opener** — Right-click any supported file → **Open with DripView**
-- **SQL editor** — CodeMirror 6 with syntax highlighting, bracket matching, search, and DuckDB autocomplete
-- **Visual query builder** — Build `SELECT`, `WHERE`, `GROUP BY`, `ORDER BY`, and `LIMIT` queries visually
+- **Auto-open tabular data files** — `.parquet`, `.duckdb`, `.ddb`, `.sqlite`, `.sqlite3`, `.xlsx`, `.arrow`, `.arrows`, `.ipc`, `.feather`, and gzipped data files (`.csv.gz`, `.tsv.gz`, `.jsonl.gz`, `.ndjson.gz`, `.json.gz`) open directly in DripView on click/double-click
+- **Right-click & optional plain-text opener** — Right-click any supported file → **Open with DripView**; plain-text data files (`.csv`, `.tsv`, `.jsonl`, `.ndjson`, `.json`) register DripView in **Open With…** / **Reopen Editor With…** without overriding your default text editor
 - **Schema tree** — Expandable sidebar grouped by schema (beyond `main`) showing tables, columns, types, and row counts
 - **Large-result & cell safety** — Custom SQL queries stream with a 10,000-row safety cap and paginate one page at a time from the extension host; oversized cells are truncated in the grid and loaded on demand on click/copy, while nested `Struct`/`List`/`Map`/`VARIANT` values render as BigInt-safe JSON
-- **Open & attach databases (`DripView: Open Database` / `DripView: Attach Database`)** — Open local `.duckdb`/`.sqlite` files or saved **DripDB** (`dripgrep.dripdb`) MySQL & PostgreSQL connections straight from the Command Palette, or attach additional data files, local databases, and DripDB connections into the active viewer via the Schema pane **`+`** button or **`DripView: Attach Database`** to query and join across sources in SQL
-- **Data profiling & DESCRIBE** — One-click `SUMMARIZE` and `DESCRIBE`
-- **Charts & Snapshot Diff** — Bar/line/scatter SVG charts and snapshot comparison
 - **Export & copy** — Save query results to CSV, Parquet, or JSON on disk, or copy as CSV/JSON
-- **Deep-link API (`dripview.openAt` / `dataViewerDeepLink` v1)** — Programmatically open a file at a specific table, row, set of rows, column, or SQL filter (declared in `package.json` for automatic discovery by DripGrep and other tools)
-- **DripGrep trace action** — When **DripGrep** (`dripgrep.dripgrep`) is installed, right-clicking a grid cell or opening the cell inspect popout offers **Search `<column>:<value>` in DripGrep** (`dripgrep.searchWhere`)
+- **SQL editor & visual query builder** — CodeMirror 6 SQL editor with syntax highlighting, bracket matching, search, and DuckDB autocomplete, plus a visual `SELECT` / `WHERE` / `GROUP BY` / `ORDER BY` / `LIMIT` query builder
+- **Data profiling, charts & diff** — One-click `SUMMARIZE` and `DESCRIBE`, bar/line/scatter SVG charts, and snapshot comparison
+- **Open & attach databases (`DripView: Open Database` / `DripView: Attach Database`)** — Open local `.duckdb`/`.sqlite` files or saved **DripDB** (`dripgrep.dripdb`) MySQL & PostgreSQL connections straight from the Command Palette, or attach additional data files, local databases, and DripDB connections into the active viewer via the Schema pane **`+`** button or **`DripView: Attach Database`** to query and join across sources in SQL
+- **Broad format & remote database engine** — DuckDB (`.duckdb`, `.ddb`, `.db`), SQLite (`.sqlite`, `.sqlite3`, magic-byte-sniffed `.db`), multi-sheet Excel (`.xlsx`), live MySQL & PostgreSQL connections (`dripdb://` via **`dripgrep.dripdb`** using DuckDB `ATTACH ... TYPE MYSQL / POSTGRES, READ_ONLY` or native `mysql2` / `pg` fallback via `dripview.remoteEngine`), Parquet, Arrow IPC / Feather (via `nanoarrow`), CSV, TSV, JSON, JSONL, and NDJSON (plain or `.gz`)
+- **Non-blocking DB handles** — Idle-closes read-only `.duckdb` and `.sqlite` handles shortly after queries settle (reopening transparently on the next action) so open viewer tabs don't lock databases against external scripts or `dripgrep`
+- **Deep-link & DripGrep integration** — Exposes `dripview.openAt` (`dataViewerDeepLink` v1) to open a file at a specific table, row, set of rows, column, or SQL filter; when **DripGrep** (`dripgrep.dripgrep`) is installed, right-clicking a cell or opening the cell inspect popout offers **Search `<column>:<value>` in DripGrep** (`dripgrep.searchWhere`)
 
 > **Note on Arrow, SQLite & Excel extensions:** Opening Arrow/Feather files lazily runs `LOAD nanoarrow` (`FROM community`), SQLite files run `LOAD sqlite`, and Excel (`.xlsx`) files run `LOAD excel`. First use requires internet access once to download the DuckDB extension, which is cached locally afterward.
 

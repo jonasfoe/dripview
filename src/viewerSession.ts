@@ -7,6 +7,7 @@ import {
   ATTACHABLE_DATA_EXTENSIONS,
   MAX_QUERY_ROWS,
   PAGE_SIZE,
+  resolveSchemaTargetMode,
   truncatePageRows,
   type ColumnInfo,
   type DeepLinkTarget,
@@ -72,6 +73,7 @@ export class DripViewSession implements vscode.Disposable {
     truncated: boolean;
     timeMs: number;
     page: number;
+    contextTable?: string;
   } | null = null;
   private nextResultId = 1;
 
@@ -174,6 +176,7 @@ export class DripViewSession implements vscode.Disposable {
       hostPaginated: boolean;
       page?: number;
       table?: string;
+      contextTable?: string;
       sortColumn?: string;
       sortDir?: string;
       highlightRow?: number;
@@ -200,6 +203,7 @@ export class DripViewSession implements vscode.Disposable {
       truncated,
       timeMs: result.timeMs,
       page,
+      contextTable: opts.contextTable,
     };
 
     const pageRows = opts.hostPaginated
@@ -217,6 +221,7 @@ export class DripViewSession implements vscode.Disposable {
       truncatedCells: truncatedCells.length > 0 ? truncatedCells : undefined,
       timeMs: result.timeMs,
       table: opts.table,
+      contextTable: opts.contextTable,
       page,
       sortColumn: opts.sortColumn,
       sortDir: opts.sortDir,
@@ -236,8 +241,12 @@ export class DripViewSession implements vscode.Disposable {
       if (target.filterSql) {
         this.addToHistory(target.filterSql);
         const result = await this.provider.runQuery(target.filterSql);
+        const ctxTable = target.table
+          ? this.resolveTargetTable(target.table)
+          : undefined;
         await this.postQueryResult(result, {
           hostPaginated: true,
+          contextTable: ctxTable,
           executedSql: target.filterSql,
           highlightColumn: target.column,
         });
@@ -255,6 +264,7 @@ export class DripViewSession implements vscode.Disposable {
         const result = await this.provider.runQuery(nativeSql);
         await this.postQueryResult(result, {
           hostPaginated: true,
+          contextTable: table,
           executedSql: nativeSql,
           highlightColumn: target.column,
         });
@@ -281,6 +291,26 @@ export class DripViewSession implements vscode.Disposable {
         return;
       }
 
+      if (table && target.kind === "schema") {
+        const tableCols = this.cachedSchema?.tables.find(
+          (t) => t.name === table
+        )?.columns;
+        const schemaMode = resolveSchemaTargetMode(target, tableCols);
+        if (schemaMode.native) {
+          const result = await this.provider.getTableData(table, 0);
+          const quotedTable = quoteTableRef(table, this.cachedSchema?.tables);
+          await this.postQueryResult(result, {
+            hostPaginated: false,
+            table,
+            page: 0,
+            highlightColumn: schemaMode.highlightColumn,
+            executedSql: `SELECT * FROM ${quotedTable} LIMIT ${PAGE_SIZE}`,
+          });
+          await this.maybeUpdateLazySchema(table, result);
+          return;
+        }
+      }
+
       if (target.sql) {
         const isDuckDbOnlySql =
           target.sql.includes("EXCLUDE (") || target.sql.includes("QUALIFY ");
@@ -289,6 +319,7 @@ export class DripViewSession implements vscode.Disposable {
           const result = await this.provider.runQuery(target.sql);
           await this.postQueryResult(result, {
             hostPaginated: true,
+            contextTable: table,
             executedSql: target.sql,
             highlightColumn: target.column,
           });
@@ -307,6 +338,7 @@ export class DripViewSession implements vscode.Disposable {
           const result = await this.provider.runQuery(rowsSql);
           await this.postQueryResult(result, {
             hostPaginated: true,
+            contextTable: table,
             executedSql: rowsSql,
             highlightColumn: target.column,
           });
@@ -420,6 +452,7 @@ export class DripViewSession implements vscode.Disposable {
             truncatedCells:
               truncatedCells.length > 0 ? truncatedCells : undefined,
             timeMs: this.activeResult.timeMs,
+            contextTable: this.activeResult.contextTable,
             page,
           });
           break;
@@ -456,6 +489,7 @@ export class DripViewSession implements vscode.Disposable {
           );
           await this.postQueryResult(result, {
             hostPaginated: true,
+            contextTable: msg.table,
           });
           break;
         }
@@ -468,6 +502,7 @@ export class DripViewSession implements vscode.Disposable {
           const result = await this.provider.runQuery(descSql);
           await this.postQueryResult(result, {
             hostPaginated: true,
+            contextTable: msg.table,
           });
           break;
         }

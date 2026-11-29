@@ -29,6 +29,7 @@ let highlightColumn: string | null = null;
 let hasDripGrep = false;
 let previewColumn: string | null = null;
 let previewRawValue: string | null = null;
+let currentContextTable: string | null = null;
 let currentResultId: number | null = null;
 let currentResultTruncated = false;
 let truncatedCellSet = new Set<string>();
@@ -193,12 +194,13 @@ historyBtn.addEventListener("click", (e) => {
 profileBtn.addEventListener("click", (e) => {
   e.stopPropagation();
   actionsDropdown.style.display = "none";
-  if (!currentTable) return;
+  const targetTable = currentTable ?? currentContextTable;
+  if (!targetTable) return;
   highlightRow = null;
   highlightColumn = null;
   showLoading();
   clearError();
-  bridge.postMessage({ type: "summarize", table: currentTable });
+  bridge.postMessage({ type: "summarize", table: targetTable });
 });
 exportCsvBtn.addEventListener("click", (e) => {
   e.stopPropagation();
@@ -375,8 +377,15 @@ function runQuery(): void {
   showLoading();
   clearError();
   currentTable = null;
+  currentContextTable = null;
   sortColumn = null;
-  document.querySelectorAll(".tree-table").forEach((el) => el.classList.remove("active"));
+  document.querySelectorAll(".tree-table").forEach((el) => {
+    el.classList.remove("active", "context-active");
+    const nameEl = el.querySelector(".tree-table-name");
+    if (nameEl instanceof HTMLElement && el instanceof HTMLElement) {
+      el.title = nameEl.title || el.getAttribute("data-table") || "";
+    }
+  });
   bridge.postMessage({ type: "runQuery", sql });
 }
 
@@ -388,7 +397,11 @@ function runExplain(): void {
   showLoading();
   clearError();
   currentTable = null;
+  currentContextTable = null;
   sortColumn = null;
+  document.querySelectorAll(".tree-table").forEach((el) => {
+    el.classList.remove("active", "context-active");
+  });
   bridge.postMessage({ type: "runQuery", sql: "EXPLAIN " + sql });
 }
 
@@ -406,6 +419,7 @@ function quoteTableSql(name: string): string {
 
 function selectTable(name: string): void {
   currentTable = name;
+  currentContextTable = name;
   currentPage = 0;
   sortColumn = null;
   highlightRow = null;
@@ -416,6 +430,7 @@ function selectTable(name: string): void {
   showLoading();
   clearError();
   document.querySelectorAll(".tree-table").forEach((el) => {
+    el.classList.remove("context-active");
     el.classList.toggle("active", el.getAttribute("data-table") === name);
   });
   bridge.postMessage({ type: "selectTable", table: name, page: 0 });
@@ -430,9 +445,16 @@ function createSchemaTableItem(
   const li = document.createElement("li");
   li.className = "tree-item";
 
+  const isActive = currentTable === t.name;
+  const isContextActive = !currentTable && currentContextTable === t.name;
   const row = document.createElement("div");
-  row.className = "tree-table" + (currentTable === t.name ? " active" : "");
+  row.className =
+    "tree-table" +
+    (isActive ? " active" : isContextActive ? " context-active" : "");
   row.setAttribute("data-table", t.name);
+  if (isContextActive) {
+    row.title = `Showing query results from ${t.name} — click to browse full table`;
+  }
 
   const toggle = document.createElement("span");
   toggle.className =
@@ -604,15 +626,34 @@ function renderResult(result: QueryResultMsg): void {
 
   if (result.table) {
     currentTable = result.table;
-    document.querySelectorAll(".tree-table").forEach((el) => {
-      el.classList.toggle("active", el.getAttribute("data-table") === result.table);
-    });
+    currentContextTable = result.table;
   } else {
     currentTable = null;
     sortColumn = null;
-    document.querySelectorAll(".tree-table").forEach((el) => {
-      el.classList.remove("active");
-    });
+    currentContextTable = result.contextTable ?? null;
+  }
+  let sidebarTargetEl: Element | null = null;
+  document.querySelectorAll(".tree-table").forEach((el) => {
+    const tName = el.getAttribute("data-table");
+    const isActive = Boolean(currentTable && tName === currentTable);
+    const isContextActive = Boolean(
+      !currentTable && currentContextTable && tName === currentContextTable
+    );
+    el.classList.toggle("active", isActive);
+    el.classList.toggle("context-active", isContextActive);
+    if (el instanceof HTMLElement) {
+      if (isContextActive && tName) {
+        el.title = `Showing query results from ${tName} — click to browse full table`;
+      } else {
+        el.removeAttribute("title");
+      }
+    }
+    if (isActive || isContextActive) {
+      sidebarTargetEl = el;
+    }
+  });
+  if (sidebarTargetEl) {
+    (sidebarTargetEl as HTMLElement).scrollIntoView({ block: "nearest" });
   }
   if (result.sortColumn !== undefined) sortColumn = result.sortColumn || null;
   if (result.sortDir) sortDir = result.sortDir as SortDir;
@@ -634,18 +675,29 @@ function renderResult(result: QueryResultMsg): void {
   parts.push(
     `<span class="status-item">${currentColumns.length} col${currentColumns.length !== 1 ? "s" : ""}</span>`
   );
+  if (!currentTable && currentContextTable) {
+    parts.push(
+      `<span class="status-item status-context">From <strong>${esc(currentContextTable)}</strong> <button type="button" class="status-link-btn" id="browse-context-table-btn" title="Browse all rows of ${esc(currentContextTable)}">Browse full table</button></span>`
+    );
+  }
   if (currentResultTruncated) {
     parts.push(
       `<span class="status-item status-warning" title="Result reached the safety row cap; add a LIMIT/WHERE clause or export to file for full results">capped at ${totalRows.toLocaleString()} rows</span>`
     );
   }
   statusBar.innerHTML = parts.join('<span style="opacity:0.3">|</span>');
+  if (!currentTable && currentContextTable) {
+    const ctxTable = currentContextTable;
+    document
+      .getElementById("browse-context-table-btn")
+      ?.addEventListener("click", () => selectTable(ctxTable));
+  }
 
   emptyState.style.display = "none";
   errorBanner.style.display = "none";
   csvBtn.disabled = currentRows.length === 0;
   jsonBtn.disabled = currentRows.length === 0;
-  profileBtn.disabled = !currentTable;
+  profileBtn.disabled = !(currentTable ?? currentContextTable);
   exportCsvBtn.disabled = !lastExecutedSql;
   exportParquetBtn.disabled = !lastExecutedSql;
   exportJsonBtn.disabled = !lastExecutedSql;

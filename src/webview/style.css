@@ -133,6 +133,11 @@ body {
   border-left-color: var(--vscode-focusBorder, var(--vscode-list-activeSelectionBackground));
 }
 
+.tree-table.context-active {
+  background: var(--vscode-list-inactiveSelectionBackground, rgba(128, 128, 128, 0.16));
+  border-left-color: var(--vscode-focusBorder, #007fd4);
+}
+
 .tree-table.active .table-badge {
   background: rgba(255, 255, 255, 0.2);
   color: var(--vscode-list-activeSelectionForeground, #fff);
@@ -427,6 +432,25 @@ body {
 .status-warning {
   color: var(--vscode-editorWarning-foreground, #cca700);
   font-weight: 500;
+}
+
+.status-context {
+  gap: 6px;
+}
+
+.status-link-btn {
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--vscode-textLink-foreground, #3794ff);
+  font-size: inherit;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.status-link-btn:hover {
+  text-decoration: underline;
+  color: var(--vscode-textLink-activeForeground, var(--vscode-textLink-foreground, #3794ff));
 }
 
 /* ─── Result area ─── */

@@ -57,6 +57,7 @@ async function main() {
     buildSqliteImmutableUri,
     quoteTableRef,
     MAX_GRID_CELL_CHARS,
+    resolveSchemaTargetMode,
     truncatePageRows,
     SessionRegistry,
     uriSessionKey,
@@ -465,6 +466,72 @@ async function main() {
         )
       );
       console.log("PASS session registry (Custom Editor tab reuse + key normalization)");
+
+      // resolveSchemaTargetMode
+      assert.deepEqual(
+        resolveSchemaTargetMode({ kind: "schema", table: "Employee" }),
+        { native: true, highlightColumn: undefined }
+      );
+      assert.deepEqual(
+        resolveSchemaTargetMode({
+          kind: "schema",
+          table: "Employee",
+          column: "Email",
+          sql: 'SELECT "Email", * EXCLUDE ("Email")\nFROM "Employee"\nLIMIT 100;',
+        }),
+        { native: true, highlightColumn: "Email" }
+      );
+      assert.deepEqual(
+        resolveSchemaTargetMode(
+          {
+            kind: "schema",
+            table: "Users",
+            column: "id",
+            sql: 'SELECT "id", "name", * EXCLUDE ("id", "name")\nFROM "Users"\nLIMIT 100;',
+          },
+          [
+            { name: "id", type: "INTEGER" },
+            { name: "name", type: "VARCHAR" },
+          ]
+        ),
+        { native: true, highlightColumn: undefined }
+      );
+      assert.deepEqual(
+        resolveSchemaTargetMode({
+          kind: "schema",
+          table: "Employee",
+          sql: '-- Database: /tmp/chinook.duckdb\nSELECT *\nFROM "Employee"\nLIMIT 100;',
+        }),
+        { native: true, highlightColumn: undefined }
+      );
+      assert.deepEqual(
+        resolveSchemaTargetMode(
+          {
+            kind: "schema",
+            table: "Orders",
+            column: "a",
+            sql: 'SELECT "a", "b", * EXCLUDE ("a", "b")\nFROM "Orders"\nLIMIT 100;',
+          },
+          [
+            { name: "a", type: "INT" },
+            { name: "b", type: "INT" },
+            { name: "c", type: "INT" },
+            { name: "d", type: "INT" },
+            { name: "e", type: "INT" },
+          ]
+        ),
+        { native: false }
+      );
+      assert.deepEqual(
+        resolveSchemaTargetMode({
+          kind: "value",
+          table: "Track",
+          column: "Composer",
+          sql: 'SELECT * FROM "Track" LIMIT 100;',
+        }),
+        { native: false }
+      );
+      console.log("PASS resolveSchemaTargetMode (native vs partial-schema vs value)");
     }
   } finally {
     rmSync(workDir, { recursive: true, force: true });

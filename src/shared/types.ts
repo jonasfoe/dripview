@@ -101,6 +101,60 @@ export interface DeepLinkTarget {
   sql?: string;
 }
 
+export function resolveSchemaTargetMode(
+  target: DeepLinkTarget,
+  tableColumns?: readonly SchemaColumn[]
+): { native: true; highlightColumn?: string } | { native: false } {
+  if (
+    target.kind !== "schema" ||
+    target.filterSql ||
+    (target.rows && target.rows.length > 0) ||
+    (target.row !== undefined && target.row >= 0)
+  ) {
+    return { native: false };
+  }
+  if (!target.sql) {
+    return { native: true, highlightColumn: target.column };
+  }
+  if (/\b(?:WHERE|QUALIFY)\b/i.test(target.sql)) {
+    return { native: false };
+  }
+  if (
+    !/\bEXCLUDE\s*\(/i.test(target.sql) &&
+    /^\s*(?:--[^\n]*\n\s*)*SELECT\s+\*\s+FROM\b/i.test(target.sql)
+  ) {
+    return { native: true, highlightColumn: target.column };
+  }
+
+  const excludeMatch = target.sql.match(
+    /\*\s*EXCLUDE\s*\(((?:[^)"]|"(?:""|[^"])*")*)\)/i
+  );
+  if (excludeMatch) {
+    const excluded: string[] = [];
+    const identRe = /"((?:""|[^"])*)"/g;
+    let m: RegExpExecArray | null;
+    while ((m = identRe.exec(excludeMatch[1])) !== null) {
+      excluded.push(m[1].replace(/""/g, '"'));
+    }
+    if (
+      target.column &&
+      excluded.length === 1 &&
+      excluded[0] === target.column
+    ) {
+      return { native: true, highlightColumn: target.column };
+    }
+    if (
+      tableColumns &&
+      tableColumns.length > 0 &&
+      excluded.length >= tableColumns.length
+    ) {
+      return { native: true, highlightColumn: undefined };
+    }
+  }
+
+  return { native: false };
+}
+
 export interface ExtensionMessage {
   type: string;
   table?: string;
@@ -126,6 +180,7 @@ export interface QueryResultMsg {
   truncatedCells?: [number, number][];
   timeMs: number;
   table?: string;
+  contextTable?: string;
   page?: number;
   sortColumn?: string;
   sortDir?: string;

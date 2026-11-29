@@ -14,6 +14,7 @@
     <img src="https://img.shields.io/badge/JSONL_%2F_JSON-334155?style=flat-square" alt="JSONL / JSON" />
     <img src="https://img.shields.io/badge/.gz_Streams-64748B?style=flat-square" alt="Gzip Streams" />
     <img src="https://img.shields.io/badge/MySQL_(DripDB)-4479A1?style=flat-square" alt="MySQL via DripDB" />
+    <img src="https://img.shields.io/badge/PostgreSQL_(DripDB)-4169E1?style=flat-square" alt="PostgreSQL via DripDB" />
     <a href="#features">
       <img src="https://img.shields.io/badge/%2B_more…-8B5CF6?style=flat-square" alt="and many more" />
     </a>
@@ -51,14 +52,14 @@ Forked from [caioricciuti/vs-duckdb-viewer](https://github.com/caioricciuti/vs-d
 
 - **Auto-open** — `.parquet`, `.duckdb`, `.ddb`, `.sqlite`, `.sqlite3`, `.xlsx`, `.arrow`, `.arrows`, `.ipc`, `.feather`, and gzipped data files (`.csv.gz`, `.tsv.gz`, `.jsonl.gz`, `.ndjson.gz`, `.json.gz`) open directly in DripView on click/double-click
 - **Optional plain-text viewer** — Plain-text data files (`.csv`, `.tsv`, `.jsonl`, `.ndjson`, `.json`) register DripView in VS Code's **Open With…** / **Reopen Editor With…** menu without overriding your default text editor
-- **Multi-format & remote MySQL support** — DuckDB databases (`.duckdb`, `.ddb`, `.db`), SQLite databases (`.sqlite`, `.sqlite3`, and magic-byte-sniffed `.db` via DuckDB's `sqlite` extension), multi-sheet Excel workbooks (`.xlsx` via DuckDB's `excel` extension), live MySQL connections (`dripdb://` via **`dripgrep.dripdb`** using DuckDB `ATTACH ... TYPE MYSQL, READ_ONLY` or native `mysql2` fallback configurable via `dripview.remoteEngine`), Parquet, Arrow IPC / Feather (via DuckDB `nanoarrow` extension), CSV, TSV, JSON, JSONL, and NDJSON (plain or `.gz`)
+- **Multi-format & remote MySQL / PostgreSQL support** — DuckDB databases (`.duckdb`, `.ddb`, `.db`), SQLite databases (`.sqlite`, `.sqlite3`, and magic-byte-sniffed `.db` via DuckDB's `sqlite` extension), multi-sheet Excel workbooks (`.xlsx` via DuckDB's `excel` extension), live MySQL and PostgreSQL connections (`dripdb://` via **`dripgrep.dripdb`** using DuckDB `ATTACH ... TYPE MYSQL / POSTGRES, READ_ONLY` or native `mysql2` / `pg` fallback configurable via `dripview.remoteEngine`), Parquet, Arrow IPC / Feather (via DuckDB `nanoarrow` extension), CSV, TSV, JSON, JSONL, and NDJSON (plain or `.gz`)
 - **Non-blocking DB handles** — Idle-closes read-only `.duckdb` and `.sqlite` handles shortly after queries settle (reopening transparently on the next action) so open viewer tabs don't lock databases against external scripts or `dripgrep`
 - **Right-click opener** — Right-click any supported file → **Open with DripView**
 - **SQL editor** — CodeMirror 6 with syntax highlighting, bracket matching, search, and DuckDB autocomplete
 - **Visual query builder** — Build `SELECT`, `WHERE`, `GROUP BY`, `ORDER BY`, and `LIMIT` queries visually
 - **Schema tree** — Expandable sidebar grouped by schema (beyond `main`) showing tables, columns, types, and row counts
 - **Large-result & cell safety** — Custom SQL queries stream with a 10,000-row safety cap and paginate one page at a time from the extension host; oversized cells are truncated in the grid and loaded on demand on click/copy, while nested `Struct`/`List`/`Map`/`VARIANT` values render as BigInt-safe JSON
-- **Open & attach databases (`DripView: Open Database` / `DripView: Attach Database`)** — Open local `.duckdb`/`.sqlite` files or saved **DripDB** (`dripgrep.dripdb`) MySQL connections straight from the Command Palette, or attach additional data files, local databases, and DripDB connections into the active viewer via the Schema pane **`+`** button or **`DripView: Attach Database`** to query and join across sources in SQL
+- **Open & attach databases (`DripView: Open Database` / `DripView: Attach Database`)** — Open local `.duckdb`/`.sqlite` files or saved **DripDB** (`dripgrep.dripdb`) MySQL & PostgreSQL connections straight from the Command Palette, or attach additional data files, local databases, and DripDB connections into the active viewer via the Schema pane **`+`** button or **`DripView: Attach Database`** to query and join across sources in SQL
 - **Data profiling & DESCRIBE** — One-click `SUMMARIZE` and `DESCRIBE`
 - **Charts & Snapshot Diff** — Bar/line/scatter SVG charts and snapshot comparison
 - **Export & copy** — Save query results to CSV, Parquet, or JSON on disk, or copy as CSV/JSON
@@ -118,7 +119,7 @@ If you prefer software developed strictly without AI assistance, this probably i
 ## Acknowledgments & License
 
 - **[vs-duckdb-viewer](https://github.com/caioricciuti/vs-duckdb-viewer)** (Caio Ricciuti) — Upstream MIT project from which DripView was forked.
-- **[DuckDB](https://duckdb.org/)** (`@duckdb/node-api` + `nanoarrow`, `sqlite`, `excel`, `mysql` extensions) — In-process analytical query engine (`MIT`).
+- **[DuckDB](https://duckdb.org/)** (`@duckdb/node-api` + `nanoarrow`, `sqlite`, `excel`, `mysql`, `postgres` extensions) — In-process analytical query engine (`MIT`).
 - **[CodeMirror 6](https://codemirror.net/)** (Marijn Haverbeke & contributors) — Webview SQL editor (`MIT`).
 
 MIT — see [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Originally created by Caio Ricciuti; maintained and extended by DripGrep Contributors.

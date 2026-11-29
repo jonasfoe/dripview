@@ -1,8 +1,9 @@
 import type {
   DataConnectionProviderApiV1,
+  DataConnectionSummary,
   IDataProvider,
   IQueryResult,
-  MysqlConnectionParams,
+  RemoteWhereFilter,
 } from "./dataProvider";
 import { PAGE_SIZE, type SchemaInfo, type SortDir } from "./shared/types";
 
@@ -10,15 +11,19 @@ export class RemoteDbProvider implements IDataProvider {
   public readonly sourceLabel: string;
   public readonly sourceTooltip: string;
   public readonly engineKind = "native" as const;
+  public readonly dialect: "mysql" | "postgres";
   public readonly canAttachFiles = false;
 
   constructor(
     private readonly uri: string,
-    params: MysqlConnectionParams,
+    summary: DataConnectionSummary,
     private readonly api: DataConnectionProviderApiV1
   ) {
-    this.sourceLabel = params.name;
-    this.sourceTooltip = `${params.user}@${params.host}:${params.port}/${params.database} (native MySQL)`;
+    this.dialect = summary.format === "postgres" ? "postgres" : "mysql";
+    const engineLabel =
+      this.dialect === "postgres" ? "native PostgreSQL" : "native MySQL";
+    this.sourceLabel = summary.name;
+    this.sourceTooltip = `${summary.detail} (${engineLabel})`;
   }
 
   async connect(): Promise<void> {
@@ -37,7 +42,8 @@ export class RemoteDbProvider implements IDataProvider {
     table: string,
     page: number,
     sortCol?: string,
-    sortDirection?: SortDir
+    sortDirection?: SortDir,
+    where?: RemoteWhereFilter
   ): Promise<IQueryResult> {
     return this.api.getTableData(
       this.uri,
@@ -45,8 +51,18 @@ export class RemoteDbProvider implements IDataProvider {
       page,
       PAGE_SIZE,
       sortCol,
-      sortDirection
+      sortDirection,
+      where
     );
+  }
+
+  async describeTable(table: string): Promise<IQueryResult> {
+    if (typeof this.api.describeTable !== "function") {
+      throw new Error(
+        "Update DripDB (dripgrep.dripdb) to describe tables in native engine mode."
+      );
+    }
+    return this.api.describeTable(this.uri, table);
   }
 
   async runQuery(sql: string, maxRows?: number): Promise<IQueryResult> {
@@ -62,21 +78,21 @@ export class RemoteDbProvider implements IDataProvider {
     return res;
   }
 
-  async attachFile(): Promise<void> {
+  async attachFile(): Promise<string> {
     throw new Error(
-      "Attaching local files requires DuckDB engine mode (unavailable in native MySQL fallback)."
+      "Attaching local files requires DuckDB engine mode (unavailable in native database fallback)."
     );
   }
 
-  async attachDatabase(): Promise<void> {
+  async attachDatabase(): Promise<string> {
     throw new Error(
-      "Attaching databases requires DuckDB engine mode (unavailable in native MySQL fallback)."
+      "Attaching databases requires DuckDB engine mode (unavailable in native database fallback)."
     );
   }
 
-  async attachRemoteDatabase(): Promise<void> {
+  async attachRemoteDatabase(): Promise<string> {
     throw new Error(
-      "Attaching remote databases requires DuckDB engine mode (unavailable in native MySQL fallback)."
+      "Attaching remote databases requires DuckDB engine mode (unavailable in native database fallback)."
     );
   }
 

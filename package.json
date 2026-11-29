@@ -52,6 +52,7 @@
       "sqlite",
       "xlsx",
       "mysql",
+      "postgres",
       "parquet",
       "arrow_ipc",
       "csv",

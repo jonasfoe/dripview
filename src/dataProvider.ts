@@ -1,9 +1,9 @@
 import type { SchemaInfo, SortDir } from "./shared/types";
 
-export interface MysqlConnectionParams {
+export interface RemoteConnectionParams {
   id: string;
   name: string;
-  dialect: "mysql";
+  dialect: "mysql" | "postgres";
   host: string;
   port: number;
   database: string;
@@ -14,6 +14,8 @@ export interface MysqlConnectionParams {
   readOnly: true;
 }
 
+export type MysqlConnectionParams = RemoteConnectionParams;
+
 export interface DataConnectionSummary {
   id: string;
   uri: string;
@@ -22,10 +24,21 @@ export interface DataConnectionSummary {
   format: string;
 }
 
+export interface RemoteWhereFilter {
+  column: string;
+  value: string;
+  matchCase?: boolean;
+}
+
 export interface DataConnectionProviderApiV1 {
   readonly version: 1;
   listConnections?(): Promise<DataConnectionSummary[]>;
-  getConnectionParams(uri: string): Promise<MysqlConnectionParams | null>;
+  deliverCredentials?(
+    uri: string,
+    requestId: string,
+    recipientExtensionId?: string
+  ): Promise<boolean>;
+  getConnectionParams?(uri: string): Promise<RemoteConnectionParams | null>;
   getSchema(uri: string): Promise<SchemaInfo>;
   getTableData(
     uri: string,
@@ -33,7 +46,17 @@ export interface DataConnectionProviderApiV1 {
     page: number,
     pageSize: number,
     sortCol?: string,
-    sortDir?: SortDir
+    sortDir?: SortDir,
+    where?: RemoteWhereFilter
+  ): Promise<{
+    columns: { name: string; type: string }[];
+    rows: unknown[][];
+    totalRows: number;
+    timeMs: number;
+  }>;
+  describeTable?(
+    uri: string,
+    table: string
   ): Promise<{
     columns: { name: string; type: string }[];
     rows: unknown[][];
@@ -63,6 +86,7 @@ export interface IDataProvider {
   readonly sourceLabel: string;
   readonly sourceTooltip: string;
   readonly engineKind: "duckdb" | "native";
+  readonly dialect?: "mysql" | "postgres";
   readonly canAttachFiles: boolean;
   connect(): Promise<void>;
   reconnect(): Promise<void>;
@@ -71,11 +95,13 @@ export interface IDataProvider {
     table: string,
     page: number,
     sortCol?: string,
-    sortDirection?: SortDir
+    sortDirection?: SortDir,
+    where?: RemoteWhereFilter
   ): Promise<IQueryResult>;
+  describeTable?(table: string): Promise<IQueryResult>;
   runQuery(sql: string, maxRows?: number): Promise<IQueryResult>;
-  attachFile(filePath: string, alias: string): Promise<void>;
-  attachDatabase(filePath: string, alias: string): Promise<void>;
-  attachRemoteDatabase(params: MysqlConnectionParams, alias: string): Promise<void>;
+  attachFile(filePath: string, alias: string): Promise<string>;
+  attachDatabase(filePath: string, alias: string): Promise<string>;
+  attachRemoteDatabase(params: RemoteConnectionParams, alias: string): Promise<string>;
   dispose(): void;
 }

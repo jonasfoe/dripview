@@ -1,6 +1,10 @@
 import * as vscode from "vscode";
 import { listRemoteConnections } from "./connectionResolver";
-import type { DataConnectionSummary } from "./dataProvider";
+import { receiveConnectionParams } from "./credentialInbox";
+import type {
+  DataConnectionSummary,
+  RemoteConnectionParams,
+} from "./dataProvider";
 import { DripViewEditorProvider } from "./customEditorProvider";
 import { sessionRegistry } from "./sessionRegistry";
 import {
@@ -13,6 +17,10 @@ import { DripViewPanel } from "./webviewPanel";
 export interface DripViewApi {
   openFile(uri?: vscode.Uri | string): Promise<void>;
   openAt(uri: vscode.Uri | string, target?: DeepLinkTarget): Promise<void>;
+  receiveConnectionParams(
+    requestId: string,
+    params: RemoteConnectionParams
+  ): boolean;
 }
 
 function normalizeUri(uri: vscode.Uri | string): vscode.Uri {
@@ -77,12 +85,12 @@ export function activate(context: vscode.ExtensionContext): DripViewApi {
     if (hasProvider && addCommand) {
       items.push({
         label: "$(add) Add New Database Connection…",
-        description: "Configure a new MySQL connection in DripDB and open it",
+        description: "Configure a new MySQL or PostgreSQL connection in DripDB",
         action: "addRemote",
       });
     } else if (!hasProvider) {
       items.push({
-        label: "$(extensions) Install DripDB for MySQL connections…",
+        label: "$(extensions) Install DripDB for MySQL / PostgreSQL…",
         description: "dripgrep.dripdb",
         action: "installDripDb",
       });
@@ -204,7 +212,7 @@ export function activate(context: vscode.ExtensionContext): DripViewApi {
     DripViewEditorProvider.viewType
   );
 
-  return { openFile, openAt };
+  return { openFile, openAt, receiveConnectionParams };
 }
 
 export function deactivate(): void {}

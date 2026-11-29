@@ -3,7 +3,7 @@ import * as path from "path";
 import {
   createProviderForUri,
   listRemoteConnections,
-  resolveMysqlConnectionParams,
+  resolveRemoteConnectionParams,
 } from "./connectionResolver";
 import type {
   DataConnectionSummary,
@@ -28,42 +28,6 @@ import {
 
 const HISTORY_KEY = "dripview.queryHistory";
 const MAX_HISTORY = 50;
-
-function quoteMysqlIdent(name: string): string {
-  return `\`${name.replace(/`/g, "``")}\``;
-}
-
-function escapeSqlStr(value: string): string {
-  return `'${value.replace(/'/g, "''")}'`;
-}
-
-function buildNativeMysqlWhereSql(
-  table: string,
-  where: { column: string; value: string; matchCase?: boolean }
-): string {
-  const qTable = quoteMysqlIdent(table);
-  const qCol = quoteMysqlIdent(where.column);
-  const rawVal = where.value;
-  const trimmed = rawVal.trim();
-  const hasGlob = rawVal.includes("*") || rawVal.includes("?");
-
-  let pred: string;
-  if (!hasGlob && /^-?\d+(?:\.\d+)?$/.test(trimmed)) {
-    pred = `${qCol} = ${trimmed}`;
-  } else if (hasGlob) {
-    const likePat = rawVal
-      .replace(/\\/g, "\\\\")
-      .replace(/%/g, "\\%")
-      .replace(/_/g, "\\_")
-      .replace(/\*/g, "%")
-      .replace(/\?/g, "_");
-    pred = `${qCol} LIKE ${escapeSqlStr(likePat)} ESCAPE '\\\\'`;
-  } else {
-    pred = `${qCol} = ${escapeSqlStr(rawVal)}`;
-  }
-
-  return `SELECT * FROM ${qTable} WHERE ${pred} LIMIT 200`;
-}
 
 export class DripViewSession implements vscode.Disposable {
   private provider: IDataProvider | null = null;
@@ -268,13 +232,16 @@ export class DripViewSession implements vscode.Disposable {
       const table = this.resolveTargetTable(target.table);
 
       if (this.provider.engineKind === "native" && table && target.where) {
-        const nativeSql = buildNativeMysqlWhereSql(table, target.where);
-        this.addToHistory(nativeSql);
-        const result = await this.provider.runQuery(nativeSql);
+        const result = await this.provider.getTableData(
+          table,
+          0,
+          undefined,
+          undefined,
+          target.where
+        );
         await this.postQueryResult(result, {
           hostPaginated: true,
           contextTable: table,
-          executedSql: nativeSql,
           highlightColumn: target.column,
         });
         return;
@@ -504,11 +471,12 @@ export class DripViewSession implements vscode.Disposable {
         }
         case "describeTable": {
           if (!this.provider) break;
-          const descSql =
-            this.provider.engineKind === "native"
-              ? `DESCRIBE ${quoteMysqlIdent(msg.table!)}`
-              : `DESCRIBE ${quoteTableRef(msg.table!, this.cachedSchema?.tables)}`;
-          const result = await this.provider.runQuery(descSql);
+          const result =
+            this.provider.engineKind === "native" && this.provider.describeTable
+              ? await this.provider.describeTable(msg.table!)
+              : await this.provider.runQuery(
+                  `DESCRIBE ${quoteTableRef(msg.table!, this.cachedSchema?.tables)}`
+                );
           await this.postQueryResult(result, {
             hostPaginated: true,
             contextTable: msg.table,
@@ -641,7 +609,7 @@ export class DripViewSession implements vscode.Disposable {
     conn: DataConnectionSummary
   ): Promise<void> {
     if (!this.provider) return;
-    const params = await resolveMysqlConnectionParams(conn.uri);
+    const params = await resolveRemoteConnectionParams(conn.uri);
     if (!params) {
       throw new Error(`Database connection '${conn.name}' not found.`);
     }
@@ -664,7 +632,7 @@ export class DripViewSession implements vscode.Disposable {
     if (!this.provider) return;
     if (this.provider.engineKind === "native") {
       const msg =
-        "Attaching files or databases requires DuckDB engine mode (unavailable in native MySQL fallback).";
+        "Attaching files or databases requires DuckDB engine mode (unavailable in native database fallback).";
       await this.webview.postMessage({ type: "error", message: msg });
       void vscode.window.showErrorMessage(msg);
       return;
@@ -710,12 +678,12 @@ export class DripViewSession implements vscode.Disposable {
       if (hasProvider && addCommand) {
         items.push({
           label: "$(add) Add New Database Connection…",
-          description: "Configure a new MySQL connection in DripDB and attach it",
+          description: "Configure a new MySQL or PostgreSQL connection in DripDB and attach it",
           action: "addRemote",
         });
       } else if (!hasProvider) {
         items.push({
-          label: "$(extensions) Install DripDB for MySQL connections…",
+          label: "$(extensions) Install DripDB for MySQL / PostgreSQL…",
           description: "dripgrep.dripdb",
           action: "installDripDb",
         });

@@ -1,10 +1,16 @@
 import * as vscode from "vscode";
+import {
+  createCredentialRequest,
+  receiveConnectionParams,
+} from "./credentialInbox";
+export { receiveConnectionParams };
 import type {
   DataConnectionProviderApiV1,
   DataConnectionSummary,
   IDataProvider,
   IQueryResult,
-  MysqlConnectionParams,
+  RemoteConnectionParams,
+  RemoteWhereFilter,
 } from "./dataProvider";
 import { DuckDBProvider } from "./duckdbProvider";
 import { RemoteDbProvider } from "./remoteDbProvider";
@@ -94,17 +100,15 @@ export async function listRemoteConnections(): Promise<{
   return { hasProvider: true, addCommand, connections };
 }
 
-export async function resolveMysqlConnectionParams(
+async function findConnectionProviderApi(
   uri: string
-): Promise<MysqlConnectionParams | null> {
+): Promise<DataConnectionProviderApiV1 | null> {
   const parsed = vscode.Uri.parse(uri);
   const scheme = parsed.scheme.toLowerCase();
   const providers = discoverConnectionProviders(vscode.extensions.all);
   const match = providers.find((p) => p.schemes.includes(scheme));
   if (!match) {
-    throw new Error(
-      `No connection provider extension installed for '${parsed.scheme}://' URIs. Install DripDB (dripgrep.dripdb).`
-    );
+    return null;
   }
   const ext = vscode.extensions.getExtension<DataConnectionProviderApiV1>(
     match.extensionId
@@ -118,7 +122,73 @@ export async function resolveMysqlConnectionParams(
       `Extension '${match.extensionId}' does not expose dataConnectionProvider v1.`
     );
   }
-  return api.getConnectionParams(uri);
+  return api;
+}
+
+async function resolveParamsWithApi(
+  uri: string,
+  api: DataConnectionProviderApiV1
+): Promise<RemoteConnectionParams | null> {
+  if (typeof api.deliverCredentials === "function") {
+    const { requestId, promise, cancel } = createCredentialRequest(5000);
+    try {
+      const delivered = await api.deliverCredentials(
+        uri,
+        requestId,
+        "dripgrep.dripview"
+      );
+      if (!delivered) {
+        cancel();
+        return null;
+      }
+      return await promise;
+    } catch (err) {
+      cancel();
+      throw err;
+    }
+  }
+  if (typeof api.getConnectionParams === "function") {
+    return api.getConnectionParams(uri);
+  }
+  return null;
+}
+
+export async function resolveRemoteConnectionParams(
+  uri: string
+): Promise<RemoteConnectionParams | null> {
+  const api = await findConnectionProviderApi(uri);
+  if (!api) {
+    const parsed = vscode.Uri.parse(uri);
+    throw new Error(
+      `No connection provider extension installed for '${parsed.scheme}://' URIs. Install DripDB (dripgrep.dripdb).`
+    );
+  }
+  return resolveParamsWithApi(uri, api);
+}
+
+export async function getRemoteConnectionSchema(
+  uri: string
+): Promise<SchemaInfo | null> {
+  const api = await findConnectionProviderApi(uri);
+  if (!api) {
+    return null;
+  }
+  return api.getSchema(uri);
+}
+
+export const resolveMysqlConnectionParams = resolveRemoteConnectionParams;
+
+function fallbackSummaryFromUri(uri: vscode.Uri): DataConnectionSummary {
+  const cleanPath = uri.path.replace(/^\/+/, "");
+  const dialect =
+    uri.authority.toLowerCase() === "postgres" ? "postgres" : "mysql";
+  return {
+    id: cleanPath || uri.toString(),
+    uri: uri.toString(),
+    name: cleanPath || uri.toString(),
+    detail: `${dialect} connection`,
+    format: dialect,
+  };
 }
 
 class AutoRemoteProvider implements IDataProvider {
@@ -127,14 +197,15 @@ class AutoRemoteProvider implements IDataProvider {
 
   constructor(
     private readonly uri: string,
-    private readonly params: MysqlConnectionParams,
+    private readonly params: RemoteConnectionParams,
+    private readonly summary: DataConnectionSummary,
     private readonly api: DataConnectionProviderApiV1,
     private readonly mode: "auto" | "duckdb" | "native"
   ) {
     this.active =
       mode === "native"
-        ? new RemoteDbProvider(uri, params, api)
-        : DuckDBProvider.forMysql(params);
+        ? new RemoteDbProvider(uri, summary, api)
+        : DuckDBProvider.forRemote(params);
   }
 
   get sourceLabel(): string {
@@ -147,6 +218,10 @@ class AutoRemoteProvider implements IDataProvider {
 
   get engineKind(): "duckdb" | "native" {
     return this.active.engineKind;
+  }
+
+  get dialect(): "mysql" | "postgres" | undefined {
+    return this.active.dialect ?? this.params.dialect;
   }
 
   get canAttachFiles(): boolean {
@@ -164,7 +239,7 @@ class AutoRemoteProvider implements IDataProvider {
     } catch {
       this.active.dispose();
       this.fellBack = true;
-      this.active = new RemoteDbProvider(this.uri, this.params, this.api);
+      this.active = new RemoteDbProvider(this.uri, this.summary, this.api);
       await this.active.connect();
     }
   }
@@ -181,27 +256,41 @@ class AutoRemoteProvider implements IDataProvider {
     table: string,
     page: number,
     sortCol?: string,
-    sortDirection?: SortDir
+    sortDirection?: SortDir,
+    where?: RemoteWhereFilter
   ): Promise<IQueryResult> {
-    return this.active.getTableData(table, page, sortCol, sortDirection);
+    return this.active.getTableData(
+      table,
+      page,
+      sortCol,
+      sortDirection,
+      where
+    );
+  }
+
+  async describeTable(table: string): Promise<IQueryResult> {
+    if (this.active.describeTable) {
+      return this.active.describeTable(table);
+    }
+    throw new Error("describeTable is only implemented in native engine mode.");
   }
 
   async runQuery(sql: string, maxRows?: number): Promise<IQueryResult> {
     return this.active.runQuery(sql, maxRows);
   }
 
-  async attachFile(filePath: string, alias: string): Promise<void> {
+  async attachFile(filePath: string, alias: string): Promise<string> {
     return this.active.attachFile(filePath, alias);
   }
 
-  async attachDatabase(filePath: string, alias: string): Promise<void> {
+  async attachDatabase(filePath: string, alias: string): Promise<string> {
     return this.active.attachDatabase(filePath, alias);
   }
 
   async attachRemoteDatabase(
-    params: MysqlConnectionParams,
+    params: RemoteConnectionParams,
     alias: string
-  ): Promise<void> {
+  ): Promise<string> {
     return this.active.attachRemoteDatabase(params, alias);
   }
 
@@ -217,37 +306,35 @@ export async function createProviderForUri(
     return new DuckDBProvider(uri.fsPath);
   }
 
-  const providers = discoverConnectionProviders(vscode.extensions.all);
-  const scheme = uri.scheme.toLowerCase();
-  const match = providers.find((p) => p.schemes.includes(scheme));
-  if (!match) {
+  const uriStr = uri.toString();
+  const api = await findConnectionProviderApi(uriStr);
+  if (!api) {
     throw new Error(
       `No connection provider extension installed for '${uri.scheme}://' URIs. Install DripDB (dripgrep.dripdb).`
     );
   }
 
-  const ext = vscode.extensions.getExtension<DataConnectionProviderApiV1>(
-    match.extensionId
-  );
-  if (!ext) {
-    throw new Error(`Extension '${match.extensionId}' is not available.`);
-  }
-
-  const api = ext.isActive ? ext.exports : await ext.activate();
-  if (!api || api.version !== DATA_CONNECTION_PROVIDER_PROTOCOL_VERSION) {
-    throw new Error(
-      `Extension '${match.extensionId}' does not expose dataConnectionProvider v1.`
-    );
-  }
-
-  const params = await api.getConnectionParams(uri.toString());
-  if (!params) {
-    throw new Error(`Database connection not found for ${uri.toString()}.`);
-  }
+  const list = (await api.listConnections?.()) ?? [];
+  const summary =
+    list.find((c) => c.uri === uriStr) ?? fallbackSummaryFromUri(uri);
 
   const engineMode = vscode.workspace
     .getConfiguration("dripview")
     .get<"auto" | "duckdb" | "native">("remoteEngine", "auto");
 
-  return new AutoRemoteProvider(uri.toString(), params, api, engineMode);
+  if (engineMode === "native") {
+    return new RemoteDbProvider(uriStr, summary, api);
+  }
+
+  const params = await resolveParamsWithApi(uriStr, api);
+  if (!params) {
+    if (engineMode === "duckdb") {
+      throw new Error(
+        "Unable to obtain database credentials for DuckDB ATTACH (check dripgrepDb.trustedCredentialExtensions or switch dripview.remoteEngine to 'native')."
+      );
+    }
+    return new RemoteDbProvider(uriStr, summary, api);
+  }
+
+  return new AutoRemoteProvider(uriStr, params, summary, api, engineMode);
 }

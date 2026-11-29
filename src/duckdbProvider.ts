@@ -6,7 +6,7 @@ import {
   DuckDBConnection,
   DuckDBResultReader,
 } from "@duckdb/node-api";
-import type { IDataProvider, MysqlConnectionParams } from "./dataProvider";
+import type { IDataProvider, RemoteConnectionParams } from "./dataProvider";
 import { readXlsxSheetNames } from "./xlsxSheets";
 import {
   MAX_QUERY_ROWS,
@@ -219,7 +219,7 @@ type AttachedSource =
   | { kind: "file"; filePath: string; alias: string; useTempView: boolean }
   | { kind: "duckdb"; filePath: string; alias: string }
   | { kind: "sqlite"; filePath: string; alias: string }
-  | { kind: "mysql"; params: MysqlConnectionParams; alias: string };
+  | { kind: "mysql" | "postgres"; params: RemoteConnectionParams; alias: string };
 
 const RESERVED_CATALOG_ALIASES = new Set([
   "memory",
@@ -227,6 +227,7 @@ const RESERVED_CATALOG_ALIASES = new Set([
   "system",
   "sqlite_db",
   "mysql_db",
+  "pg_db",
 ]);
 
 export class DuckDBProvider implements IDataProvider {
@@ -237,11 +238,13 @@ export class DuckDBProvider implements IDataProvider {
   private sqliteLoaded = false;
   private excelLoaded = false;
   private mysqlLoaded = false;
+  private postgresLoaded = false;
   readonly filePath: string;
   readonly sourceLabel: string;
   readonly sourceTooltip: string;
   readonly engineKind = "duckdb" as const;
-  private readonly mysqlParams?: MysqlConnectionParams;
+  readonly dialect?: "mysql" | "postgres";
+  private readonly remoteParams?: RemoteConnectionParams;
   private isDataFileMode: boolean;
   private isXlsxMode: boolean;
   private isSqliteMode: boolean;
@@ -260,12 +263,13 @@ export class DuckDBProvider implements IDataProvider {
   private connectPromise: Promise<void> | null = null;
   private disposed = false;
 
-  constructor(filePath: string, mysqlParams?: MysqlConnectionParams) {
+  constructor(filePath: string, remoteParams?: RemoteConnectionParams) {
     this.filePath = filePath;
-    this.mysqlParams = mysqlParams;
-    if (mysqlParams) {
-      this.sourceLabel = mysqlParams.name;
-      this.sourceTooltip = `${mysqlParams.user}@${mysqlParams.host}:${mysqlParams.port}/${mysqlParams.database} (DuckDB ATTACH)`;
+    this.remoteParams = remoteParams;
+    if (remoteParams) {
+      this.dialect = remoteParams.dialect;
+      this.sourceLabel = remoteParams.name;
+      this.sourceTooltip = `${remoteParams.user}@${remoteParams.host}:${remoteParams.port}/${remoteParams.database} (DuckDB ATTACH)`;
       this.isDataFileMode = false;
       this.isXlsxMode = false;
       this.isSqliteMode = false;
@@ -278,8 +282,12 @@ export class DuckDBProvider implements IDataProvider {
     }
   }
 
-  static forMysql(params: MysqlConnectionParams): DuckDBProvider {
+  static forRemote(params: RemoteConnectionParams): DuckDBProvider {
     return new DuckDBProvider(params.database, params);
+  }
+
+  static forMysql(params: RemoteConnectionParams): DuckDBProvider {
+    return DuckDBProvider.forRemote(params);
   }
 
   isConnectionOpen(): boolean {
@@ -314,7 +322,7 @@ export class DuckDBProvider implements IDataProvider {
     if (
       (!hasLocalDbAttachment &&
         (this.isDataFileMode ||
-          this.mysqlParams ||
+          this.remoteParams ||
           this.sqliteAttachMode === "immutable" ||
           this.sqliteAttachMode === "snapshot")) ||
       this.disposed
@@ -370,26 +378,44 @@ export class DuckDBProvider implements IDataProvider {
       this.connection = await this.instance.connect();
       await this.ensureSqliteExtension();
       await this.attachSqlite(this.connection);
-    } else if (this.mysqlParams) {
+    } else if (this.remoteParams) {
       this.instance = await DuckDBInstance.create();
       this.connection = await this.instance.connect();
-      await this.ensureMysqlExtension();
       const esc = (v: string) => v.replace(/'/g, "''");
-      const p = this.mysqlParams;
-      await this.connection.run(`
-        CREATE OR REPLACE SECRET __dripview_mysql (
-          TYPE MYSQL,
-          HOST '${esc(p.host)}',
-          PORT ${Math.floor(p.port)},
-          DATABASE '${esc(p.database)}',
-          USER '${esc(p.user)}',
-          PASSWORD '${esc(p.password)}'
-        )
-      `);
-      await this.connection.run(
-        "ATTACH '' AS mysql_db (TYPE MYSQL, SECRET __dripview_mysql, READ_ONLY)"
-      );
-      await this.connection.run("USE mysql_db");
+      const p = this.remoteParams;
+      if (p.dialect === "postgres") {
+        await this.ensurePostgresExtension();
+        await this.connection.run(`
+          CREATE OR REPLACE SECRET __dripview_pg (
+            TYPE POSTGRES,
+            HOST '${esc(p.host)}',
+            PORT ${Math.floor(p.port)},
+            DATABASE '${esc(p.database)}',
+            USER '${esc(p.user)}',
+            PASSWORD '${esc(p.password)}'
+          )
+        `);
+        await this.connection.run(
+          "ATTACH '' AS pg_db (TYPE POSTGRES, SECRET __dripview_pg, READ_ONLY)"
+        );
+        await this.connection.run("USE pg_db");
+      } else {
+        await this.ensureMysqlExtension();
+        await this.connection.run(`
+          CREATE OR REPLACE SECRET __dripview_mysql (
+            TYPE MYSQL,
+            HOST '${esc(p.host)}',
+            PORT ${Math.floor(p.port)},
+            DATABASE '${esc(p.database)}',
+            USER '${esc(p.user)}',
+            PASSWORD '${esc(p.password)}'
+          )
+        `);
+        await this.connection.run(
+          "ATTACH '' AS mysql_db (TYPE MYSQL, SECRET __dripview_mysql, READ_ONLY)"
+        );
+        await this.connection.run("USE mysql_db");
+      }
     } else {
       this.instance = await DuckDBInstance.create(this.filePath, {
         access_mode: "READ_ONLY",
@@ -536,6 +562,7 @@ export class DuckDBProvider implements IDataProvider {
     this.sqliteLoaded = false;
     this.excelLoaded = false;
     this.mysqlLoaded = false;
+    this.postgresLoaded = false;
     this.loadedXlsxSheets.clear();
   }
 
@@ -587,7 +614,7 @@ export class DuckDBProvider implements IDataProvider {
     if (
       !this.isDataFileMode &&
       !this.isSqliteMode &&
-      !this.mysqlParams &&
+      !this.remoteParams &&
       table.includes(".")
     ) {
       const dotIdx = table.indexOf(".");
@@ -726,6 +753,7 @@ export class DuckDBProvider implements IDataProvider {
 
     for (const src of this.attachedSources) {
       if (src.kind === "file") continue;
+      const isRemote = src.kind === "mysql" || src.kind === "postgres";
       const schemaFilter =
         src.kind === "mysql"
           ? `table_schema = '${escapeSqlLiteral(src.params.database)}'`
@@ -735,7 +763,7 @@ export class DuckDBProvider implements IDataProvider {
         FROM information_schema.columns
         WHERE table_catalog = '${escapeSqlLiteral(src.alias)}'
           AND ${schemaFilter}
-        ORDER BY CASE WHEN table_schema = 'main' THEN 0 ELSE 1 END,
+        ORDER BY CASE WHEN table_schema IN ('main', 'public') THEN 0 ELSE 1 END,
                  table_schema,
                  table_name,
                  ordinal_position
@@ -750,7 +778,9 @@ export class DuckDBProvider implements IDataProvider {
         const colName = row[2] as string;
         const colType = row[3] as string;
         const displayName =
-          src.kind === "mysql" || tableSchema === "main"
+          src.kind === "mysql" ||
+          tableSchema === "main" ||
+          (src.kind === "postgres" && tableSchema === "public")
             ? `${src.alias}.${tableName}`
             : `${src.alias}.${tableSchema}.${tableName}`;
         if (!colMap.has(displayName)) {
@@ -769,7 +799,7 @@ export class DuckDBProvider implements IDataProvider {
       }
       for (const [displayName, info] of colMap) {
         let rowCount = -1;
-        if (src.kind !== "mysql") {
+        if (!isRemote) {
           try {
             const countReader = await conn.runAndReadAll(
               `SELECT COUNT(*)::INTEGER FROM ${this.quoteTableRef(displayName)}`
@@ -797,27 +827,62 @@ export class DuckDBProvider implements IDataProvider {
     return this.withConnection(async (conn) => {
       this.tableCatalog.clear();
 
-      if (this.mysqlParams) {
-        const escapedDb = this.mysqlParams.database.replace(/'/g, "''");
+      if (this.remoteParams) {
+        const isPg = this.remoteParams.dialect === "postgres";
+        const schemaClause = isPg
+          ? `table_schema NOT IN ('information_schema', 'pg_catalog')`
+          : `table_schema = '${escapeSqlLiteral(this.remoteParams.database)}'`;
         const colReader = await conn.runAndReadAll(`
-          SELECT table_name, column_name, data_type
+          SELECT table_catalog, table_schema, table_name, column_name, data_type
           FROM information_schema.columns
-          WHERE (table_catalog = current_database() AND table_schema = '${escapedDb}')
+          WHERE (table_catalog = current_database() AND ${schemaClause})
              OR (table_catalog = 'memory' AND table_schema = 'main')
-          ORDER BY table_name, ordinal_position
+          ORDER BY CASE WHEN table_schema IN ('public', 'main') THEN 0 ELSE 1 END,
+                   table_schema,
+                   table_name,
+                   ordinal_position
         `);
-        const colRows = colReader.getRows();
-        const tableMap = new Map<string, SchemaColumn[]>();
-        for (const row of colRows) {
-          const tableName = row[0] as string;
-          const colName = row[1] as string;
-          const colType = row[2] as string;
-          if (!tableMap.has(tableName)) tableMap.set(tableName, []);
-          tableMap.get(tableName)!.push({ name: colName, type: colType });
+        const tableMap = new Map<
+          string,
+          { catalog?: string; schema: string; tableName: string; columns: SchemaColumn[] }
+        >();
+        for (const row of colReader.getRows()) {
+          const tableCatalog = row[0] as string;
+          const tableSchema = row[1] as string;
+          const tableName = row[2] as string;
+          const colName = row[3] as string;
+          const colType = row[4] as string;
+          const isMemory = tableCatalog === "memory";
+          const displayName =
+            isMemory || !isPg || tableSchema === "public" || tableSchema === "main"
+              ? tableName
+              : `${tableSchema}.${tableName}`;
+          if (!tableMap.has(displayName)) {
+            tableMap.set(displayName, {
+              catalog: isMemory ? "memory" : undefined,
+              schema: tableSchema,
+              tableName,
+              columns: [],
+            });
+            this.tableCatalog.set(
+              displayName,
+              isMemory
+                ? { catalog: "memory", schema: "main", table: tableName }
+                : { schema: isPg ? tableSchema : "main", table: tableName }
+            );
+          }
+          tableMap.get(displayName)!.columns.push({ name: colName, type: colType });
         }
         const tables: SchemaTable[] = [];
-        for (const [name, columns] of tableMap) {
-          tables.push({ name, rowCount: -1, columns });
+        for (const [name, info] of tableMap) {
+          tables.push({
+            name,
+            catalog: info.catalog,
+            schema: info.schema,
+            tableName: info.tableName,
+            rowCount: -1,
+            columns: info.columns,
+          });
         }
         const attached = await this.queryAttachedTables(conn);
         return { tables: [...tables, ...attached] };
@@ -978,7 +1043,7 @@ export class DuckDBProvider implements IDataProvider {
         const escaped = escapeSqlLiteral(src.filePath);
         const targetView = src.useTempView
           ? `CREATE OR REPLACE TEMP VIEW ${quoteIdent(src.alias)}`
-          : this.mysqlParams
+          : this.remoteParams
             ? `CREATE OR REPLACE VIEW memory.main.${quoteIdent(src.alias)}`
             : `CREATE OR REPLACE VIEW ${quoteIdent(src.alias)}`;
         await conn.run(
@@ -1040,47 +1105,69 @@ export class DuckDBProvider implements IDataProvider {
         );
         break;
       }
+      case "postgres": {
+        await this.ensurePostgresExtension();
+        const p = src.params;
+        const secretName = `__dripview_pg_${src.alias}`;
+        await conn.run(`
+          CREATE OR REPLACE SECRET ${quoteIdent(secretName)} (
+            TYPE POSTGRES,
+            HOST '${escapeSqlLiteral(p.host)}',
+            PORT ${Math.floor(p.port)},
+            DATABASE '${escapeSqlLiteral(p.database)}',
+            USER '${escapeSqlLiteral(p.user)}',
+            PASSWORD '${escapeSqlLiteral(p.password)}'
+          )
+        `);
+        await conn.run(
+          `ATTACH '' AS ${quoteIdent(src.alias)} (TYPE POSTGRES, SECRET ${quoteIdent(secretName)}, READ_ONLY)`
+        );
+        break;
+      }
     }
   }
 
-  async attachFile(filePath: string, alias: string): Promise<void> {
-    await this.withConnection(async (conn) => {
+  async attachFile(filePath: string, alias: string): Promise<string> {
+    return this.withConnection(async (conn) => {
       const safeAlias = this.allocateAlias(alias);
       const src: AttachedSource = {
         kind: "file",
         filePath,
         alias: safeAlias,
-        useTempView: !this.isDataFileMode && !this.mysqlParams,
+        useTempView: !this.isDataFileMode && !this.remoteParams,
       };
       await this.applyAttachedSource(conn, src);
       this.attachedSources.push(src);
+      return safeAlias;
     });
   }
 
-  async attachDatabase(filePath: string, alias: string): Promise<void> {
-    await this.withConnection(async (conn) => {
+  async attachDatabase(filePath: string, alias: string): Promise<string> {
+    return this.withConnection(async (conn) => {
       const safeAlias = this.allocateAlias(alias);
       const src: AttachedSource = isSqliteFile(filePath)
         ? { kind: "sqlite", filePath, alias: safeAlias }
         : { kind: "duckdb", filePath, alias: safeAlias };
       await this.applyAttachedSource(conn, src);
       this.attachedSources.push(src);
+      return safeAlias;
     });
   }
 
   async attachRemoteDatabase(
-    params: MysqlConnectionParams,
+    params: RemoteConnectionParams,
     alias: string
-  ): Promise<void> {
-    await this.withConnection(async (conn) => {
+  ): Promise<string> {
+    return this.withConnection(async (conn) => {
       const safeAlias = this.allocateAlias(alias);
       const src: AttachedSource = {
-        kind: "mysql",
+        kind: params.dialect,
         params,
         alias: safeAlias,
       };
       await this.applyAttachedSource(conn, src);
       this.attachedSources.push(src);
+      return safeAlias;
     });
   }
 
@@ -1168,6 +1255,28 @@ export class DuckDBProvider implements IDataProvider {
       const detail = err instanceof Error ? err.message : String(err);
       throw new Error(
         `Failed to load DuckDB 'mysql' extension (first open requires internet access to download it): ${detail}`
+      );
+    }
+  }
+
+  private async ensurePostgresExtension(): Promise<void> {
+    if (this.postgresLoaded) return;
+    this.assertConnected();
+    try {
+      await this.connection!.run("LOAD postgres");
+      this.postgresLoaded = true;
+      return;
+    } catch {
+      // Not yet installed locally — try installing official DuckDB postgres extension.
+    }
+    try {
+      await this.connection!.run("INSTALL postgres");
+      await this.connection!.run("LOAD postgres");
+      this.postgresLoaded = true;
+    } catch (err: unknown) {
+      const detail = err instanceof Error ? err.message : String(err);
+      throw new Error(
+        `Failed to load DuckDB 'postgres' extension (first open requires internet access to download it): ${detail}`
       );
     }
   }

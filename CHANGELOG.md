@@ -5,6 +5,14 @@ All notable changes to **DripView — DuckDB & Data Viewer** (`dripgrep.dripview
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **Live PostgreSQL connections (`dripdb://postgres/<id>`):** Open and attach PostgreSQL databases via **DripDB** (`dripgrep.dripdb`) using DuckDB `ATTACH ... TYPE POSTGRES, READ_ONLY` or native `pg` fallback (`dripview.remoteEngine`).
+
+### Changed
+- **Push-only DripDB credential handoff & cleaner native proxy:** Switched `dataConnectionProvider` v1 resolution to push-only `deliverCredentials` → `receiveConnectionParams` (eliminating public password pulls), delegated native `where` / `describeTable` directly to DripDB, and avoided requesting credentials altogether when `dripview.remoteEngine` is `"native"`.
+
 ## [0.1.0] - 2026-11-29
 
 Initial release of **DripView — DuckDB & Data Viewer** (`dripgrep.dripview`), forked from `caioricciuti/vs-duckdb-viewer` (MIT).

@@ -186,6 +186,9 @@ async function loadTestExports(mockVscode) {
 
 async function main() {
   let mockRemoteEngine = "auto";
+  let mockAllowCredentialDelivery = true;
+  let deliverCredentialsCallCount = 0;
+  let lastNativeWhereCall = null;
   const mockParams = {
     id: "conn-1",
     name: "Mock MySQL",
@@ -199,6 +202,14 @@ async function main() {
     defaultEnabled: true,
     readOnly: true,
   };
+  const mockSummary = {
+    id: "conn-1",
+    uri: "dripdb://mysql/conn-1",
+    name: "Mock MySQL",
+    detail: "ro@127.0.0.1:1/appdb",
+    format: "mysql",
+  };
+  let dripViewExports = null;
   const mockApi = {
     version: 1,
     async listConnections() {
@@ -212,11 +223,20 @@ async function main() {
           database: "appdb",
           uri: "dripdb://mysql/conn-1",
           defaultEnabled: true,
+          detail: "ro@127.0.0.1:1/appdb",
+          format: "mysql",
         },
       ];
     },
-    async getConnectionParams(uri) {
-      return uri === "dripdb://mysql/conn-1" ? mockParams : null;
+    async deliverCredentials(uri, requestId, recipientExtensionId = "dripgrep.dripview") {
+      deliverCredentialsCallCount++;
+      if (!mockAllowCredentialDelivery || uri !== "dripdb://mysql/conn-1") {
+        return false;
+      }
+      if (recipientExtensionId !== "dripgrep.dripview" || !dripViewExports?.receiveConnectionParams) {
+        return false;
+      }
+      return Boolean(dripViewExports.receiveConnectionParams(requestId, mockParams));
     },
     async getSchema() {
       return {
@@ -232,7 +252,19 @@ async function main() {
         ],
       };
     },
-    async getTableData(_uri, table, page) {
+    async getTableData(_uri, table, page, _pageSize, _sortCol, _sortDir, where) {
+      if (where) {
+        lastNativeWhereCall = { table, where };
+        return {
+          columns: [
+            { name: "id", type: "INT" },
+            { name: "email", type: "VARCHAR" },
+          ],
+          rows: [[1, `${where.column}=${where.value}`]],
+          totalRows: 1,
+          timeMs: 1,
+        };
+      }
       return {
         columns: [
           { name: "id", type: "INT" },
@@ -243,7 +275,21 @@ async function main() {
           [2, "b@example.com"],
         ],
         totalRows: 2,
-        executionTimeMs: 1,
+        timeMs: 1,
+      };
+    },
+    async describeTable(_uri, table) {
+      return {
+        columns: [
+          { name: "Field", type: "VARCHAR" },
+          { name: "Type", type: "VARCHAR" },
+        ],
+        rows: [
+          ["id", "INT"],
+          ["email", `described:${table}`],
+        ],
+        totalRows: 2,
+        timeMs: 1,
       };
     },
     async runReadOnlyQuery() {
@@ -251,7 +297,7 @@ async function main() {
         columns: [{ name: "id", type: "INT" }],
         rows: [[1], [2], [3]],
         totalRows: 3,
-        executionTimeMs: 1,
+        timeMs: 1,
       };
     },
   };
@@ -277,8 +323,13 @@ async function main() {
         },
       ],
       getExtension(id) {
-        if (id !== "dripgrep.dripdb") return undefined;
-        return { isActive: true, exports: mockApi };
+        if (id === "dripgrep.dripdb") {
+          return { isActive: true, exports: mockApi };
+        }
+        if (id === "dripgrep.dripview" && dripViewExports) {
+          return { isActive: true, exports: dripViewExports };
+        }
+        return undefined;
       },
     },
     workspace: {
@@ -308,7 +359,10 @@ async function main() {
     discoverConnectionProviders,
     listRemoteConnections,
     createProviderForUri,
+    receiveConnectionParams,
+    resolveRemoteConnectionParams,
   } = await loadTestExports(mockVscode);
+  dripViewExports = { receiveConnectionParams };
 
   try {
     // 1. Sample Parquet
@@ -886,25 +940,53 @@ async function main() {
       assert.equal(listed.addCommand, "dripgrepDb.addConnection");
       assert.equal(listed.connections.length, 1);
 
-      const directRemote = new RemoteDbProvider("dripdb://mysql/conn-1", mockParams, mockApi);
+      const directRemote = new RemoteDbProvider("dripdb://mysql/conn-1", mockSummary, mockApi);
       assert.equal(directRemote.engineKind, "native");
       assert.equal(directRemote.canAttachFiles, false);
       const remoteSchema = await directRemote.getSchema();
       assert.equal(remoteSchema.tables[0].name, "users");
       const remoteData = await directRemote.getTableData("users", 2);
       assert.equal(remoteData.rows[0][1], "users@page2");
+      const whereData = await directRemote.getTableData(
+        "users",
+        0,
+        undefined,
+        undefined,
+        { column: "email", value: "foo\\' OR 1=1", matchCase: false }
+      );
+      assert.deepEqual(lastNativeWhereCall, {
+        table: "users",
+        where: { column: "email", value: "foo\\' OR 1=1", matchCase: false },
+      });
+      assert.equal(whereData.rows[0][1], "email=foo\\' OR 1=1");
+      const descData = await directRemote.describeTable("users");
+      assert.equal(descData.rows[1][1], "described:users");
       const cappedQuery = await directRemote.runQuery("SELECT id FROM users", 2);
       assert.equal(cappedQuery.rows.length, 2);
       assert.equal(cappedQuery.truncated, true);
       await assert.rejects(() => directRemote.attachFile("/tmp/a.csv", "a"), /DuckDB engine mode/);
 
+      assert.equal(receiveConnectionParams("bogus-request-id", mockParams), false);
+
+      const pushed = await resolveRemoteConnectionParams("dripdb://mysql/conn-1");
+      assert.equal(pushed?.password, "secret");
+
+      deliverCredentialsCallCount = 0;
       mockRemoteEngine = "native";
       const nativeProvider = await createProviderForUri(mockVscode.Uri.parse("dripdb://mysql/conn-1"));
+      assert.equal(deliverCredentialsCallCount, 0, "native mode must not call deliverCredentials");
       await nativeProvider.connect();
       assert.equal(nativeProvider.engineKind, "native");
       nativeProvider.dispose();
 
       mockRemoteEngine = "auto";
+      mockAllowCredentialDelivery = false;
+      const proxyOnlyAuto = await createProviderForUri(mockVscode.Uri.parse("dripdb://mysql/conn-1"));
+      await proxyOnlyAuto.connect();
+      assert.equal(proxyOnlyAuto.engineKind, "native", "auto mode should use native proxy when credential delivery is disallowed");
+      proxyOnlyAuto.dispose();
+
+      mockAllowCredentialDelivery = true;
       const autoProvider = await createProviderForUri(mockVscode.Uri.parse("dripdb://mysql/conn-1"));
       await autoProvider.connect();
       assert.equal(autoProvider.engineKind, "native", "auto mode should fall back to native when DuckDB ATTACH fails");
@@ -912,7 +994,7 @@ async function main() {
       assert.equal(autoSchema.tables[0].name, "users");
       autoProvider.dispose();
 
-      console.log("PASS RemoteDbProvider & connectionResolver (native + auto fallback)");
+      console.log("PASS RemoteDbProvider, push credential handoff & connectionResolver (native + auto fallback)");
     }
   } finally {
     rmSync(workDir, { recursive: true, force: true });

@@ -1,4 +1,5 @@
 import * as vscode from "vscode";
+import { sessionRegistry } from "./sessionRegistry";
 import { DripViewSession } from "./viewerSession";
 
 class DripViewDocument implements vscode.CustomDocument {
@@ -43,8 +44,11 @@ export class DripViewEditorProvider
       webviewPanel.webview,
       document.uri
     );
+    const registryEntry = { panel: webviewPanel, session };
+    sessionRegistry.register(document.uri, registryEntry);
 
     webviewPanel.onDidDispose(() => {
+      sessionRegistry.unregister(document.uri, registryEntry);
       session.dispose();
     });
 

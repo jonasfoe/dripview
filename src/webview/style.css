@@ -98,6 +98,21 @@ body {
   list-style: none;
 }
 
+.tree-schema-header {
+  list-style: none;
+  padding: 6px 12px 2px;
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.6px;
+  color: var(--vscode-descriptionForeground);
+  opacity: 0.8;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  user-select: none;
+}
+
 .tree-table {
   display: flex;
   align-items: center;
@@ -407,6 +422,11 @@ body {
   align-items: center;
   gap: 4px;
   font-variant-numeric: tabular-nums;
+}
+
+.status-warning {
+  color: var(--vscode-editorWarning-foreground, #cca700);
+  font-weight: 500;
 }
 
 /* ─── Result area ─── */

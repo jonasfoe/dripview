@@ -49,8 +49,17 @@ export class RemoteDbProvider implements IDataProvider {
     );
   }
 
-  async runQuery(sql: string): Promise<IQueryResult> {
-    return this.api.runReadOnlyQuery(this.uri, sql);
+  async runQuery(sql: string, maxRows?: number): Promise<IQueryResult> {
+    const res = await this.api.runReadOnlyQuery(this.uri, sql);
+    if (maxRows !== undefined && res.rows.length > maxRows) {
+      return {
+        ...res,
+        rows: res.rows.slice(0, maxRows),
+        totalRows: maxRows,
+        truncated: true,
+      };
+    }
+    return res;
   }
 
   async attachFile(): Promise<void> {

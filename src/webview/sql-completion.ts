@@ -84,6 +84,10 @@ export function updateSchema(tables: SchemaTable[]): void {
   tableCompletions = tables.map((t) => ({
     label: t.name,
     type: "class",
+    apply:
+      t.schema && t.schema !== "main" && t.tableName
+        ? `"${t.schema.replace(/"/g, '""')}"."${t.tableName.replace(/"/g, '""')}"`
+        : undefined,
     detail: `${t.rowCount.toLocaleString()} rows`,
     boost: 2,
   }));

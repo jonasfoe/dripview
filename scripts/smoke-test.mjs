@@ -10,18 +10,42 @@ import { DuckDBInstance } from "@duckdb/node-api";
 const require = createRequire(import.meta.url);
 const workDir = mkdtempSync(join(tmpdir(), "dripview-smoke-"));
 const bundledProviderPath = join(process.cwd(), "dist", ".smoke-provider.cjs");
+const bundledTypesPath = join(process.cwd(), "dist", ".smoke-types.cjs");
+const bundledRegistryPath = join(process.cwd(), "dist", ".smoke-registry.cjs");
 
-async function loadProviderExports() {
-  await esbuild.build({
-    entryPoints: [join(process.cwd(), "src", "duckdbProvider.ts")],
-    bundle: true,
-    outfile: bundledProviderPath,
-    platform: "node",
-    format: "cjs",
-    target: "node20",
-    external: ["@duckdb/node-bindings"],
-  });
-  return require(bundledProviderPath);
+async function loadTestExports() {
+  await Promise.all([
+    esbuild.build({
+      entryPoints: [join(process.cwd(), "src", "duckdbProvider.ts")],
+      bundle: true,
+      outfile: bundledProviderPath,
+      platform: "node",
+      format: "cjs",
+      target: "node20",
+      external: ["@duckdb/node-bindings"],
+    }),
+    esbuild.build({
+      entryPoints: [join(process.cwd(), "src", "shared", "types.ts")],
+      bundle: true,
+      outfile: bundledTypesPath,
+      platform: "node",
+      format: "cjs",
+      target: "node20",
+    }),
+    esbuild.build({
+      entryPoints: [join(process.cwd(), "src", "sessionRegistry.ts")],
+      bundle: true,
+      outfile: bundledRegistryPath,
+      platform: "node",
+      format: "cjs",
+      target: "node20",
+    }),
+  ]);
+  return {
+    ...require(bundledProviderPath),
+    ...require(bundledTypesPath),
+    ...require(bundledRegistryPath),
+  };
 }
 
 async function main() {
@@ -31,7 +55,12 @@ async function main() {
     isUncPath,
     readXlsxSheetNames,
     buildSqliteImmutableUri,
-  } = await loadProviderExports();
+    quoteTableRef,
+    MAX_GRID_CELL_CHARS,
+    truncatePageRows,
+    SessionRegistry,
+    uriSessionKey,
+  } = await loadTestExports();
 
   try {
     // 1. Sample Parquet
@@ -168,6 +197,7 @@ async function main() {
       await conn.run("CREATE TABLE users (id INTEGER, name VARCHAR); INSERT INTO users VALUES (1, 'Alice'), (2, 'Bob');");
       await conn.run("CREATE TABLE items (sku VARCHAR, qty INTEGER); INSERT INTO items VALUES ('A-1', 10);");
       await conn.run("CREATE TABLE variant_items (id INTEGER, payload VARIANT); INSERT INTO variant_items VALUES (1, 'hello'::VARIANT), (2, 42::VARIANT), (3, {'city':'Berlin'}::VARIANT);");
+      await conn.run("CREATE SCHEMA analytics; CREATE TABLE analytics.events (id INTEGER, label VARCHAR); INSERT INTO analytics.events VALUES (1, 'click'), (2, 'view');");
       conn.disconnectSync();
       inst.closeSync();
 
@@ -176,8 +206,17 @@ async function main() {
       const schema = await provider.getSchema();
       assert.deepEqual(
         schema.tables.map((t) => t.name),
-        ["items", "users", "variant_items"]
+        ["items", "users", "variant_items", "analytics.events"]
       );
+      const analyticsEntry = schema.tables.find((t) => t.name === "analytics.events");
+      assert.equal(analyticsEntry?.schema, "analytics");
+      assert.equal(analyticsEntry?.tableName, "events");
+      assert.equal(analyticsEntry?.rowCount, 2);
+      assert.equal(quoteTableRef("analytics.events", schema.tables), '"analytics"."events"');
+      assert.equal(quoteTableRef("users", schema.tables), '"users"');
+      const analyticsData = await provider.getTableData("analytics.events", 0);
+      assert.equal(analyticsData.totalRows, 2);
+      assert.equal(analyticsData.rows[1][1], "view");
       const variantRes = await provider.getTableData("variant_items", 0);
       assert.equal(variantRes.totalRows, 3);
       assert.equal(variantRes.rows.length, 3);
@@ -189,8 +228,51 @@ async function main() {
       assert.equal(qualifyRes.rows.length, 2, "QUALIFY _row IN (0, 1) should return 2 rows");
       assert.equal(qualifyRes.columns[0].name, "_row");
       assert.equal(qualifyRes.columns[1].name, "name");
+
+      // BigInt-safe JSON & Blob rendering for nested Struct/List/Map/Interval/Variant
+      const nestedRes = await provider.runQuery(`
+        SELECT
+          {a: 1::BIGINT, b: [10::BIGINT, 20::BIGINT], c: {nested: 9007199254740993::BIGINT}} AS s,
+          [1::BIGINT, 2::BIGINT] AS l,
+          MAP {1::BIGINT: 'one', 2::BIGINT: 'two'} AS m,
+          '\\xDE\\xAD\\xBE\\xEF'::BLOB AS b,
+          INTERVAL 3 DAYS AS iv,
+          {city: 'Berlin', n: 42::BIGINT}::VARIANT AS v
+      `);
+      const nestedRow = nestedRes.rows[0];
+      assert.ok(nestedRow.every((cell) => cell !== "[object Object]"));
+      assert.deepEqual(JSON.parse(nestedRow[0]), {
+        a: 1,
+        b: [10, 20],
+        c: { nested: "9007199254740993" },
+      });
+      assert.deepEqual(JSON.parse(nestedRow[1]), [1, 2]);
+      assert.deepEqual(JSON.parse(nestedRow[2]), [
+        { key: 1, value: "one" },
+        { key: 2, value: "two" },
+      ]);
+      assert.equal(nestedRow[3], "\\xdeadbeef");
+      assert.equal(JSON.parse(nestedRow[4]).days, 3);
+      assert.deepEqual(JSON.parse(nestedRow[5]), { city: "Berlin", n: 42 });
+
+      // Streaming safety row cap + immediate follow-up query (ensures streaming result is closed)
+      const cappedRes = await provider.runQuery(
+        "SELECT i FROM range(500) t(i)",
+        150
+      );
+      assert.equal(cappedRes.rows.length, 150);
+      assert.equal(cappedRes.totalRows, 150);
+      assert.equal(cappedRes.truncated, true);
+      const followUpRes = await provider.runQuery(
+        "SELECT i FROM range(10) t(i)",
+        150
+      );
+      assert.equal(followUpRes.rows.length, 10);
+      assert.equal(followUpRes.totalRows, 10);
+      assert.equal(followUpRes.truncated, false);
+
       provider.dispose();
-      console.log("PASS duckdb (2 tables + QUALIFY SQL)");
+      console.log("PASS duckdb (multi-schema + QUALIFY SQL + BigInt JSON + streaming cap)");
 
       // Verify magic-byte `.db` sniffer distinguishes DuckDB `.db` vs SQLite `.db`
       const duckdbCopy = join(workDir, "duck.db");
@@ -329,9 +411,66 @@ async function main() {
         console.log("PASS arrow (2 rows via nanoarrow)");
       }
     }
+
+    // 6. Cell truncation & SessionRegistry tab reuse
+    {
+      const longStr = "x".repeat(MAX_GRID_CELL_CHARS + 50);
+      const input = [["short", longStr]];
+      const { rows, truncatedCells } = truncatePageRows(input);
+      assert.equal(rows[0][0], "short");
+      assert.equal(rows[0][1].length, MAX_GRID_CELL_CHARS + 1);
+      assert.ok(rows[0][1].endsWith("…"));
+      assert.deepEqual(truncatedCells, [[0, 1]]);
+      assert.equal(input[0][1], longStr, "truncatePageRows must not mutate input");
+      console.log("PASS cell truncation (truncatePageRows)");
+
+      const registry = new SessionRegistry();
+      const uri1 = {
+        scheme: "file",
+        fsPath: "/tmp/example.parquet",
+        toString: () => "file:///tmp/example.parquet",
+      };
+      const uriDotDot = {
+        scheme: "file",
+        fsPath: "/tmp/../tmp/example.parquet",
+        toString: () => "file:///tmp/../tmp/example.parquet",
+      };
+      const ceEntry = {
+        panel: { visible: false, reveal() {} },
+        session: { async applyTarget() {} },
+      };
+      const panelEntry = {
+        panel: { visible: true, reveal() {} },
+        session: { async applyTarget() {} },
+      };
+      registry.register(uri1, ceEntry);
+      assert.equal(registry.get(uriDotDot), ceEntry);
+      registry.register(uri1, panelEntry);
+      assert.equal(registry.get(uri1), panelEntry, "visible panel should be preferred");
+      assert.equal(registry.size(), 2);
+      registry.unregister(uri1, panelEntry);
+      assert.equal(registry.get(uri1), ceEntry);
+      assert.equal(registry.size(), 1);
+      registry.unregister(uri1, ceEntry);
+      assert.equal(registry.get(uri1), undefined);
+      assert.equal(registry.size(), 0);
+      assert.equal(
+        uriSessionKey(
+          { scheme: "file", fsPath: "C:\\Data\\Foo.Parquet", toString: () => "" },
+          "win32"
+        ),
+        uriSessionKey(
+          { scheme: "file", fsPath: "c:\\data\\foo.parquet", toString: () => "" },
+          "win32"
+        )
+      );
+      console.log("PASS session registry (Custom Editor tab reuse + key normalization)");
+    }
   } finally {
     rmSync(workDir, { recursive: true, force: true });
     rmSync(bundledProviderPath, { force: true });
+    rmSync(bundledTypesPath, { force: true });
+    rmSync(bundledRegistryPath, { force: true });
   }
 }
 

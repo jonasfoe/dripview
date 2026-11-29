@@ -5,6 +5,8 @@ export interface SchemaColumn {
 
 export interface SchemaTable {
   name: string;
+  schema?: string;
+  tableName?: string;
   rowCount: number;
   columns: SchemaColumn[];
 }
@@ -21,6 +23,25 @@ export interface ColumnInfo {
 export type SortDir = "ASC" | "DESC";
 
 export const PAGE_SIZE = 100;
+export const MAX_QUERY_ROWS = 10_000;
+export const MAX_GRID_CELL_CHARS = 1_000;
+
+export function truncatePageRows(
+  rows: unknown[][],
+  maxChars = MAX_GRID_CELL_CHARS
+): { rows: unknown[][]; truncatedCells: [number, number][] } {
+  const truncatedCells: [number, number][] = [];
+  const copy = rows.map((row, ri) =>
+    row.map((cell, ci) => {
+      if (typeof cell === "string" && cell.length > maxChars) {
+        truncatedCells.push([ri, ci]);
+        return cell.slice(0, maxChars) + "…";
+      }
+      return cell;
+    })
+  );
+  return { rows: copy, truncatedCells };
+}
 
 export const SUPPORTED_DATA_EXTENSIONS = [
   "db",
@@ -90,13 +111,19 @@ export interface ExtensionMessage {
   format?: string;
   column?: string;
   value?: string;
+  resultId?: number;
+  row?: number;
+  col?: number;
 }
 
 export interface QueryResultMsg {
   type: "queryResult";
+  resultId?: number;
   columns: ColumnInfo[];
   rows: unknown[][];
   totalRows: number;
+  truncated?: boolean;
+  truncatedCells?: [number, number][];
   timeMs: number;
   table?: string;
   page?: number;
@@ -105,6 +132,14 @@ export interface QueryResultMsg {
   highlightRow?: number;
   highlightColumn?: string;
   executedSql?: string;
+}
+
+export interface CellValueMsg {
+  type: "cellValue";
+  resultId: number;
+  row: number;
+  col: number;
+  value: string | null;
 }
 
 export interface SchemaLoadedMsg {
@@ -134,6 +169,7 @@ export interface CapabilitiesMsg {
 
 export type WebviewIncomingMessage =
   | QueryResultMsg
+  | CellValueMsg
   | SchemaLoadedMsg
   | HistoryLoadedMsg
   | ErrorMsg

@@ -21,7 +21,8 @@ Forked from [caioricciuti/vs-duckdb-viewer](https://github.com/caioricciuti/vs-d
 - **Right-click opener** — Right-click any supported file → **Open with DripView**
 - **SQL editor** — CodeMirror 6 with syntax highlighting, bracket matching, search, and DuckDB autocomplete
 - **Visual query builder** — Build `SELECT`, `WHERE`, `GROUP BY`, `ORDER BY`, and `LIMIT` queries visually
-- **Schema tree** — Expandable sidebar showing tables, columns, types, and row counts
+- **Schema tree** — Expandable sidebar grouped by schema (beyond `main`) showing tables, columns, types, and row counts
+- **Large-result & cell safety** — Custom SQL queries stream with a 10,000-row safety cap and paginate one page at a time from the extension host; oversized cells are truncated in the grid and loaded on demand on click/copy, while nested `Struct`/`List`/`Map`/`VARIANT` values render as BigInt-safe JSON
 - **Attach files** — Join multiple CSV, TSV, Parquet, Arrow, JSON, or `.gz` data files together in SQL
 - **Data profiling & DESCRIBE** — One-click `SUMMARIZE` and `DESCRIBE`
 - **Charts & Snapshot Diff** — Bar/line/scatter SVG charts and snapshot comparison

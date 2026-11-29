@@ -2,7 +2,9 @@ import { createEditor, type EditorController } from "./editor";
 import { getHostBridge } from "./bridge";
 import {
   PAGE_SIZE,
+  type CellValueMsg,
   type ColumnInfo,
+  type QueryResultMsg,
   type SchemaTable,
   type WebviewIncomingMessage,
   type SortDir,
@@ -27,6 +29,16 @@ let highlightColumn: string | null = null;
 let hasDripGrep = false;
 let previewColumn: string | null = null;
 let previewRawValue: string | null = null;
+let currentResultId: number | null = null;
+let currentResultTruncated = false;
+let truncatedCellSet = new Set<string>();
+let pendingCellRequest: {
+  resultId: number;
+  row: number;
+  col: number;
+  columnName: string;
+  action: "preview" | "copy" | "copyPair" | "search";
+} | null = null;
 
 // ─── Query Builder State ───
 let builderMode = false;
@@ -134,6 +146,9 @@ bridge.onMessage((msg: WebviewIncomingMessage) => {
       renderResult(msg);
       hideLoading();
       break;
+    case "cellValue":
+      handleCellValueResponse(msg);
+      break;
     case "historyLoaded":
       renderHistory(msg.history);
       break;
@@ -217,7 +232,7 @@ document.addEventListener("keydown", (e) => {
     editor.focus();
   }
   if (e.key === "Escape") {
-    cellPreview.style.display = "none";
+    closeCellPreview();
     historyDropdown.style.display = "none";
     actionsDropdown.style.display = "none";
     closeContextMenu();
@@ -231,7 +246,7 @@ document.addEventListener("click", () => {
 
 // Cell preview close
 $("cell-preview-close").addEventListener("click", () => {
-  cellPreview.style.display = "none";
+  closeCellPreview();
 });
 $("cell-preview-copy").addEventListener("click", () => {
   navigator.clipboard.writeText(cellPreviewBody.textContent ?? "");
@@ -242,15 +257,17 @@ $("cell-preview-copy").addEventListener("click", () => {
   }, 1200);
 });
 cellPreview.addEventListener("click", (e) => {
-  if (e.target === cellPreview) cellPreview.style.display = "none";
+  if (e.target === cellPreview) closeCellPreview();
 });
 cellPreviewSearchBtn.addEventListener("click", () => {
   if (!previewColumn || previewRawValue === null) return;
-  cellPreview.style.display = "none";
+  const col = previewColumn;
+  const val = previewRawValue;
+  closeCellPreview();
   bridge.postMessage({
     type: "searchInDripGrep",
-    column: previewColumn,
-    value: previewRawValue,
+    column: col,
+    value: val,
   });
 });
 
@@ -375,14 +392,27 @@ function runExplain(): void {
   bridge.postMessage({ type: "runQuery", sql: "EXPLAIN " + sql });
 }
 
+function quoteIdentSql(name: string): string {
+  return `"${name.replace(/"/g, '""')}"`;
+}
+
+function quoteTableSql(name: string): string {
+  const entry = schemaTables.find((t) => t.name === name);
+  if (entry && entry.schema && entry.schema !== "main" && entry.tableName) {
+    return `${quoteIdentSql(entry.schema)}.${quoteIdentSql(entry.tableName)}`;
+  }
+  return quoteIdentSql(entry?.tableName ?? name);
+}
+
 function selectTable(name: string): void {
   currentTable = name;
   currentPage = 0;
   sortColumn = null;
   highlightRow = null;
   highlightColumn = null;
-  lastExecutedSql = `SELECT * FROM "${name}"`;
-  editor.setValue(`SELECT * FROM "${name}" LIMIT ${PAGE_SIZE}`);
+  const quoted = quoteTableSql(name);
+  lastExecutedSql = `SELECT * FROM ${quoted}`;
+  editor.setValue(`SELECT * FROM ${quoted} LIMIT ${PAGE_SIZE}`);
   showLoading();
   clearError();
   document.querySelectorAll(".tree-table").forEach((el) => {
@@ -393,6 +423,83 @@ function selectTable(name: string): void {
 
 // ─── Schema tree ───
 
+function createSchemaTableItem(
+  t: SchemaTable,
+  displayLabel: string
+): HTMLLIElement {
+  const li = document.createElement("li");
+  li.className = "tree-item";
+
+  const row = document.createElement("div");
+  row.className = "tree-table" + (currentTable === t.name ? " active" : "");
+  row.setAttribute("data-table", t.name);
+
+  const toggle = document.createElement("span");
+  toggle.className =
+    "tree-toggle" + (expandedTables.has(t.name) ? " expanded" : "");
+  toggle.textContent = "▶";
+  toggle.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (expandedTables.has(t.name)) {
+      expandedTables.delete(t.name);
+    } else {
+      expandedTables.add(t.name);
+    }
+    renderSchemaTree();
+  });
+
+  const name = document.createElement("span");
+  name.className = "tree-table-name";
+  name.textContent = displayLabel;
+  name.title = t.name;
+
+  const badge = document.createElement("span");
+  badge.className = "table-badge";
+  badge.textContent = formatNumber(t.rowCount);
+  badge.title =
+    t.rowCount >= 0 ? t.rowCount.toLocaleString() + " rows" : "unknown";
+
+  row.appendChild(toggle);
+  row.appendChild(name);
+  row.appendChild(badge);
+  row.addEventListener("click", () => selectTable(t.name));
+  row.addEventListener("contextmenu", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    showTableContextMenu(e as MouseEvent, t.name);
+  });
+  li.appendChild(row);
+
+  if (expandedTables.has(t.name)) {
+    const colList = document.createElement("ul");
+    colList.className = "tree-columns";
+    t.columns.forEach((col) => {
+      const colItem = document.createElement("li");
+      colItem.className = "tree-column";
+
+      const colName = document.createElement("span");
+      colName.className = "tree-col-name";
+      colName.textContent = col.name;
+      colName.title = `Click to insert "${col.name}" into editor`;
+      colName.addEventListener("click", (e) => {
+        e.stopPropagation();
+        editor.insertAtCursor(`"${col.name}"`);
+      });
+
+      const colType = document.createElement("span");
+      colType.className = "tree-col-type";
+      colType.textContent = col.type.toLowerCase();
+
+      colItem.appendChild(colName);
+      colItem.appendChild(colType);
+      colList.appendChild(colItem);
+    });
+    li.appendChild(colList);
+  }
+
+  return li;
+}
+
 function renderSchemaTree(): void {
   tableList.innerHTML = "";
   if (schemaTables.length === 0) {
@@ -402,77 +509,34 @@ function renderSchemaTree(): void {
     tableList.appendChild(li);
     return;
   }
-  schemaTables.forEach((t) => {
-    const li = document.createElement("li");
-    li.className = "tree-item";
 
-    const row = document.createElement("div");
-    row.className = "tree-table" + (currentTable === t.name ? " active" : "");
-    row.setAttribute("data-table", t.name);
-
-    const toggle = document.createElement("span");
-    toggle.className = "tree-toggle" + (expandedTables.has(t.name) ? " expanded" : "");
-    toggle.textContent = "▶";
-    toggle.addEventListener("click", (e) => {
-      e.stopPropagation();
-      if (expandedTables.has(t.name)) {
-        expandedTables.delete(t.name);
-      } else {
-        expandedTables.add(t.name);
-      }
-      renderSchemaTree();
+  const hasNonMainSchema = schemaTables.some((t) =>
+    Boolean(t.schema && t.schema !== "main")
+  );
+  if (!hasNonMainSchema) {
+    schemaTables.forEach((t) => {
+      tableList.appendChild(createSchemaTableItem(t, t.name));
     });
+    return;
+  }
 
-    const name = document.createElement("span");
-    name.className = "tree-table-name";
-    name.textContent = t.name;
-    name.title = t.name;
+  const groups = new Map<string, SchemaTable[]>();
+  for (const t of schemaTables) {
+    const schemaName = t.schema ?? "main";
+    if (!groups.has(schemaName)) groups.set(schemaName, []);
+    groups.get(schemaName)!.push(t);
+  }
 
-    const badge = document.createElement("span");
-    badge.className = "table-badge";
-    badge.textContent = formatNumber(t.rowCount);
-    badge.title = t.rowCount >= 0 ? t.rowCount.toLocaleString() + " rows" : "unknown";
-
-    row.appendChild(toggle);
-    row.appendChild(name);
-    row.appendChild(badge);
-    row.addEventListener("click", () => selectTable(t.name));
-    row.addEventListener("contextmenu", (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      showTableContextMenu(e as MouseEvent, t.name);
-    });
-    li.appendChild(row);
-
-    if (expandedTables.has(t.name)) {
-      const colList = document.createElement("ul");
-      colList.className = "tree-columns";
-      t.columns.forEach((col) => {
-        const colItem = document.createElement("li");
-        colItem.className = "tree-column";
-
-        const colName = document.createElement("span");
-        colName.className = "tree-col-name";
-        colName.textContent = col.name;
-        colName.title = `Click to insert "${col.name}" into editor`;
-        colName.addEventListener("click", (e) => {
-          e.stopPropagation();
-          editor.insertAtCursor(`"${col.name}"`);
-        });
-
-        const colType = document.createElement("span");
-        colType.className = "tree-col-type";
-        colType.textContent = col.type.toLowerCase();
-
-        colItem.appendChild(colName);
-        colItem.appendChild(colType);
-        colList.appendChild(colItem);
-      });
-      li.appendChild(colList);
+  for (const [schemaName, tables] of groups) {
+    const header = document.createElement("li");
+    header.className = "tree-schema-header";
+    header.textContent = schemaName;
+    header.title = `Schema: ${schemaName}`;
+    tableList.appendChild(header);
+    for (const t of tables) {
+      tableList.appendChild(createSchemaTableItem(t, t.tableName ?? t.name));
     }
-
-    tableList.appendChild(li);
-  });
+  }
 }
 
 // ─── Table context menu ───
@@ -526,29 +590,28 @@ function closeContextMenu(): void {
 
 // ─── Result rendering ───
 
-function renderResult(result: {
-  columns?: ColumnInfo[];
-  rows?: unknown[][];
-  totalRows?: number;
-  timeMs?: number;
-  table?: string;
-  page?: number;
-  sortColumn?: string;
-  sortDir?: string;
-  highlightRow?: number;
-  highlightColumn?: string;
-  executedSql?: string;
-}): void {
+function renderResult(result: QueryResultMsg): void {
   currentColumns = result.columns ?? [];
   currentRows = result.rows ?? [];
   totalRows = result.totalRows ?? currentRows.length;
   totalPages = Math.max(1, Math.ceil(totalRows / PAGE_SIZE));
+  currentPage = result.page ?? 0;
+  currentResultId = result.resultId ?? null;
+  currentResultTruncated = Boolean(result.truncated);
+  truncatedCellSet = new Set(
+    (result.truncatedCells ?? []).map(([r, c]) => `${r}:${c}`)
+  );
 
-  if (result.page !== undefined) currentPage = result.page;
   if (result.table) {
     currentTable = result.table;
     document.querySelectorAll(".tree-table").forEach((el) => {
       el.classList.toggle("active", el.getAttribute("data-table") === result.table);
+    });
+  } else {
+    currentTable = null;
+    sortColumn = null;
+    document.querySelectorAll(".tree-table").forEach((el) => {
+      el.classList.remove("active");
     });
   }
   if (result.sortColumn !== undefined) sortColumn = result.sortColumn || null;
@@ -571,6 +634,11 @@ function renderResult(result: {
   parts.push(
     `<span class="status-item">${currentColumns.length} col${currentColumns.length !== 1 ? "s" : ""}</span>`
   );
+  if (currentResultTruncated) {
+    parts.push(
+      `<span class="status-item status-warning" title="Result reached the safety row cap; add a LIMIT/WHERE clause or export to file for full results">capped at ${totalRows.toLocaleString()} rows</span>`
+    );
+  }
   statusBar.innerHTML = parts.join('<span style="opacity:0.3">|</span>');
 
   emptyState.style.display = "none";
@@ -616,7 +684,7 @@ function renderGrid(): void {
     return;
   }
 
-  const rowOffset = currentTable ? currentPage * PAGE_SIZE : 0;
+  const rowOffset = currentPage * PAGE_SIZE;
   let html = "<thead><tr>";
   html += '<th class="row-num-header">#</th>';
 
@@ -648,11 +716,16 @@ function renderGrid(): void {
         currentColumns[ci]?.name === highlightColumn &&
         (isHighlightedRow || highlightRow === null);
       const hiClass = isHighlightedCol ? " cell-highlight" : "";
+      const truncated = isCellTruncated(ri, ci);
+      const truncClass = truncated ? " cell-truncated" : "";
+      const truncTitle = truncated
+        ? ' title="Truncated — click to inspect full value"'
+        : "";
       if (cell === null || cell === undefined) {
         html += `<td class="cell-null cell-clickable${hiClass}" ${dataAttrs}>NULL</td>`;
       } else {
         const cls = getCellClass(cell, currentColumns[ci]);
-        html += `<td class="${cls} cell-clickable${hiClass}" ${dataAttrs}>${esc(String(cell))}</td>`;
+        html += `<td class="${cls} cell-clickable${hiClass}${truncClass}" ${dataAttrs}${truncTitle}>${esc(String(cell))}</td>`;
       }
     });
     html += "</tr>";
@@ -664,16 +737,25 @@ function renderGrid(): void {
   initSortHeaders();
   initCellClick();
 
-  const highlightedEl = dataGrid.querySelector("tr.row-highlight");
-  if (highlightedEl) {
-    highlightedEl.scrollIntoView({ block: "center" });
+  const highlightedCell = dataGrid.querySelector("td.cell-highlight");
+  const highlightedRow = dataGrid.querySelector("tr.row-highlight");
+  if (highlightedCell) {
+    if (highlightRow === null) {
+      gridContainer.scrollTop = 0;
+      highlightedCell.scrollIntoView({ block: "nearest", inline: "center" });
+    } else {
+      highlightedCell.scrollIntoView({ block: "center", inline: "center" });
+    }
+  } else if (highlightedRow) {
+    highlightedRow.scrollIntoView({ block: "center" });
   } else {
     gridContainer.scrollTop = 0;
   }
 }
 
 function renderPagination(): void {
-  if (!currentTable || totalPages <= 1 || activeView !== "table") {
+  const canPaginate = Boolean(currentTable) || currentResultId !== null;
+  if (!canPaginate || totalPages <= 1 || activeView !== "table") {
     pagination.style.display = "none";
     return;
   }
@@ -689,12 +771,11 @@ function renderPagination(): void {
     `<button class="page-btn" id="next-btn"${currentPage >= totalPages - 1 ? " disabled" : ""}>Next →</button>` +
     `</div>`;
 
-  $("prev-btn")?.addEventListener("click", () => {
-    if (currentPage > 0) {
-      currentPage--;
-      highlightRow = null;
-      highlightColumn = null;
-      showLoading();
+  const requestPage = () => {
+    highlightRow = null;
+    highlightColumn = null;
+    showLoading();
+    if (currentTable) {
       bridge.postMessage({
         type: "selectTable",
         table: currentTable,
@@ -702,21 +783,25 @@ function renderPagination(): void {
         sortColumn,
         sortDir,
       });
+    } else if (currentResultId !== null) {
+      bridge.postMessage({
+        type: "getQueryPage",
+        resultId: currentResultId,
+        page: currentPage,
+      });
+    }
+  };
+
+  $("prev-btn")?.addEventListener("click", () => {
+    if (currentPage > 0) {
+      currentPage--;
+      requestPage();
     }
   });
   $("next-btn")?.addEventListener("click", () => {
     if (currentPage < totalPages - 1) {
       currentPage++;
-      highlightRow = null;
-      highlightColumn = null;
-      showLoading();
-      bridge.postMessage({
-        type: "selectTable",
-        table: currentTable,
-        page: currentPage,
-        sortColumn,
-        sortDir,
-      });
+      requestPage();
     }
   });
 }
@@ -773,11 +858,91 @@ function canSearchCell(col: ColumnInfo | undefined, value: unknown): boolean {
   );
 }
 
+function isCellTruncated(ri: number, ci: number): boolean {
+  return truncatedCellSet.has(`${ri}:${ci}`);
+}
+
+function formatPreviewText(rawValue: string | null): string {
+  let displayValue = rawValue ?? "NULL";
+  if (displayValue.startsWith("{") || displayValue.startsWith("[")) {
+    try {
+      displayValue = JSON.stringify(JSON.parse(displayValue), null, 2);
+    } catch {
+      // not JSON
+    }
+  }
+  return displayValue;
+}
+
+function closeCellPreview(): void {
+  cellPreview.style.display = "none";
+  if (pendingCellRequest?.action === "preview") {
+    pendingCellRequest = null;
+  }
+}
+
+function handleCellValueResponse(msg: CellValueMsg): void {
+  const req = pendingCellRequest;
+  if (
+    !req ||
+    req.resultId !== msg.resultId ||
+    req.row !== msg.row ||
+    req.col !== msg.col
+  ) {
+    return;
+  }
+  pendingCellRequest = null;
+  const rawValue = msg.value;
+
+  if (req.action === "preview") {
+    if (cellPreview.style.display === "none") return;
+    const col = currentColumns[req.col];
+    cellPreviewTitle.textContent = col ? `${col.name} (${col.type})` : "";
+    previewColumn = col?.name ?? null;
+    previewRawValue = rawValue;
+    if (col && rawValue !== null && canSearchCell(col, rawValue)) {
+      cellPreviewSearchBtn.style.display = "";
+      cellPreviewSearchBtn.title = `Search ${col.name}:${rawValue} in DripGrep`;
+    } else {
+      cellPreviewSearchBtn.style.display = "none";
+    }
+    cellPreviewBody.textContent = formatPreviewText(rawValue);
+    return;
+  }
+
+  if (req.action === "copy") {
+    void navigator.clipboard.writeText(rawValue ?? "NULL");
+    return;
+  }
+
+  if (req.action === "copyPair") {
+    if (rawValue !== null) {
+      void navigator.clipboard.writeText(`${req.columnName}:${rawValue}`);
+    }
+    return;
+  }
+
+  if (req.action === "search" && rawValue !== null) {
+    bridge.postMessage({
+      type: "searchInDripGrep",
+      column: req.columnName,
+      value: rawValue,
+    });
+  }
+}
+
 function openCellPreview(ri: number, ci: number): void {
   const value = currentRows[ri]?.[ci];
   const col = currentColumns[ci];
+  const truncated = isCellTruncated(ri, ci) && currentResultId !== null;
 
-  cellPreviewTitle.textContent = col ? `${col.name} (${col.type})` : "";
+  cellPreviewTitle.textContent = col
+    ? truncated
+      ? `${col.name} (${col.type}) — loading full value…`
+      : `${col.name} (${col.type})`
+    : truncated
+      ? "Loading full value…"
+      : "";
 
   const isNull = value === null || value === undefined;
   const rawValue = isNull ? null : String(value);
@@ -791,18 +956,25 @@ function openCellPreview(ri: number, ci: number): void {
     cellPreviewSearchBtn.style.display = "none";
   }
 
-  let displayValue = rawValue ?? "NULL";
-  if (displayValue.startsWith("{") || displayValue.startsWith("[")) {
-    try {
-      displayValue = JSON.stringify(JSON.parse(displayValue), null, 2);
-    } catch {
-      // not JSON
-    }
-  }
-
-  cellPreviewBody.textContent = displayValue;
+  cellPreviewBody.textContent = formatPreviewText(rawValue);
   cellPreview.style.display = "flex";
   ($("cell-preview-close") as HTMLElement).focus();
+
+  if (truncated && currentResultId !== null) {
+    pendingCellRequest = {
+      resultId: currentResultId,
+      row: ri,
+      col: ci,
+      columnName: col?.name ?? "",
+      action: "preview",
+    };
+    bridge.postMessage({
+      type: "getCellValue",
+      resultId: currentResultId,
+      row: ri,
+      col: ci,
+    });
+  }
 }
 
 function showCellContextMenu(e: MouseEvent, ri: number, ci: number): void {
@@ -811,6 +983,7 @@ function showCellContextMenu(e: MouseEvent, ri: number, ci: number): void {
   const col = currentColumns[ci];
   const isNull = value === null || value === undefined;
   const rawValue = isNull ? "NULL" : String(value);
+  const truncated = isCellTruncated(ri, ci) && currentResultId !== null;
 
   const menu = document.createElement("div");
   menu.className = "context-menu";
@@ -823,7 +996,23 @@ function showCellContextMenu(e: MouseEvent, ri: number, ci: number): void {
   copyValItem.addEventListener("click", (ev) => {
     ev.stopPropagation();
     closeContextMenu();
-    void navigator.clipboard.writeText(rawValue);
+    if (truncated && currentResultId !== null) {
+      pendingCellRequest = {
+        resultId: currentResultId,
+        row: ri,
+        col: ci,
+        columnName: col?.name ?? "",
+        action: "copy",
+      };
+      bridge.postMessage({
+        type: "getCellValue",
+        resultId: currentResultId,
+        row: ri,
+        col: ci,
+      });
+    } else {
+      void navigator.clipboard.writeText(rawValue);
+    }
   });
   menu.appendChild(copyValItem);
 
@@ -834,7 +1023,23 @@ function showCellContextMenu(e: MouseEvent, ri: number, ci: number): void {
     copyPairItem.addEventListener("click", (ev) => {
       ev.stopPropagation();
       closeContextMenu();
-      void navigator.clipboard.writeText(`${col.name}:${rawValue}`);
+      if (truncated && currentResultId !== null) {
+        pendingCellRequest = {
+          resultId: currentResultId,
+          row: ri,
+          col: ci,
+          columnName: col.name,
+          action: "copyPair",
+        };
+        bridge.postMessage({
+          type: "getCellValue",
+          resultId: currentResultId,
+          row: ri,
+          col: ci,
+        });
+      } else {
+        void navigator.clipboard.writeText(`${col.name}:${rawValue}`);
+      }
     });
     menu.appendChild(copyPairItem);
   }
@@ -863,11 +1068,27 @@ function showCellContextMenu(e: MouseEvent, ri: number, ci: number): void {
     searchItem.addEventListener("click", (ev) => {
       ev.stopPropagation();
       closeContextMenu();
-      bridge.postMessage({
-        type: "searchInDripGrep",
-        column: col.name,
-        value: rawValue,
-      });
+      if (truncated && currentResultId !== null) {
+        pendingCellRequest = {
+          resultId: currentResultId,
+          row: ri,
+          col: ci,
+          columnName: col.name,
+          action: "search",
+        };
+        bridge.postMessage({
+          type: "getCellValue",
+          resultId: currentResultId,
+          row: ri,
+          col: ci,
+        });
+      } else {
+        bridge.postMessage({
+          type: "searchInDripGrep",
+          column: col.name,
+          value: rawValue,
+        });
+      }
     });
     menu.appendChild(searchItem);
   }
@@ -1014,7 +1235,12 @@ function switchView(view: "table" | "chart" | "diff"): void {
   gridWrapper.style.display = view === "table" ? "flex" : "none";
   chartPanel.style.display = view === "chart" ? "flex" : "none";
   diffPanel.style.display = view === "diff" ? "flex" : "none";
-  pagination.style.display = view === "table" && currentTable && totalPages > 1 ? "flex" : "none";
+  pagination.style.display =
+    view === "table" &&
+    (Boolean(currentTable) || currentResultId !== null) &&
+    totalPages > 1
+      ? "flex"
+      : "none";
 
   if (view === "chart") {
     populateChartControls();
@@ -1180,7 +1406,7 @@ function generateBuilderSql(): string {
     cols = [...builderSelectedCols].map((c) => `"${c}"`).join(", ");
   }
 
-  let sql = `SELECT ${cols}\nFROM "${builderTable}"`;
+  let sql = `SELECT ${cols}\nFROM ${quoteTableSql(builderTable)}`;
 
   const validFilters = builderFilters.filter((f) => {
     if (!f.col) return false;

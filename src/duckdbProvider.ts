@@ -9,6 +9,7 @@ import {
 import type { IDataProvider, MysqlConnectionParams } from "./dataProvider";
 import { readXlsxSheetNames } from "./xlsxSheets";
 import {
+  MAX_QUERY_ROWS,
   PAGE_SIZE,
   type ColumnInfo,
   type SchemaInfo,
@@ -26,6 +27,7 @@ export interface QueryResult {
   rows: unknown[][];
   totalRows: number;
   timeMs: number;
+  truncated?: boolean;
 }
 
 export interface TableInfo {
@@ -141,6 +143,20 @@ export function quoteIdent(name: string): string {
   return `"${name.replace(/"/g, '""')}"`;
 }
 
+export function quoteTableRef(
+  table: string,
+  schemaTables?: readonly SchemaTable[]
+): string {
+  const entry = schemaTables?.find((t) => t.name === table);
+  if (entry) {
+    if (entry.schema && entry.schema !== "main" && entry.tableName) {
+      return `${quoteIdent(entry.schema)}.${quoteIdent(entry.tableName)}`;
+    }
+    return quoteIdent(entry.tableName ?? entry.name);
+  }
+  return quoteIdent(table);
+}
+
 function escapeSqlLiteral(value: string): string {
   return value.replace(/'/g, "''");
 }
@@ -208,6 +224,7 @@ export class DuckDBProvider implements IDataProvider {
   private isSqliteMode: boolean;
   private xlsxSheets: string[] = [];
   private loadedXlsxSheets = new Set<string>();
+  private tableCatalog = new Map<string, { schema: string; table: string }>();
   private sqliteTempDir: string | null = null;
   private sqliteAttachMode: "direct" | "immutable" | "snapshot" | null = null;
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
@@ -486,6 +503,7 @@ export class DuckDBProvider implements IDataProvider {
     this.excelLoaded = false;
     this.mysqlLoaded = false;
     this.loadedXlsxSheets.clear();
+    this.tableCatalog.clear();
   }
 
   private withConnection<T>(
@@ -517,37 +535,86 @@ export class DuckDBProvider implements IDataProvider {
     return run;
   }
 
+  private quoteTableRef(table: string): string {
+    const entry = this.tableCatalog.get(table);
+    if (entry) {
+      return entry.schema === "main"
+        ? quoteIdent(entry.table)
+        : `${quoteIdent(entry.schema)}.${quoteIdent(entry.table)}`;
+    }
+    if (
+      !this.isDataFileMode &&
+      !this.isSqliteMode &&
+      !this.mysqlParams &&
+      table.includes(".")
+    ) {
+      const dotIdx = table.indexOf(".");
+      const schema = table.slice(0, dotIdx);
+      const tableName = table.slice(dotIdx + 1);
+      if (schema && tableName) {
+        return `${quoteIdent(schema)}.${quoteIdent(tableName)}`;
+      }
+    }
+    return quoteIdent(table);
+  }
+
   private async querySchemaTables(conn: DuckDBConnection): Promise<SchemaTable[]> {
     const colReader = await conn.runAndReadAll(`
-      SELECT table_name, column_name, data_type
+      SELECT table_schema, table_name, column_name, data_type
       FROM information_schema.columns
-      WHERE table_schema = 'main'
-        AND table_catalog = current_database()
-      ORDER BY table_name, ordinal_position
+      WHERE table_catalog = current_database()
+        AND table_schema NOT IN ('information_schema', 'pg_catalog')
+      ORDER BY CASE WHEN table_schema = 'main' THEN 0 ELSE 1 END,
+               table_schema,
+               table_name,
+               ordinal_position
     `);
     const colRows = colReader.getRows();
 
-    const tableMap = new Map<string, SchemaColumn[]>();
+    this.tableCatalog.clear();
+    const tableMap = new Map<
+      string,
+      { schema: string; tableName: string; columns: SchemaColumn[] }
+    >();
     for (const row of colRows) {
-      const tableName = row[0] as string;
-      const colName = row[1] as string;
-      const colType = row[2] as string;
-      if (!tableMap.has(tableName)) tableMap.set(tableName, []);
-      tableMap.get(tableName)!.push({ name: colName, type: colType });
+      const tableSchema = row[0] as string;
+      const tableName = row[1] as string;
+      const colName = row[2] as string;
+      const colType = row[3] as string;
+      const displayName =
+        tableSchema === "main" ? tableName : `${tableSchema}.${tableName}`;
+      if (!tableMap.has(displayName)) {
+        tableMap.set(displayName, {
+          schema: tableSchema,
+          tableName,
+          columns: [],
+        });
+        this.tableCatalog.set(displayName, {
+          schema: tableSchema,
+          table: tableName,
+        });
+      }
+      tableMap.get(displayName)!.columns.push({ name: colName, type: colType });
     }
 
     const tables: SchemaTable[] = [];
-    for (const [name, columns] of tableMap) {
+    for (const [displayName, info] of tableMap) {
       let rowCount = -1;
       try {
         const countReader = await conn.runAndReadAll(
-          `SELECT COUNT(*)::INTEGER FROM ${quoteIdent(name)}`
+          `SELECT COUNT(*)::INTEGER FROM ${this.quoteTableRef(displayName)}`
         );
         rowCount = Number(countReader.getRows()[0][0]);
       } catch {
         // ignore
       }
-      tables.push({ name, rowCount, columns });
+      tables.push({
+        name: displayName,
+        schema: info.schema,
+        tableName: info.tableName,
+        rowCount,
+        columns: info.columns,
+      });
     }
 
     return tables;
@@ -610,7 +677,7 @@ export class DuckDBProvider implements IDataProvider {
       }
 
       const offset = page * PAGE_SIZE;
-      const quotedTable = quoteIdent(table);
+      const quotedTable = this.quoteTableRef(table);
       let dataSql = `SELECT * FROM ${quotedTable}`;
       if (sortCol) {
         const dir = sortDirection === "DESC" ? "DESC" : "ASC";
@@ -640,7 +707,7 @@ export class DuckDBProvider implements IDataProvider {
     });
   }
 
-  async runQuery(sql: string): Promise<QueryResult> {
+  async runQuery(sql: string, maxRows = MAX_QUERY_ROWS): Promise<QueryResult> {
     return this.withConnection(async (conn) => {
       if (
         this.isXlsxMode &&
@@ -657,17 +724,31 @@ export class DuckDBProvider implements IDataProvider {
         }
       }
 
+      const limit =
+        Number.isFinite(maxRows) && maxRows >= 0
+          ? Math.floor(maxRows)
+          : MAX_QUERY_ROWS;
       const start = performance.now();
-      const reader = await conn.runAndReadAll(sql);
-      const timeMs = Math.round(performance.now() - start);
-      const rows = sanitizeRows(reader.getRowsJS());
+      const reader = await conn.streamAndReadUntil(sql, limit + 1);
+      try {
+        const timeMs = Math.round(performance.now() - start);
+        const rawRows = reader.getRowsJS();
+        const truncated = !reader.done || rawRows.length > limit;
+        const cappedRows =
+          rawRows.length > limit ? rawRows.slice(0, limit) : rawRows;
+        const columns = extractColumns(reader);
+        const rows = sanitizeRows(cappedRows);
 
-      return {
-        columns: extractColumns(reader),
-        rows,
-        totalRows: rows.length,
-        timeMs,
-      };
+        return {
+          columns,
+          rows,
+          totalRows: rows.length,
+          timeMs,
+          truncated,
+        };
+      } finally {
+        reader.closeSync();
+      }
     });
   }
 
@@ -808,6 +889,40 @@ function extractColumns(reader: DuckDBResultReader): ColumnInfo[] {
   return columns;
 }
 
+const MAX_BLOB_PREVIEW_BYTES = 256;
+
+function formatBlob(bytes: Uint8Array): string {
+  const len = Math.min(bytes.byteLength, MAX_BLOB_PREVIEW_BYTES);
+  const hex = Buffer.from(bytes.buffer, bytes.byteOffset, len).toString("hex");
+  return bytes.byteLength > MAX_BLOB_PREVIEW_BYTES
+    ? `\\x${hex}… (${bytes.byteLength} bytes)`
+    : `\\x${hex}`;
+}
+
+export function safeJsonStringify(value: unknown): string {
+  try {
+    const json = JSON.stringify(
+      value,
+      function (this: Record<string, unknown>, key: string, v: unknown) {
+        const raw =
+          key !== "" && this && typeof this === "object" ? this[key] : v;
+        if (raw instanceof Uint8Array) {
+          return formatBlob(raw);
+        }
+        if (typeof v === "bigint") {
+          return Number.MIN_SAFE_INTEGER <= v && v <= Number.MAX_SAFE_INTEGER
+            ? Number(v)
+            : v.toString();
+        }
+        return v;
+      }
+    );
+    return json ?? String(value);
+  } catch {
+    return String(value);
+  }
+}
+
 function sanitizeRows(rows: unknown[][]): unknown[][] {
   return rows.map((row) => row.map(sanitizeValue));
 }
@@ -822,8 +937,11 @@ function sanitizeValue(value: unknown): unknown {
   if (value instanceof Date) {
     return value.toISOString();
   }
+  if (value instanceof Uint8Array) {
+    return formatBlob(value);
+  }
   if (typeof value === "object") {
-    return String(value);
+    return safeJsonStringify(value);
   }
   return value;
 }

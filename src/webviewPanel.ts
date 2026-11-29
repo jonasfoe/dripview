@@ -1,5 +1,6 @@
 import * as vscode from "vscode";
 import * as path from "path";
+import { sessionRegistry, type RegisteredSession } from "./sessionRegistry";
 import { DripViewSession } from "./viewerSession";
 import type { DeepLinkTarget } from "./shared/types";
 
@@ -13,11 +14,11 @@ function initialTabLabel(uri: vscode.Uri): string {
 
 export class DripViewPanel {
   static readonly viewType = "dripviewPanel";
-  private static panels = new Map<string, DripViewPanel>();
 
   private readonly panel: vscode.WebviewPanel;
   private readonly session: DripViewSession;
-  private readonly panelKey: string;
+  private readonly fileUri: vscode.Uri;
+  private readonly registryEntry: RegisteredSession;
   private readonly disposables: vscode.Disposable[] = [];
 
   static async createOrShow(
@@ -25,10 +26,7 @@ export class DripViewPanel {
     fileUri: vscode.Uri,
     target?: DeepLinkTarget
   ): Promise<void> {
-    const key = fileUri.toString();
-    const label = initialTabLabel(fileUri);
-
-    const existing = DripViewPanel.panels.get(key);
+    const existing = sessionRegistry.get(fileUri);
     if (existing) {
       existing.panel.reveal();
       if (target) {
@@ -37,6 +35,7 @@ export class DripViewPanel {
       return;
     }
 
+    const label = initialTabLabel(fileUri);
     const panel = vscode.window.createWebviewPanel(
       DripViewPanel.viewType,
       `DripView: ${label}`,
@@ -60,10 +59,7 @@ export class DripViewPanel {
     fileUri: vscode.Uri,
     target?: DeepLinkTarget
   ): Promise<DripViewPanel> {
-    const key = fileUri.toString();
-    DripViewPanel.panels.get(key)?.dispose();
     const viewer = new DripViewPanel(panel, context, fileUri);
-    DripViewPanel.panels.set(key, viewer);
     await viewer.session.initialize(target);
     return viewer;
   }
@@ -74,7 +70,7 @@ export class DripViewPanel {
     fileUri: vscode.Uri
   ) {
     this.panel = panel;
-    this.panelKey = fileUri.toString();
+    this.fileUri = fileUri;
     this.session = new DripViewSession(
       context,
       panel.webview,
@@ -83,12 +79,14 @@ export class DripViewPanel {
         this.panel.title = `DripView: ${resolvedLabel}`;
       }
     );
+    this.registryEntry = { panel: this.panel, session: this.session };
+    sessionRegistry.register(fileUri, this.registryEntry);
 
     this.panel.onDidDispose(() => this.dispose(), null, this.disposables);
   }
 
   dispose(): void {
-    DripViewPanel.panels.delete(this.panelKey);
+    sessionRegistry.unregister(this.fileUri, this.registryEntry);
     this.session.dispose();
     for (const d of this.disposables) {
       d.dispose();

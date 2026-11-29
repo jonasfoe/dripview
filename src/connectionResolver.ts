@@ -111,8 +111,8 @@ class AutoRemoteProvider implements IDataProvider {
     return this.active.getTableData(table, page, sortCol, sortDirection);
   }
 
-  async runQuery(sql: string): Promise<IQueryResult> {
-    return this.active.runQuery(sql);
+  async runQuery(sql: string, maxRows?: number): Promise<IQueryResult> {
+    return this.active.runQuery(sql, maxRows);
   }
 
   async attachFile(filePath: string, alias: string): Promise<void> {

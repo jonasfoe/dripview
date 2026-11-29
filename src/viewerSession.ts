@@ -1,13 +1,17 @@
 import * as vscode from "vscode";
 import * as path from "path";
 import { createProviderForUri } from "./connectionResolver";
-import type { IDataProvider } from "./dataProvider";
-import { quoteIdent, stripDataExtension } from "./duckdbProvider";
+import type { IDataProvider, IQueryResult } from "./dataProvider";
+import { quoteTableRef, stripDataExtension } from "./duckdbProvider";
 import {
   ATTACHABLE_DATA_EXTENSIONS,
+  MAX_QUERY_ROWS,
   PAGE_SIZE,
+  truncatePageRows,
+  type ColumnInfo,
   type DeepLinkTarget,
   type ExtensionMessage,
+  type QueryResultMsg,
   type SchemaInfo,
   type SortDir,
 } from "./shared/types";
@@ -59,6 +63,17 @@ export class DripViewSession implements vscode.Disposable {
   private pendingTarget: DeepLinkTarget | undefined;
   private initError: string | null = null;
   private hasSentInitialTable = false;
+  private activeResult: {
+    id: number;
+    columns: ColumnInfo[];
+    rows: unknown[][];
+    hostPaginated: boolean;
+    totalRows: number;
+    truncated: boolean;
+    timeMs: number;
+    page: number;
+  } | null = null;
+  private nextResultId = 1;
 
   constructor(
     private readonly context: vscode.ExtensionContext,
@@ -136,15 +151,93 @@ export class DripViewSession implements vscode.Disposable {
     });
   }
 
+  private resolveTargetTable(requested?: string): string | undefined {
+    const tables = this.cachedSchema?.tables;
+    if (!requested) {
+      return tables?.[0]?.name;
+    }
+    if (!tables || tables.some((t) => t.name === requested)) {
+      return requested;
+    }
+    if (requested.startsWith("main.")) {
+      const bare = requested.slice(5);
+      if (tables.some((t) => t.name === bare)) {
+        return bare;
+      }
+    }
+    return requested;
+  }
+
+  private async postQueryResult(
+    result: IQueryResult,
+    opts: {
+      hostPaginated: boolean;
+      page?: number;
+      table?: string;
+      sortColumn?: string;
+      sortDir?: string;
+      highlightRow?: number;
+      highlightColumn?: string;
+      executedSql?: string;
+    }
+  ): Promise<void> {
+    const cappedByHost =
+      opts.hostPaginated && result.rows.length > MAX_QUERY_ROWS;
+    const storedRows = cappedByHost
+      ? result.rows.slice(0, MAX_QUERY_ROWS)
+      : result.rows;
+    const truncated = Boolean(result.truncated || cappedByHost);
+    const totalRows = opts.hostPaginated ? storedRows.length : result.totalRows;
+    const page = opts.page ?? 0;
+    const id = this.nextResultId++;
+
+    this.activeResult = {
+      id,
+      columns: result.columns,
+      rows: storedRows,
+      hostPaginated: opts.hostPaginated,
+      totalRows,
+      truncated,
+      timeMs: result.timeMs,
+      page,
+    };
+
+    const pageRows = opts.hostPaginated
+      ? storedRows.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE)
+      : storedRows;
+    const { rows: wireRows, truncatedCells } = truncatePageRows(pageRows);
+
+    const msg: QueryResultMsg = {
+      type: "queryResult",
+      resultId: id,
+      columns: result.columns,
+      rows: wireRows,
+      totalRows,
+      truncated: truncated || undefined,
+      truncatedCells: truncatedCells.length > 0 ? truncatedCells : undefined,
+      timeMs: result.timeMs,
+      table: opts.table,
+      page,
+      sortColumn: opts.sortColumn,
+      sortDir: opts.sortDir,
+      highlightRow: opts.highlightRow,
+      highlightColumn: opts.highlightColumn,
+      executedSql: opts.executedSql,
+    };
+    await this.webview.postMessage(msg);
+  }
+
   async applyTarget(target: DeepLinkTarget): Promise<void> {
-    if (!this.provider) return;
+    if (!this.provider || !this.webviewReady) {
+      this.pendingTarget = target;
+      return;
+    }
     try {
       if (target.filterSql) {
         this.addToHistory(target.filterSql);
         const result = await this.provider.runQuery(target.filterSql);
-        await this.webview.postMessage({
-          type: "queryResult",
-          ...result,
+        await this.postQueryResult(result, {
+          hostPaginated: true,
           executedSql: target.filterSql,
           highlightColumn: target.column,
         });
@@ -154,15 +247,14 @@ export class DripViewSession implements vscode.Disposable {
       if (!this.cachedSchema) {
         this.cachedSchema = await this.provider.getSchema();
       }
-      const table = target.table ?? this.cachedSchema.tables[0]?.name;
+      const table = this.resolveTargetTable(target.table);
 
       if (this.provider.engineKind === "native" && table && target.where) {
         const nativeSql = buildNativeMysqlWhereSql(table, target.where);
         this.addToHistory(nativeSql);
         const result = await this.provider.runQuery(nativeSql);
-        await this.webview.postMessage({
-          type: "queryResult",
-          ...result,
+        await this.postQueryResult(result, {
+          hostPaginated: true,
           executedSql: nativeSql,
           highlightColumn: target.column,
         });
@@ -176,14 +268,14 @@ export class DripViewSession implements vscode.Disposable {
         const highlightRow = rowIdx % PAGE_SIZE;
         const offsetClause = page > 0 ? ` OFFSET ${page * PAGE_SIZE}` : "";
         const result = await this.provider.getTableData(table, page);
-        await this.webview.postMessage({
-          type: "queryResult",
-          ...result,
+        const quotedTable = quoteTableRef(table, this.cachedSchema?.tables);
+        await this.postQueryResult(result, {
+          hostPaginated: false,
           table,
           page,
           highlightRow,
           highlightColumn: target.column,
-          executedSql: `SELECT * FROM ${quoteIdent(table)} LIMIT ${PAGE_SIZE}${offsetClause}`,
+          executedSql: `SELECT * FROM ${quotedTable} LIMIT ${PAGE_SIZE}${offsetClause}`,
         });
         await this.maybeUpdateLazySchema(table, result);
         return;
@@ -195,9 +287,8 @@ export class DripViewSession implements vscode.Disposable {
         if (this.provider.engineKind === "duckdb" || !isDuckDbOnlySql) {
           this.addToHistory(target.sql);
           const result = await this.provider.runQuery(target.sql);
-          await this.webview.postMessage({
-            type: "queryResult",
-            ...result,
+          await this.postQueryResult(result, {
+            hostPaginated: true,
             executedSql: target.sql,
             highlightColumn: target.column,
           });
@@ -210,12 +301,12 @@ export class DripViewSession implements vscode.Disposable {
           .filter((r) => Number.isInteger(r) && r >= 0)
           .join(", ");
         if (rowList) {
-          const rowsSql = `SELECT row_number() OVER () - 1 AS _row, * FROM ${quoteIdent(table)} QUALIFY _row IN (${rowList})`;
+          const quotedTable = quoteTableRef(table, this.cachedSchema?.tables);
+          const rowsSql = `SELECT row_number() OVER () - 1 AS _row, * FROM ${quotedTable} QUALIFY _row IN (${rowList})`;
           this.addToHistory(rowsSql);
           const result = await this.provider.runQuery(rowsSql);
-          await this.webview.postMessage({
-            type: "queryResult",
-            ...result,
+          await this.postQueryResult(result, {
+            hostPaginated: true,
             executedSql: rowsSql,
             highlightColumn: target.column,
           });
@@ -226,13 +317,13 @@ export class DripViewSession implements vscode.Disposable {
       if (!table) return;
 
       const result = await this.provider.getTableData(table, 0);
-      await this.webview.postMessage({
-        type: "queryResult",
-        ...result,
+      const quotedTable = quoteTableRef(table, this.cachedSchema?.tables);
+      await this.postQueryResult(result, {
+        hostPaginated: false,
         table,
         page: 0,
         highlightColumn: target.column,
-        executedSql: `SELECT * FROM ${quoteIdent(table)} LIMIT ${PAGE_SIZE}`,
+        executedSql: `SELECT * FROM ${quotedTable} LIMIT ${PAGE_SIZE}`,
       });
       await this.maybeUpdateLazySchema(table, result);
     } catch (err: unknown) {
@@ -258,7 +349,10 @@ export class DripViewSession implements vscode.Disposable {
         case "getSchema":
         case "refresh": {
           if (!this.provider) break;
-          if (msg.type === "refresh") await this.provider.reconnect();
+          if (msg.type === "refresh") {
+            this.activeResult = null;
+            await this.provider.reconnect();
+          }
           const schema = await this.provider.getSchema();
           this.cachedSchema = schema;
           await this.webview.postMessage({
@@ -275,9 +369,8 @@ export class DripViewSession implements vscode.Disposable {
             msg.sortColumn,
             msg.sortDir as SortDir | undefined
           );
-          await this.webview.postMessage({
-            type: "queryResult",
-            ...result,
+          await this.postQueryResult(result, {
+            hostPaginated: false,
             table: msg.table,
             page: msg.page ?? 0,
             sortColumn: msg.sortColumn,
@@ -292,9 +385,64 @@ export class DripViewSession implements vscode.Disposable {
           if (!this.provider) break;
           this.addToHistory(msg.sql!);
           const result = await this.provider.runQuery(msg.sql!);
+          await this.postQueryResult(result, {
+            hostPaginated: true,
+          });
+          break;
+        }
+        case "getQueryPage": {
+          if (
+            !this.activeResult ||
+            !this.activeResult.hostPaginated ||
+            this.activeResult.id !== msg.resultId
+          ) {
+            break;
+          }
+          const totalPages = Math.max(
+            1,
+            Math.ceil(this.activeResult.totalRows / PAGE_SIZE)
+          );
+          const requested =
+            typeof msg.page === "number" ? Math.floor(msg.page) : 0;
+          const page = Math.max(0, Math.min(requested, totalPages - 1));
+          this.activeResult.page = page;
+          const start = page * PAGE_SIZE;
+          const pageRows = this.activeResult.rows.slice(start, start + PAGE_SIZE);
+          const { rows: wireRows, truncatedCells } =
+            truncatePageRows(pageRows);
           await this.webview.postMessage({
             type: "queryResult",
-            ...result,
+            resultId: this.activeResult.id,
+            columns: this.activeResult.columns,
+            rows: wireRows,
+            totalRows: this.activeResult.totalRows,
+            truncated: this.activeResult.truncated || undefined,
+            truncatedCells:
+              truncatedCells.length > 0 ? truncatedCells : undefined,
+            timeMs: this.activeResult.timeMs,
+            page,
+          });
+          break;
+        }
+        case "getCellValue": {
+          if (
+            !this.activeResult ||
+            this.activeResult.id !== msg.resultId ||
+            typeof msg.row !== "number" ||
+            typeof msg.col !== "number"
+          ) {
+            break;
+          }
+          const fullRowIdx = this.activeResult.hostPaginated
+            ? this.activeResult.page * PAGE_SIZE + msg.row
+            : msg.row;
+          const val = this.activeResult.rows[fullRowIdx]?.[msg.col];
+          await this.webview.postMessage({
+            type: "cellValue",
+            resultId: this.activeResult.id,
+            row: msg.row,
+            col: msg.col,
+            value: val === null || val === undefined ? null : String(val),
           });
           break;
         }
@@ -304,11 +452,10 @@ export class DripViewSession implements vscode.Disposable {
             throw new Error("SUMMARIZE requires DuckDB engine mode.");
           }
           const result = await this.provider.runQuery(
-            `SUMMARIZE ${quoteIdent(msg.table!)}`
+            `SUMMARIZE ${quoteTableRef(msg.table!, this.cachedSchema?.tables)}`
           );
-          await this.webview.postMessage({
-            type: "queryResult",
-            ...result,
+          await this.postQueryResult(result, {
+            hostPaginated: true,
           });
           break;
         }
@@ -317,11 +464,10 @@ export class DripViewSession implements vscode.Disposable {
           const descSql =
             this.provider.engineKind === "native"
               ? `DESCRIBE ${quoteMysqlIdent(msg.table!)}`
-              : `DESCRIBE ${quoteIdent(msg.table!)}`;
+              : `DESCRIBE ${quoteTableRef(msg.table!, this.cachedSchema?.tables)}`;
           const result = await this.provider.runQuery(descSql);
-          await this.webview.postMessage({
-            type: "queryResult",
-            ...result,
+          await this.postQueryResult(result, {
+            hostPaginated: true,
           });
           break;
         }
@@ -427,6 +573,7 @@ export class DripViewSession implements vscode.Disposable {
   }
 
   dispose(): void {
+    this.activeResult = null;
     this.provider?.dispose();
     for (const d of this.disposables) {
       d.dispose();

@@ -47,6 +47,7 @@ export interface IQueryResult {
   rows: unknown[][];
   totalRows: number;
   timeMs: number;
+  truncated?: boolean;
 }
 
 export interface IDataProvider {
@@ -63,7 +64,7 @@ export interface IDataProvider {
     sortCol?: string,
     sortDirection?: SortDir
   ): Promise<IQueryResult>;
-  runQuery(sql: string): Promise<IQueryResult>;
+  runQuery(sql: string, maxRows?: number): Promise<IQueryResult>;
   attachFile(filePath: string, alias: string): Promise<void>;
   dispose(): void;
 }

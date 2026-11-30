@@ -32,12 +32,14 @@ Forked from [caioricciuti/vs-duckdb-viewer](https://github.com/caioricciuti/vs-d
 </p>
 
 <details>
-<summary><strong>▶ Watch the 90-second ecosystem walkthrough (DripGrep + DripView + DripDB)</strong></summary>
+<summary><strong>▶ Watch the 2-minute ecosystem walkthrough (DripGrep + DripView + DripDB)</strong></summary>
 
 <p align="center">
-  <img src="images/video-placeholder.png" alt="90-second ecosystem walkthrough video placeholder (1280x720)" width="780" />
+  <a href="https://github.com/jonasfoe/dripview/raw/main/media/walkthrough.mp4">
+    <img src="images/walkthrough-poster.png" alt="2-minute ecosystem walkthrough video (DripGrep + DripView + DripDB)" width="780" />
+  </a>
   <br />
-  <sub><em>Video placeholder (1280×720, 16:9) — Expandable so it adds zero clutter above the fold. Before release, swap in a clickable play-poster thumbnail linking to the hosted walkthrough video (works on GitHub, VS Code Marketplace, and Open VSX).</em></sub>
+  <sub><em>2-minute walkthrough (1080p MP4) — Cross-format search in DripGrep, relational trace into DripView, <code>@dripview</code> AI Postgres join &amp; chart, and live DripDB browsing. Click the preview to watch.</em></sub>
 </p>
 
 </details>

@@ -26,7 +26,7 @@ import type { SchemaTable } from "../shared/types";
 
 export interface EditorController {
   getValue(): string;
-  setValue(text: string): void;
+  setValue(text: string, cursorPos?: number): void;
   focus(): void;
   updateSchema(tables: SchemaTable[]): void;
   insertAtCursor(text: string): void;
@@ -105,11 +105,14 @@ export function createEditor(
     getValue(): string {
       return view.state.doc.toString();
     },
-    setValue(text: string): void {
+    setValue(text: string, cursorPos?: number): void {
       suppressUserEdit = true;
       try {
         view.dispatch({
           changes: { from: 0, to: view.state.doc.length, insert: text },
+          ...(cursorPos !== undefined
+            ? { selection: { anchor: Math.max(0, Math.min(cursorPos, text.length)) } }
+            : {}),
         });
       } finally {
         suppressUserEdit = false;

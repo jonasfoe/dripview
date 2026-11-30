@@ -520,8 +520,10 @@ async function main() {
     buildSqliteImmutableUri,
     quoteTableRef,
     MAX_GRID_CELL_CHARS,
+    isNumericColumnType,
     normalizeSqlForCopy,
     resolveSchemaTargetMode,
+    sortRowsByColumn,
     truncatePageRows,
     SessionRegistry,
     uriSessionKey,
@@ -1890,6 +1892,131 @@ async function main() {
           assert.equal(refreshedGrid.rows[0][0], 3);
 
           console.log("PASS Batch 1 session fixes (export cancel/;/comments/sort/profile, copyPage untruncated, refresh reload)");
+        }
+
+        // 8h. Batch 2: sortRowsByColumn, custom-SQL host sorting across pages, wrapInSql, and copyColumn
+        {
+          // Numeric vs INTERVAL detection
+          assert.equal(isNumericColumnType("INTEGER"), true);
+          assert.equal(isNumericColumnType("DECIMAL(10,2)"), true);
+          assert.equal(isNumericColumnType("INTERVAL"), false);
+          assert.equal(isNumericColumnType("POINT"), false);
+
+          // sortRowsByColumn: numeric ASC/DESC with NULLs always last
+          const numRows = [[10], [null], [2], [undefined], [-5]];
+          assert.deepEqual(
+            sortRowsByColumn(numRows, 0, "INTEGER", "ASC"),
+            [[-5], [2], [10], [null], [undefined]]
+          );
+          assert.deepEqual(
+            sortRowsByColumn(numRows, 0, "INTEGER", "DESC"),
+            [[10], [2], [-5], [null], [undefined]]
+          );
+
+          // String & boolean sorting with NULLs last
+          const strRows = [["b"], [null], ["a"], ["c"]];
+          assert.deepEqual(
+            sortRowsByColumn(strRows, 0, "VARCHAR", "ASC"),
+            [["a"], ["b"], ["c"], [null]]
+          );
+          assert.deepEqual(
+            sortRowsByColumn(strRows, 0, "VARCHAR", "DESC"),
+            [["c"], ["b"], ["a"], [null]]
+          );
+          const boolRows = [[true], [null], [false]];
+          assert.deepEqual(
+            sortRowsByColumn(boolRows, 0, "BOOLEAN", "ASC"),
+            [[false], [true], [null]]
+          );
+          assert.deepEqual(
+            sortRowsByColumn(boolRows, 0, "BOOLEAN", "DESC"),
+            [[true], [false], [null]]
+          );
+
+          // Multi-page custom SQL host sorting across pages
+          await webviewMessageHandler({
+            type: "runQuery",
+            sql: "SELECT i AS id, CASE WHEN i % 2 = 0 THEN 'even' ELSE 'odd' END AS parity FROM range(1, 151) t(i)",
+          });
+          const multiInit = postedMessages[postedMessages.length - 1];
+          assert.equal(multiInit.totalRows, 150);
+          assert.equal(multiInit.rows[0][0], 1);
+
+          // Sort DESC on host across all 150 rows
+          await webviewMessageHandler({
+            type: "sortQueryResult",
+            resultId: multiInit.resultId,
+            sortColumn: "id",
+            sortDir: "DESC",
+          });
+          const sortedPage0 = postedMessages[postedMessages.length - 1];
+          assert.equal(sortedPage0.page, 0);
+          assert.equal(sortedPage0.sortColumn, "id");
+          assert.equal(sortedPage0.sortDir, "DESC");
+          assert.equal(sortedPage0.rows[0][0], 150);
+
+          // Page 1 must preserve sort and start at 50
+          await webviewMessageHandler({
+            type: "getQueryPage",
+            resultId: multiInit.resultId,
+            page: 1,
+          });
+          const sortedPage1 = postedMessages[postedMessages.length - 1];
+          assert.equal(sortedPage1.page, 1);
+          assert.equal(sortedPage1.sortColumn, "id");
+          assert.equal(sortedPage1.sortDir, "DESC");
+          assert.equal(sortedPage1.rows[0][0], 50);
+
+          // Clear sort restores original 1..100 order
+          await webviewMessageHandler({
+            type: "sortQueryResult",
+            resultId: multiInit.resultId,
+            sortColumn: null,
+          });
+          const clearedPage0 = postedMessages[postedMessages.length - 1];
+          assert.equal(clearedPage0.sortColumn, "");
+          assert.equal(clearedPage0.rows[0][0], 1);
+
+          // wrapInSql re-runs wrapped ORDER BY in DuckDB and posts executedSql
+          await webviewMessageHandler({
+            type: "sortQueryResult",
+            resultId: multiInit.resultId,
+            sortColumn: "id",
+            sortDir: "DESC",
+            wrapInSql: true,
+          });
+          const wrappedMsg = postedMessages[postedMessages.length - 1];
+          assert.ok(wrappedMsg.executedSql?.includes('ORDER BY "id" DESC'));
+          assert.equal(wrappedMsg.sortColumn, "id");
+          assert.equal(wrappedMsg.rows[0][0], 150);
+
+          // copyColumn (all and unique) copies untruncated values for current page
+          const bigA = "A".repeat(MAX_GRID_CELL_CHARS + 50);
+          const bigB = "B".repeat(MAX_GRID_CELL_CHARS + 50);
+          await webviewMessageHandler({
+            type: "runQuery",
+            sql: `SELECT v FROM (VALUES ('${bigA}'), ('${bigA}'), (NULL), ('${bigB}')) t(v)`,
+          });
+          const colCopyQueryMsg = postedMessages[postedMessages.length - 1];
+          await webviewMessageHandler({
+            type: "copyColumn",
+            resultId: colCopyQueryMsg.resultId,
+            col: 0,
+            unique: false,
+          });
+          assert.equal(lastClipboardText, `${bigA}\n${bigA}\n\n${bigB}`);
+          assert.equal(postedMessages[postedMessages.length - 1].type, "copied");
+
+          await webviewMessageHandler({
+            type: "copyColumn",
+            resultId: colCopyQueryMsg.resultId,
+            col: 0,
+            unique: true,
+          });
+          assert.equal(lastClipboardText, `${bigA}\n${bigB}`);
+          assert.equal(postedMessages[postedMessages.length - 1].type, "copied");
+
+          console.log("PASS Batch 2 (sortRowsByColumn, custom-SQL host sorting + wrapInSql, copyColumn all/unique)");
         }
       } finally {
         aiSessionRegistry.unregister(tracksUri, regEntry);

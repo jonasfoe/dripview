@@ -251,13 +251,119 @@ export function normalizeSqlForCopy(sql: string): string {
   return out.trim();
 }
 
+export const NUMERIC_TYPE_RE =
+  /\b(?:TINYINT|SMALLINT|INTEGER|BIGINT|HUGEINT|UTINYINT|USMALLINT|UINTEGER|UBIGINT|UHUGEINT|INT|INT1|INT2|INT4|INT8|FLOAT|DOUBLE|DECIMAL|NUMERIC|REAL)\b/i;
+
+export function isNumericColumnType(type: string): boolean {
+  return NUMERIC_TYPE_RE.test(type);
+}
+
+function tryParseBigInt(value: unknown): bigint | null {
+  if (typeof value === "bigint") return value;
+  if (typeof value === "number" && Number.isInteger(value) && Number.isSafeInteger(value)) {
+    return BigInt(value);
+  }
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (/^-?\d+$/.test(trimmed)) {
+      try {
+        return BigInt(trimmed);
+      } catch {
+        return null;
+      }
+    }
+  }
+  return null;
+}
+
+function tryParseFiniteNumber(value: unknown): number | null {
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? value : null;
+  }
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!trimmed) return null;
+    const n = Number(trimmed);
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
+}
+
+function toBoolRank(value: unknown): number | null {
+  if (typeof value === "boolean") return value ? 1 : 0;
+  if (typeof value === "string") {
+    const lower = value.trim().toLowerCase();
+    if (lower === "true") return 1;
+    if (lower === "false") return 0;
+  }
+  return null;
+}
+
+/**
+ * Return a shallow sorted copy of `rows` by column `colIdx`, keeping `null`/`undefined` last
+ * in both `ASC` and `DESC` directions.
+ */
+export function sortRowsByColumn(
+  rows: readonly unknown[][],
+  colIdx: number,
+  colType: string,
+  dir: SortDir
+): unknown[][] {
+  const mult = dir === "DESC" ? -1 : 1;
+  const isNumeric = isNumericColumnType(colType);
+  const upperType = colType.trim().toUpperCase();
+  const isBool = upperType === "BOOLEAN" || upperType === "BOOL";
+
+  return [...rows].sort((rowA, rowB) => {
+    const a = rowA[colIdx];
+    const b = rowB[colIdx];
+    const aNull = a === null || a === undefined;
+    const bNull = b === null || b === undefined;
+    if (aNull && bNull) return 0;
+    if (aNull) return 1;
+    if (bNull) return -1;
+
+    let cmp: number | null = null;
+
+    if (isNumeric) {
+      const biA = tryParseBigInt(a);
+      const biB = tryParseBigInt(b);
+      if (biA !== null && biB !== null) {
+        cmp = biA < biB ? -1 : biA > biB ? 1 : 0;
+      } else {
+        const na = tryParseFiniteNumber(a);
+        const nb = tryParseFiniteNumber(b);
+        if (na !== null && nb !== null) {
+          cmp = na < nb ? -1 : na > nb ? 1 : 0;
+        }
+      }
+    } else if (isBool) {
+      const ba = toBoolRank(a);
+      const bb = toBoolRank(b);
+      if (ba !== null && bb !== null) {
+        cmp = ba - bb;
+      }
+    }
+
+    if (cmp === null) {
+      const sa = String(a);
+      const sb = String(b);
+      cmp = sa < sb ? -1 : sa > sb ? 1 : 0;
+    }
+
+    return cmp * mult;
+  });
+}
+
 export interface ExtensionMessage {
   type: string;
   table?: string;
   page?: number;
   sql?: string;
-  sortColumn?: string;
+  sortColumn?: string | null;
   sortDir?: SortDir;
+  wrapInSql?: boolean;
+  unique?: boolean;
   format?: string;
   column?: string;
   value?: string;

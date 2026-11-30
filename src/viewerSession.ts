@@ -29,6 +29,7 @@ import {
   PAGE_SIZE,
   normalizeSqlForCopy,
   resolveSchemaTargetMode,
+  sortRowsByColumn,
   truncatePageRows,
   type ColumnInfo,
   type DeepLinkTarget,
@@ -55,6 +56,7 @@ export class DripViewSession implements vscode.Disposable {
     id: number;
     columns: ColumnInfo[];
     rows: unknown[][];
+    originalRows: unknown[][];
     hostPaginated: boolean;
     totalRows: number;
     truncated: boolean;
@@ -66,6 +68,7 @@ export class DripViewSession implements vscode.Disposable {
     sortDir?: SortDir;
     querySql?: string;
     exportSql?: string;
+    baseExportSql?: string;
   } | null = null;
   private nextResultId = 1;
 
@@ -199,6 +202,7 @@ export class DripViewSession implements vscode.Disposable {
       id,
       columns: result.columns,
       rows: storedRows,
+      originalRows: storedRows,
       hostPaginated: opts.hostPaginated,
       totalRows,
       truncated,
@@ -210,6 +214,7 @@ export class DripViewSession implements vscode.Disposable {
       sortDir: opts.sortDir,
       querySql: opts.querySql,
       exportSql: canExport ? opts.exportSql : undefined,
+      baseExportSql: canExport ? opts.exportSql : undefined,
     };
 
     const pageRows = opts.hostPaginated
@@ -238,6 +243,38 @@ export class DripViewSession implements vscode.Disposable {
       canExport,
     };
     await this.webview.postMessage(msg);
+  }
+
+  private async postHostPaginatedPage(requestedPage: number): Promise<void> {
+    if (!this.activeResult || !this.activeResult.hostPaginated) return;
+    const totalPages = Math.max(
+      1,
+      Math.ceil(this.activeResult.totalRows / PAGE_SIZE)
+    );
+    const page = Math.max(0, Math.min(requestedPage, totalPages - 1));
+    this.activeResult.page = page;
+    const start = page * PAGE_SIZE;
+    const pageRows = this.activeResult.rows.slice(start, start + PAGE_SIZE);
+    const { rows: wireRows, truncatedCells } = truncatePageRows(pageRows);
+    const canExport =
+      this.provider?.engineKind === "duckdb" &&
+      Boolean(this.activeResult.exportSql);
+    await this.webview.postMessage({
+      type: "queryResult",
+      resultId: this.activeResult.id,
+      columns: this.activeResult.columns,
+      rows: wireRows,
+      totalRows: this.activeResult.totalRows,
+      truncated: this.activeResult.truncated || undefined,
+      truncatedCells: truncatedCells.length > 0 ? truncatedCells : undefined,
+      timeMs: this.activeResult.timeMs,
+      contextTable: this.activeResult.contextTable,
+      page,
+      sortColumn: this.activeResult.sortColumn ?? "",
+      sortDir: this.activeResult.sortDir,
+      exportSql: canExport ? this.activeResult.exportSql : undefined,
+      canExport,
+    });
   }
 
   async applyTarget(target: DeepLinkTarget): Promise<void> {
@@ -491,26 +528,27 @@ export class DripViewSession implements vscode.Disposable {
         }
         case "selectTable": {
           if (!this.provider) break;
+          const sortColumn = msg.sortColumn || undefined;
           const sortDir = msg.sortDir as SortDir | undefined;
           const result = await this.provider.getTableData(
             msg.table!,
             msg.page ?? 0,
-            msg.sortColumn,
+            sortColumn,
             sortDir
           );
           const quotedTable = quoteTableRef(
             msg.table!,
             this.cachedSchema?.tables
           );
-          const orderClause = msg.sortColumn
-            ? ` ORDER BY ${quoteIdent(msg.sortColumn)} ${sortDir === "DESC" ? "DESC" : "ASC"}`
+          const orderClause = sortColumn
+            ? ` ORDER BY ${quoteIdent(sortColumn)} ${sortDir === "DESC" ? "DESC" : "ASC"}`
             : "";
           const exportSql = `SELECT * FROM ${quotedTable}${orderClause}`;
           await this.postQueryResult(result, {
             hostPaginated: false,
             table: msg.table,
             page: msg.page ?? 0,
-            sortColumn: msg.sortColumn,
+            sortColumn,
             sortDir,
             exportSql:
               this.provider.engineKind === "duckdb" ? exportSql : undefined,
@@ -541,35 +579,119 @@ export class DripViewSession implements vscode.Disposable {
           ) {
             break;
           }
-          const totalPages = Math.max(
-            1,
-            Math.ceil(this.activeResult.totalRows / PAGE_SIZE)
-          );
           const requested =
             typeof msg.page === "number" ? Math.floor(msg.page) : 0;
-          const page = Math.max(0, Math.min(requested, totalPages - 1));
-          this.activeResult.page = page;
-          const start = page * PAGE_SIZE;
-          const pageRows = this.activeResult.rows.slice(start, start + PAGE_SIZE);
-          const { rows: wireRows, truncatedCells } =
-            truncatePageRows(pageRows);
-          const canExport =
-            this.provider?.engineKind === "duckdb" &&
-            Boolean(this.activeResult.exportSql);
+          await this.postHostPaginatedPage(requested);
+          break;
+        }
+        case "sortQueryResult": {
+          if (
+            !this.activeResult ||
+            !this.activeResult.hostPaginated ||
+            this.activeResult.id !== msg.resultId
+          ) {
+            break;
+          }
+          if (msg.wrapInSql && msg.sortColumn) {
+            if (!this.provider || this.provider.engineKind !== "duckdb") {
+              break;
+            }
+            const baseSql = normalizeSqlForCopy(
+              this.activeResult.querySql ??
+                this.activeResult.baseExportSql ??
+                ""
+            );
+            if (!baseSql) break;
+            const dir: SortDir = msg.sortDir === "DESC" ? "DESC" : "ASC";
+            const wrappedSql = `SELECT * FROM (\n${baseSql}\n) AS _q\nORDER BY ${quoteIdent(msg.sortColumn)} ${dir}`;
+            this.addToHistory(wrappedSql);
+            const result = await this.provider.runQuery(wrappedSql);
+            await this.postQueryResult(result, {
+              hostPaginated: true,
+              contextTable: this.activeResult.contextTable,
+              executedSql: wrappedSql,
+              querySql: wrappedSql,
+              exportSql: wrappedSql,
+              sortColumn: msg.sortColumn,
+              sortDir: dir,
+            });
+            break;
+          }
+
+          if (!msg.sortColumn) {
+            this.activeResult.rows = this.activeResult.originalRows;
+            this.activeResult.sortColumn = undefined;
+            this.activeResult.sortDir = undefined;
+            this.activeResult.exportSql = this.activeResult.baseExportSql;
+          } else {
+            const colIdx = this.activeResult.columns.findIndex(
+              (c) => c.name === msg.sortColumn
+            );
+            if (colIdx === -1) break;
+            const dir: SortDir = msg.sortDir === "DESC" ? "DESC" : "ASC";
+            this.activeResult.rows = sortRowsByColumn(
+              this.activeResult.originalRows,
+              colIdx,
+              this.activeResult.columns[colIdx].type,
+              dir
+            );
+            this.activeResult.sortColumn = msg.sortColumn;
+            this.activeResult.sortDir = dir;
+            if (
+              this.activeResult.baseExportSql &&
+              isWrappableSelectSql(this.activeResult.baseExportSql)
+            ) {
+              const cleanBase = normalizeSqlForCopy(
+                this.activeResult.baseExportSql
+              );
+              this.activeResult.exportSql = `SELECT * FROM (\n${cleanBase}\n) AS _q\nORDER BY ${quoteIdent(msg.sortColumn)} ${dir}`;
+            } else {
+              this.activeResult.exportSql = this.activeResult.baseExportSql;
+            }
+          }
+          await this.postHostPaginatedPage(0);
+          break;
+        }
+        case "copyColumn": {
+          if (!this.activeResult || typeof msg.col !== "number") break;
+          if (
+            msg.resultId !== undefined &&
+            this.activeResult.id !== msg.resultId
+          ) {
+            break;
+          }
+          if (
+            msg.col < 0 ||
+            msg.col >= this.activeResult.columns.length
+          ) {
+            break;
+          }
+          const pageRows = this.activeResult.hostPaginated
+            ? this.activeResult.rows.slice(
+                this.activeResult.page * PAGE_SIZE,
+                (this.activeResult.page + 1) * PAGE_SIZE
+              )
+            : this.activeResult.rows;
+          const colIdx = msg.col;
+          const lines = msg.unique
+            ? Array.from(
+                new Set(
+                  pageRows
+                    .map((row) => row[colIdx])
+                    .filter((v) => v !== null && v !== undefined)
+                    .map((v) => String(v))
+                )
+              )
+            : pageRows.map((row) => {
+                const v = row[colIdx];
+                return v === null || v === undefined ? "" : String(v);
+              });
+          await vscode.env.clipboard.writeText(lines.join("\n"));
           await this.webview.postMessage({
-            type: "queryResult",
-            resultId: this.activeResult.id,
-            columns: this.activeResult.columns,
-            rows: wireRows,
-            totalRows: this.activeResult.totalRows,
-            truncated: this.activeResult.truncated || undefined,
-            truncatedCells:
-              truncatedCells.length > 0 ? truncatedCells : undefined,
-            timeMs: this.activeResult.timeMs,
-            contextTable: this.activeResult.contextTable,
-            page,
-            exportSql: canExport ? this.activeResult.exportSql : undefined,
-            canExport,
+            type: "copied",
+            message: msg.unique
+              ? `Copied ${lines.length.toLocaleString()} unique value${lines.length !== 1 ? "s" : ""} (current page)`
+              : `Copied ${lines.length.toLocaleString()} value${lines.length !== 1 ? "s" : ""} (current page)`,
           });
           break;
         }
@@ -1441,6 +1563,13 @@ function getNonce(): string {
     nonce += chars.charAt(Math.floor(Math.random() * chars.length));
   }
   return nonce;
+}
+
+function isWrappableSelectSql(sql: string): boolean {
+  const stripped = sql
+    .replace(/^(?:\s|--[^\n]*\n|\/\*[\s\S]*?\*\/)*/g, "")
+    .trimStart();
+  return /^(?:SELECT|WITH|FROM|VALUES|TABLE)\b/i.test(stripped);
 }
 
 function csvEscCell(str: string): string {

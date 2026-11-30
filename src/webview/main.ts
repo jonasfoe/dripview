@@ -2,6 +2,8 @@ import { createEditor, type EditorController } from "./editor";
 import { getHostBridge } from "./bridge";
 import {
   PAGE_SIZE,
+  isNumericColumnType,
+  normalizeSqlForCopy,
   type CellValueMsg,
   type ColumnInfo,
   type QueryResultMsg,
@@ -32,6 +34,7 @@ let previewRawValue: string | null = null;
 let currentContextTable: string | null = null;
 let currentResultId: number | null = null;
 let currentResultTruncated = false;
+let currentCanExport = false;
 let truncatedCellSet = new Set<string>();
 let editorDirty = false;
 let justResizedColumn = false;
@@ -458,7 +461,8 @@ function createSchemaTableItem(
       colItem.addEventListener("contextmenu", (e) => {
         e.preventDefault();
         e.stopPropagation();
-        showColumnContextMenu(e as MouseEvent, col.name);
+        const me = e as MouseEvent;
+        showColumnContextMenu({ x: me.clientX, y: me.clientY }, col.name);
       });
 
       const colType = document.createElement("span");
@@ -615,7 +619,11 @@ function renderResult(result: QueryResultMsg): void {
   if (sidebarTargetEl) {
     (sidebarTargetEl as HTMLElement).scrollIntoView({ block: "nearest" });
   }
-  if (result.sortColumn !== undefined) sortColumn = result.sortColumn || null;
+  if (result.sortColumn !== undefined) {
+    sortColumn = result.sortColumn || null;
+  } else if (!result.table) {
+    sortColumn = null;
+  }
   if (result.sortDir) sortDir = result.sortDir as SortDir;
   if (result.executedSql) {
     editor.setValue(result.executedSql);
@@ -627,6 +635,9 @@ function renderResult(result: QueryResultMsg): void {
   }
   highlightRow = result.highlightRow ?? null;
   highlightColumn = result.highlightColumn ?? null;
+
+  const canExport = result.canExport ?? Boolean(lastExecutedSql);
+  currentCanExport = canExport;
 
   // Status bar
   const parts: string[] = [];
@@ -645,8 +656,12 @@ function renderResult(result: QueryResultMsg): void {
     );
   }
   if (currentResultTruncated) {
+    const sortUpgradeBtn =
+      sortColumn && currentCanExport && currentResultId !== null
+        ? ` <button type="button" class="status-link-btn" id="sort-full-sql-btn" title="Re-run the full query in DuckDB with ORDER BY to sort across all rows beyond the 10,000-row cap">Sort full query in SQL</button>`
+        : "";
     parts.push(
-      `<span class="status-item status-warning" title="Result reached the safety row cap; add a LIMIT/WHERE clause or export to file for full results">capped at ${totalRows.toLocaleString()} rows</span>`
+      `<span class="status-item status-warning" title="Result reached the safety row cap; add a LIMIT/WHERE clause or export to file for full results">capped at ${totalRows.toLocaleString()} rows${sortUpgradeBtn}</span>`
     );
   }
   statusBar.innerHTML = parts.join('<span style="opacity:0.3">|</span>');
@@ -656,8 +671,26 @@ function renderResult(result: QueryResultMsg): void {
       .getElementById("browse-context-table-btn")
       ?.addEventListener("click", () => selectTable(ctxTable));
   }
+  if (currentResultTruncated && sortColumn && currentCanExport && currentResultId !== null) {
+    const rid = currentResultId;
+    const col = sortColumn;
+    const dir = sortDir;
+    document
+      .getElementById("sort-full-sql-btn")
+      ?.addEventListener("click", () => {
+        highlightRow = null;
+        highlightColumn = null;
+        showLoading();
+        bridge.postMessage({
+          type: "sortQueryResult",
+          resultId: rid,
+          sortColumn: col,
+          sortDir: dir,
+          wrapInSql: true,
+        });
+      });
+  }
 
-  const canExport = result.canExport ?? Boolean(lastExecutedSql);
   emptyState.style.display = "none";
   clearError();
   csvBtn.disabled = currentRows.length === 0;
@@ -705,18 +738,19 @@ function renderGrid(): void {
   let html = "<thead><tr>";
   html += '<th class="row-num-header">#</th>';
 
+  const canSort = Boolean(currentTable) || currentResultId !== null;
   currentColumns.forEach((col, i) => {
     const w = calcColWidth(col, i);
     dataGrid.style.setProperty(`--col-w-${i}`, `${w}px`);
-    const isSorted = currentTable && sortColumn === col.name;
+    const isSorted = canSort && sortColumn === col.name;
     const arrow = isSorted
       ? `<span class="sort-arrow">${sortDir === "ASC" ? "▲" : "▼"}</span>`
       : "";
-    const sortClass = currentTable ? " col-sortable" : "";
+    const sortClass = canSort ? " col-sortable" : "";
     const sortedClass = isSorted ? " col-sorted" : "";
 
     html += `<th style="width:var(--col-w-${i});min-width:var(--col-w-${i});max-width:var(--col-w-${i})" class="${sortClass}${sortedClass}" data-col-idx="${i}">`;
-    html += `<span class="col-name">${esc(col.name)}</span>${arrow}`;
+    html += `<div class="th-top"><span class="col-name">${esc(col.name)}</span>${arrow}<button type="button" class="col-menu-btn" data-col-idx="${i}" title="Column actions" aria-label="Column actions for ${esc(col.name)}">▾</button></div>`;
     html += `<span class="col-type">${esc(col.type)}</span>`;
     html += `<div class="col-resizer" data-col="${i}"></div>`;
     html += "</th>";
@@ -828,50 +862,76 @@ function renderPagination(): void {
 
 // ─── Column sorting ───
 
+function applyColumnSort(colName: string, nextDir: SortDir | null): void {
+  if (!currentTable && currentResultId === null) return;
+  sortColumn = nextDir ? colName : null;
+  sortDir = nextDir ?? "ASC";
+  currentPage = 0;
+  highlightRow = null;
+  highlightColumn = null;
+  showLoading();
+
+  if (currentTable) {
+    const quoted = quoteTableSql(currentTable);
+    const orderClause = sortColumn
+      ? ` ORDER BY ${quoteIdentSql(sortColumn)} ${sortDir}`
+      : "";
+    lastExecutedSql = `SELECT * FROM ${quoted}${orderClause}`;
+    if (!editorDirty) {
+      editor.setValue(`SELECT * FROM ${quoted}${orderClause} LIMIT ${PAGE_SIZE}`);
+    }
+    bridge.postMessage({
+      type: "selectTable",
+      table: currentTable,
+      page: 0,
+      sortColumn,
+      sortDir,
+    });
+  } else if (currentResultId !== null) {
+    bridge.postMessage({
+      type: "sortQueryResult",
+      resultId: currentResultId,
+      sortColumn,
+      sortDir,
+    });
+  }
+}
+
 function initSortHeaders(): void {
-  if (!currentTable) return;
+  if (!currentTable && currentResultId === null) return;
   dataGrid.querySelectorAll("th.col-sortable").forEach((th) => {
     th.addEventListener("click", (e) => {
       if (justResizedColumn) return;
       const target = e.target as HTMLElement;
-      if (target.classList.contains("col-resizer")) return;
+      if (
+        target.closest(".col-resizer") ||
+        target.closest(".col-menu-btn")
+      ) {
+        return;
+      }
 
-      const idx = parseInt(th.getAttribute("data-col-idx") ?? "0");
+      const idx = parseInt(th.getAttribute("data-col-idx") ?? "0", 10);
       const colName = currentColumns[idx]?.name;
-      if (!colName || !currentTable) return;
+      if (!colName) return;
 
+      let nextDir: SortDir | null;
       if (sortColumn === colName) {
-        if (sortDir === "ASC") {
-          sortDir = "DESC";
-        } else {
-          sortColumn = null;
-          sortDir = "ASC";
-        }
+        nextDir = sortDir === "ASC" ? "DESC" : null;
       } else {
-        sortColumn = colName;
-        sortDir = "ASC";
+        nextDir = "ASC";
       }
+      applyColumnSort(colName, nextDir);
+    });
+  });
 
-      const quoted = quoteTableSql(currentTable);
-      const orderClause = sortColumn
-        ? ` ORDER BY ${quoteIdentSql(sortColumn)} ${sortDir}`
-        : "";
-      lastExecutedSql = `SELECT * FROM ${quoted}${orderClause}`;
-      if (!editorDirty) {
-        editor.setValue(`SELECT * FROM ${quoted}${orderClause} LIMIT ${PAGE_SIZE}`);
-      }
-
-      currentPage = 0;
-      highlightRow = null;
-      highlightColumn = null;
-      showLoading();
-      bridge.postMessage({
-        type: "selectTable",
-        table: currentTable,
-        page: 0,
-        sortColumn,
-        sortDir,
-      });
+  dataGrid.querySelectorAll(".col-menu-btn").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const idx = parseInt(btn.getAttribute("data-col-idx") ?? "-1", 10);
+      const colName = currentColumns[idx]?.name;
+      if (!colName) return;
+      const rect = (btn as HTMLElement).getBoundingClientRect();
+      showColumnContextMenu({ x: rect.left, y: rect.bottom + 2 }, colName, idx);
     });
   });
 }
@@ -1007,55 +1067,159 @@ function openCellPreview(ri: number, ci: number): void {
   }
 }
 
-function showColumnContextMenu(e: MouseEvent, colName: string): void {
+function buildQueryFromClause(): string | null {
+  if (currentTable) {
+    return quoteTableSql(currentTable);
+  }
+  if (!lastExecutedSql) return null;
+  const clean = normalizeSqlForCopy(lastExecutedSql);
+  if (!clean) return null;
+  const stripped = clean
+    .replace(/^(?:\s|--[^\n]*\n|\/\*[\s\S]*?\*\/)*/g, "")
+    .trimStart();
+  if (!/^(?:SELECT|WITH|FROM|VALUES|TABLE)\b/i.test(stripped)) {
+    return null;
+  }
+  return `(\n${clean}\n) AS _q`;
+}
+
+function addContextMenuItem(
+  menu: HTMLElement,
+  label: string,
+  onClick: () => void,
+  title?: string
+): void {
+  const item = document.createElement("button");
+  item.className = "dropdown-item";
+  item.textContent = label;
+  if (title) item.title = title;
+  item.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    closeContextMenu();
+    onClick();
+  });
+  menu.appendChild(item);
+}
+
+function addContextMenuSeparator(menu: HTMLElement): void {
+  const sep = document.createElement("div");
+  sep.className = "dropdown-separator";
+  menu.appendChild(sep);
+}
+
+function showColumnContextMenu(
+  pos: { x: number; y: number },
+  colName: string,
+  colIdx?: number
+): void {
   closeContextMenu();
   const menu = document.createElement("div");
   menu.className = "context-menu";
-  menu.style.left = Math.max(4, Math.min(e.clientX, window.innerWidth - 250)) + "px";
-  menu.style.top = Math.max(4, Math.min(e.clientY, window.innerHeight - 150)) + "px";
+  const qCol = quoteIdentSql(colName);
 
-  const insertItem = document.createElement("button");
-  insertItem.className = "dropdown-item";
-  insertItem.textContent = `Insert ${quoteIdentSql(colName)} in editor`;
-  insertItem.addEventListener("click", (ev) => {
-    ev.stopPropagation();
-    closeContextMenu();
-    editor.insertAtCursor(quoteIdentSql(colName));
-  });
-  menu.appendChild(insertItem);
+  if (colIdx !== undefined) {
+    const isSortedCol = sortColumn === colName;
+    addContextMenuItem(
+      menu,
+      `${isSortedCol && sortDir === "ASC" ? "✓ " : ""}Sort ascending`,
+      () => applyColumnSort(colName, "ASC")
+    );
+    addContextMenuItem(
+      menu,
+      `${isSortedCol && sortDir === "DESC" ? "✓ " : ""}Sort descending`,
+      () => applyColumnSort(colName, "DESC")
+    );
+    if (isSortedCol) {
+      addContextMenuItem(menu, "Clear sort", () =>
+        applyColumnSort(colName, null)
+      );
+    }
 
-  const copyNameItem = document.createElement("button");
-  copyNameItem.className = "dropdown-item";
-  copyNameItem.textContent = "Copy column name";
-  copyNameItem.addEventListener("click", (ev) => {
-    ev.stopPropagation();
-    closeContextMenu();
-    void navigator.clipboard.writeText(colName);
-  });
-  menu.appendChild(copyNameItem);
+    const fromClause = buildQueryFromClause();
+    if (fromClause) {
+      addContextMenuSeparator(menu);
+      addContextMenuItem(menu, "Value counts (GROUP BY)", () => {
+        editor.setValue(
+          `SELECT ${qCol}, COUNT(*) AS count\nFROM ${fromClause}\nGROUP BY ${qCol}\nORDER BY count DESC`
+        );
+        editorDirty = true;
+        runQuery();
+      });
+      addContextMenuItem(menu, "Filter: Exclude NULLs", () => {
+        editor.setValue(`SELECT *\nFROM ${fromClause}\nWHERE ${qCol} IS NOT NULL`);
+        editorDirty = true;
+        runQuery();
+      });
+      addContextMenuItem(menu, "Filter: Only NULLs", () => {
+        editor.setValue(`SELECT *\nFROM ${fromClause}\nWHERE ${qCol} IS NULL`);
+        editorDirty = true;
+        runQuery();
+      });
+      const colType = currentColumns[colIdx]?.type ?? "";
+      addContextMenuItem(menu, "Filter by value…", () => {
+        if (isNumericColumnType(colType)) {
+          const sql = `SELECT *\nFROM ${fromClause}\nWHERE ${qCol} = `;
+          editor.setValue(sql, sql.length);
+        } else {
+          const sql = `SELECT *\nFROM ${fromClause}\nWHERE ${qCol} = ''`;
+          editor.setValue(sql, sql.length - 1);
+        }
+        editorDirty = true;
+        editor.focus();
+      });
+    }
 
-  if (hasDripGrep) {
-    const sep = document.createElement("div");
-    sep.className = "dropdown-separator";
-    menu.appendChild(sep);
-
-    const preview = colName.length > 28 ? colName.slice(0, 28) + "…" : colName;
-    const schemaSearchItem = document.createElement("button");
-    schemaSearchItem.className = "dropdown-item";
-    schemaSearchItem.textContent = `Search column ${preview} in DripGrep`;
-    schemaSearchItem.title = `Search schema for column "${colName}" across workspace datasets in DripGrep`;
-    schemaSearchItem.addEventListener("click", (ev) => {
-      ev.stopPropagation();
-      closeContextMenu();
+    addContextMenuSeparator(menu);
+    addContextMenuItem(menu, "Copy column values (page)", () => {
       bridge.postMessage({
-        type: "searchColumnInDripGrep",
-        column: colName,
+        type: "copyColumn",
+        resultId: currentResultId ?? undefined,
+        col: colIdx,
+        unique: false,
       });
     });
-    menu.appendChild(schemaSearchItem);
+    addContextMenuItem(menu, "Copy unique values (page)", () => {
+      bridge.postMessage({
+        type: "copyColumn",
+        resultId: currentResultId ?? undefined,
+        col: colIdx,
+        unique: true,
+      });
+    });
+    addContextMenuSeparator(menu);
   }
 
+  addContextMenuItem(menu, `Insert ${qCol} in editor`, () => {
+    editor.insertAtCursor(qCol);
+  });
+  addContextMenuItem(menu, "Copy column name", () => {
+    void navigator.clipboard.writeText(colName);
+  });
+
+  if (hasDripGrep) {
+    addContextMenuSeparator(menu);
+    const preview = colName.length > 28 ? colName.slice(0, 28) + "…" : colName;
+    addContextMenuItem(
+      menu,
+      `Search column ${preview} in DripGrep`,
+      () => {
+        bridge.postMessage({
+          type: "searchColumnInDripGrep",
+          column: colName,
+        });
+      },
+      `Search schema for column "${colName}" across workspace datasets in DripGrep`
+    );
+  }
+
+  menu.style.left = "0px";
+  menu.style.top = "0px";
   document.body.appendChild(menu);
+  const rect = menu.getBoundingClientRect();
+  const left = Math.max(4, Math.min(pos.x, window.innerWidth - rect.width - 8));
+  const top = Math.max(4, Math.min(pos.y, window.innerHeight - rect.height - 8));
+  menu.style.left = left + "px";
+  menu.style.top = top + "px";
 
   setTimeout(() => {
     const close = () => {
@@ -1077,7 +1241,7 @@ function initColumnHeaderContextMenu(): void {
       const idx = parseInt(th.getAttribute("data-col-idx") ?? "-1", 10);
       const colName = currentColumns[idx]?.name;
       if (!colName) return;
-      showColumnContextMenu(me, colName);
+      showColumnContextMenu({ x: me.clientX, y: me.clientY }, colName, idx);
     });
   });
 }
@@ -1370,11 +1534,8 @@ const CHART_COLORS = [
   "var(--vscode-charts-orange, #e8ab53)",
 ];
 
-const NUMERIC_TYPE_RE =
-  /\b(?:TINYINT|SMALLINT|INTEGER|BIGINT|HUGEINT|UTINYINT|USMALLINT|UINTEGER|UBIGINT|UHUGEINT|INT|INT1|INT2|INT4|INT8|FLOAT|DOUBLE|DECIMAL|NUMERIC|REAL)\b/i;
-
 function isNumericType(type: string): boolean {
-  return NUMERIC_TYPE_RE.test(type);
+  return isNumericColumnType(type);
 }
 
 function populateChartControls(): void {
@@ -1739,7 +1900,7 @@ function calcColWidth(col: ColumnInfo, colIdx: number): number {
 function getCellClass(value: unknown, col: ColumnInfo | undefined): string {
   if (value === null || value === undefined) return "cell-null";
   const t = ((col?.type) ?? "").toUpperCase();
-  if (NUMERIC_TYPE_RE.test(t)) {
+  if (isNumericColumnType(t)) {
     return "cell-number";
   }
   if (t === "BOOLEAN" || t === "BOOL") return "cell-bool";

@@ -581,10 +581,18 @@ body.vscode-high-contrast-light .btn-ai {
   color: var(--vscode-textLink-foreground, var(--vscode-editor-foreground));
 }
 
+.th-top {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-right: 4px;
+  min-width: 0;
+}
+
 .sort-arrow {
   display: inline;
   font-size: 10px;
-  margin-left: 4px;
+  flex-shrink: 0;
   color: var(--vscode-textLink-foreground, var(--vscode-focusBorder));
   vertical-align: middle;
 }
@@ -607,9 +615,34 @@ body.vscode-high-contrast-light .btn-ai {
 }
 
 .col-name {
-  display: inline;
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.col-menu-btn {
+  opacity: 0;
+  background: none;
+  border: none;
+  color: inherit;
+  cursor: pointer;
+  padding: 0 3px;
+  border-radius: 3px;
+  font-size: 11px;
+  line-height: 1;
+  flex-shrink: 0;
+  transition: opacity 0.12s, background 0.12s;
+}
+
+.data-grid th:hover .col-menu-btn,
+.col-menu-btn:focus-visible {
+  opacity: 0.75;
+}
+
+.col-menu-btn:hover {
+  opacity: 1 !important;
+  background: var(--vscode-toolbar-hoverBackground, rgba(128, 128, 128, 0.2));
 }
 
 .col-type {

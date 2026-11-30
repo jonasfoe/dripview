@@ -16,16 +16,16 @@ Tracked improvements and architectural follow-ups for **DripView** (`dripgrep.dr
 - [x] Remove the half-finished Visual Query Builder (superseded by `@dripview` AI Chat and upcoming header quick actions).
 - [x] Add a helpful tooltip on **Snapshot** suggesting attaching additional files/tables to compare.
 
-## Batch 2 — Universal Column Header Sorting & Quick Actions (Next)
+## Batch 2 — Universal Column Header Sorting & Quick Actions (Done)
 
-- [ ] **Custom-SQL sorting across all pages:**
+- [x] **Custom-SQL sorting across all pages:**
   - For uncapped results (`!activeResult.truncated`), sort `activeResult.rows` in-memory on the extension host across all pages using `ColumnInfo.type` for numeric/string/`NULL` ordering without altering user SQL.
-  - For 10,000-row capped results (`truncated: true`), either wrap-and-rerun (`SELECT * FROM (<sql>) AS _q ORDER BY "col" DIR`) or sort the cached 10k rows with a status indicator + one-click **"Apply ORDER BY in SQL"**.
-- [ ] **Header quick actions** (hover `▾` trigger + right-click menu):
+  - For 10,000-row capped results (`truncated: true`), sort the cached 10k rows and provide a one-click **"Sort full query in SQL"** status action (`SELECT * FROM (<sql>) AS _q ORDER BY "col" DIR`).
+- [x] **Header quick actions** (hover `▾` trigger + right-click menu):
   - Sort ASC / Sort DESC / Clear sort.
-  - **Value counts** (`SELECT "col", COUNT(*) AS n FROM ... GROUP BY 1 ORDER BY 2 DESC`).
-  - **Filter… / Exclude NULLs / Only NULLs** (inserts/appends `WHERE` into the SQL editor and runs).
-  - Copy column values (current page or distinct values).
+  - **Value counts** (`SELECT "col", COUNT(*) AS count FROM ... GROUP BY "col" ORDER BY count DESC`).
+  - **Filter by value… / Exclude NULLs / Only NULLs** (updates the SQL editor and runs, or positions cursor for value entry).
+  - Copy column values (current page or unique values).
 
 ## Batch 3 — Spreadsheet-Style Multi-Cell Selection & TSV Copy-Paste
 

@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Universal column header sorting & quick actions (Batch 2):**
+  - Click any column header to sort **custom SQL results** across all pages on the extension host (with numeric, boolean, string, and `NULL`-last ordering), plus a one-click **Sort full query in SQL** upgrade link when a result hits the 10,000-row cap.
+  - Added a hover `▾` menu trigger and expanded right-click menu on column headers: **Sort ascending / descending / Clear sort**, **Value counts (`GROUP BY`)**, **Filter: Exclude NULLs / Only NULLs / Filter by value…**, and **Copy column values / unique values (page)** (untruncated via extension host clipboard).
 - **Live PostgreSQL connections (`dripdb://postgres/<id>`):** Open and attach PostgreSQL databases via **DripDB** (`dripgrep.dripdb`) using DuckDB `ATTACH ... TYPE POSTGRES, READ_ONLY` or native `pg` fallback (`dripview.remoteEngine`).
 - **Native VS Code AI Chat integration (`@dripview` & Language Model Tools):** Added `dripview_get_active_context`, `dripview_discover_sources`, `dripview_attach_source`, and `dripview_run_query` tools plus the `@dripview` chat participant (`/join`, `/sql`, `/explore`), toolbar **Ask AI** button (`dripview.askAi`), read-only SQL validation (blocking writes, DDL, `COPY ... TO`, multi-statement batches, and DB pass-through/secret functions), offline `.xlsx` sheet discovery, and a one-time first-use privacy notice (`dripview.aiPrivacyNoticeAcknowledged`).
 - **Multi-sheet Excel (`.xlsx`) attachments:** Attaching a secondary `.xlsx` workbook mounts every sheet as a separate view inside a dedicated catalog (`"<alias>"."<sheet>"`) instead of loading only the first sheet.

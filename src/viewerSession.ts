@@ -1,10 +1,21 @@
+import * as fs from "fs";
 import * as vscode from "vscode";
 import * as path from "path";
+import { ensureAiNoticeAcknowledged } from "./aiNotice";
+import { validateReadOnlySql } from "./aiSqlGuard";
+import type {
+  AiAttachSourceInput,
+  AiAttachSourceResult,
+  AiRunQueryResult,
+  AiSessionContext,
+  AiTableContext,
+} from "./aiTypes";
 import {
   createProviderForUri,
   listRemoteConnections,
   resolveRemoteConnectionParams,
 } from "./connectionResolver";
+import { sessionRegistry } from "./sessionRegistry";
 import type {
   DataConnectionSummary,
   IDataProvider,
@@ -37,6 +48,8 @@ export class DripViewSession implements vscode.Disposable {
   private pendingTarget: DeepLinkTarget | undefined;
   private initError: string | null = null;
   private hasSentInitialTable = false;
+  private lastExecutedSql: string | undefined;
+  private readonly attachedSourceAliases = new Map<string, string>();
   private activeResult: {
     id: number;
     columns: ColumnInfo[];
@@ -73,6 +86,8 @@ export class DripViewSession implements vscode.Disposable {
   async initialize(initialTarget?: DeepLinkTarget): Promise<void> {
     this.pendingTarget = initialTarget;
     this.initError = null;
+    this.lastExecutedSql = undefined;
+    this.attachedSourceAliases.clear();
     try {
       this.provider?.dispose();
       this.provider = await createProviderForUri(this.sourceUri);
@@ -166,6 +181,9 @@ export class DripViewSession implements vscode.Disposable {
     const totalRows = opts.hostPaginated ? storedRows.length : result.totalRows;
     const page = opts.page ?? 0;
     const id = this.nextResultId++;
+    if (opts.executedSql) {
+      this.lastExecutedSql = opts.executedSql;
+    }
 
     this.activeResult = {
       id,
@@ -345,11 +363,21 @@ export class DripViewSession implements vscode.Disposable {
       switch (msg.type) {
         case "ready": {
           this.webviewReady = true;
+          let hasAiChat = false;
+          if (typeof vscode.chat?.createChatParticipant === "function") {
+            try {
+              const commands = await vscode.commands.getCommands(true);
+              hasAiChat = commands.includes("workbench.action.chat.open");
+            } catch {
+              hasAiChat = false;
+            }
+          }
           await this.webview.postMessage({
             type: "capabilities",
             hasDripGrep: Boolean(
               vscode.extensions.getExtension("dripgrep.dripgrep")
             ),
+            hasAiChat,
           });
           await this.sendInitialState();
           break;
@@ -359,6 +387,7 @@ export class DripViewSession implements vscode.Disposable {
           if (!this.provider) break;
           if (msg.type === "refresh") {
             this.activeResult = null;
+            this.attachedSourceAliases.clear();
             await this.provider.reconnect();
           }
           const schema = await this.provider.getSchema();
@@ -391,6 +420,7 @@ export class DripViewSession implements vscode.Disposable {
         }
         case "runQuery": {
           if (!this.provider) break;
+          this.lastExecutedSql = msg.sql!;
           this.addToHistory(msg.sql!);
           const result = await this.provider.runQuery(msg.sql!);
           await this.postQueryResult(result, {
@@ -528,6 +558,16 @@ export class DripViewSession implements vscode.Disposable {
           await this.promptAttachSource();
           break;
         }
+        case "openAiChat": {
+          sessionRegistry.markFocusedBySession(this);
+          if (!(await ensureAiNoticeAcknowledged(this.context))) {
+            break;
+          }
+          await vscode.commands.executeCommand("workbench.action.chat.open", {
+            query: "@dripview ",
+          });
+          break;
+        }
         case "searchInDripGrep": {
           const column = msg.column?.trim();
           if (!column) break;
@@ -596,7 +636,8 @@ export class DripViewSession implements vscode.Disposable {
     if (!files || files.length === 0) return;
     const attachPath = files[0].fsPath;
     const alias = stripDataExtension(path.basename(attachPath));
-    await this.provider.attachFile(attachPath, alias);
+    const actualAlias = await this.provider.attachFile(attachPath, alias);
+    this.attachedSourceAliases.set(`file:${path.resolve(attachPath)}`, actualAlias);
     await this.refreshAttachedSchema();
   }
 
@@ -615,7 +656,8 @@ export class DripViewSession implements vscode.Disposable {
     if (!files || files.length === 0) return;
     const dbPath = files[0].fsPath;
     const alias = stripDataExtension(path.basename(dbPath));
-    await this.provider.attachDatabase(dbPath, alias);
+    const actualAlias = await this.provider.attachDatabase(dbPath, alias);
+    this.attachedSourceAliases.set(`file:${path.resolve(dbPath)}`, actualAlias);
     await this.refreshAttachedSchema();
   }
 
@@ -628,7 +670,8 @@ export class DripViewSession implements vscode.Disposable {
       throw new Error(`Database connection '${conn.name}' not found.`);
     }
     const alias = params.database || params.name;
-    await this.provider.attachRemoteDatabase(params, alias);
+    const actualAlias = await this.provider.attachRemoteDatabase(params, alias);
+    this.attachedSourceAliases.set(`remote:${conn.uri}`, actualAlias);
     await this.refreshAttachedSchema();
   }
 
@@ -755,6 +798,217 @@ export class DripViewSession implements vscode.Disposable {
     }
   }
 
+  private buildAiTables(schema?: SchemaInfo | null): AiTableContext[] {
+    const tables = schema?.tables ?? [];
+    return tables.map((t) => ({
+      name: t.name,
+      tableRef: quoteTableRef(t.name, tables),
+      catalog: t.catalog,
+      schema: t.schema,
+      tableName: t.tableName,
+      rowCount: t.rowCount,
+      columns: t.columns,
+    }));
+  }
+
+  private resolveAttachPath(rawPath: string): string {
+    const trimmed = rawPath.trim();
+    if (!trimmed) {
+      throw new Error("File path is required.");
+    }
+    if (path.isAbsolute(trimmed)) {
+      if (!fs.existsSync(trimmed)) {
+        throw new Error(`File not found: ${trimmed}`);
+      }
+      return path.resolve(trimmed);
+    }
+    const candidates: string[] = [];
+    if (this.sourceUri.scheme === "file") {
+      candidates.push(path.dirname(this.sourceUri.fsPath));
+    }
+    for (const folder of vscode.workspace.workspaceFolders ?? []) {
+      candidates.push(folder.uri.fsPath);
+    }
+    for (const base of candidates) {
+      const candidate = path.resolve(base, trimmed);
+      if (fs.existsSync(candidate)) {
+        return candidate;
+      }
+    }
+    throw new Error(`File not found: ${trimmed}`);
+  }
+
+  async getAiContext(opts?: {
+    includeSampleRows?: boolean;
+    maxSampleRows?: number;
+  }): Promise<AiSessionContext> {
+    if (!this.provider) {
+      throw new Error("DripView session is not initialized yet.");
+    }
+    if (!this.cachedSchema) {
+      this.cachedSchema = await this.provider.getSchema();
+    }
+    const tables = this.buildAiTables(this.cachedSchema);
+    const includeSampleRows = opts?.includeSampleRows !== false;
+    const maxSampleRows = Math.max(
+      0,
+      Math.min(Math.floor(opts?.maxSampleRows ?? 5), 20)
+    );
+
+    const activeResultPreview =
+      includeSampleRows && this.activeResult && maxSampleRows > 0
+        ? {
+            columns: this.activeResult.columns,
+            totalRows: this.activeResult.totalRows,
+            truncated: this.activeResult.truncated || undefined,
+            sampleRows: truncateAiPreviewRows(
+              this.activeResult.rows.slice(0, maxSampleRows)
+            ),
+          }
+        : undefined;
+
+    return {
+      sourceLabel: this.provider.sourceLabel,
+      sourceUri: this.sourceUri.toString(),
+      sourcePath:
+        this.sourceUri.scheme === "file" ? this.sourceUri.fsPath : undefined,
+      engineKind: this.provider.engineKind,
+      dialect: this.provider.dialect,
+      canAttach: this.provider.engineKind === "duckdb",
+      tables,
+      lastExecutedSql: this.lastExecutedSql,
+      activeResultPreview,
+    };
+  }
+
+  async aiAttachSource(
+    input: AiAttachSourceInput
+  ): Promise<AiAttachSourceResult> {
+    if (!this.provider) {
+      throw new Error("DripView session is not initialized yet.");
+    }
+    if (this.provider.engineKind !== "duckdb") {
+      throw new Error(
+        "Attaching files or databases requires DuckDB engine mode (unavailable in native database fallback)."
+      );
+    }
+    if (!this.cachedSchema) {
+      this.cachedSchema = await this.provider.getSchema();
+    }
+    const beforeNames = new Set(this.cachedSchema.tables.map((t) => t.name));
+
+    let attachedAlias: string;
+    if (input.kind === "dataFile" || input.kind === "localDb") {
+      if (!input.path?.trim()) {
+        throw new Error(`'path' is required when attaching a ${input.kind}.`);
+      }
+      const resolvedPath = this.resolveAttachPath(input.path);
+      const sourceKey = `file:${resolvedPath}`;
+      const existingAlias = this.attachedSourceAliases.get(sourceKey);
+      if (existingAlias) {
+        return {
+          attachedAlias: existingAlias,
+          alreadyAttached: true,
+          newTables: [],
+          allTables: this.buildAiTables(this.cachedSchema),
+        };
+      }
+      const desiredAlias =
+        input.alias?.trim() || stripDataExtension(path.basename(resolvedPath));
+      attachedAlias =
+        input.kind === "dataFile"
+          ? await this.provider.attachFile(resolvedPath, desiredAlias)
+          : await this.provider.attachDatabase(resolvedPath, desiredAlias);
+      this.attachedSourceAliases.set(sourceKey, attachedAlias);
+    } else if (input.kind === "remote") {
+      const target = input.connection?.trim();
+      if (!target) {
+        throw new Error(
+          "'connection' (name, id, or dripdb:// URI) is required when attaching a remote database."
+        );
+      }
+      const { connections } = await listRemoteConnections();
+      const targetLower = target.toLowerCase();
+      const conn =
+        connections.find((c) => c.uri === target || c.id === target) ??
+        connections.find((c) => c.name.toLowerCase() === targetLower);
+      if (!conn) {
+        throw new Error(`DripDB connection '${target}' not found.`);
+      }
+      const sourceKey = `remote:${conn.uri}`;
+      const existingAlias = this.attachedSourceAliases.get(sourceKey);
+      if (existingAlias) {
+        return {
+          attachedAlias: existingAlias,
+          alreadyAttached: true,
+          newTables: [],
+          allTables: this.buildAiTables(this.cachedSchema),
+        };
+      }
+      const params = await resolveRemoteConnectionParams(conn.uri);
+      if (!params) {
+        throw new Error(`DripDB connection '${conn.name}' could not be resolved.`);
+      }
+      const desiredAlias =
+        input.alias?.trim() || params.database || params.name;
+      attachedAlias = await this.provider.attachRemoteDatabase(
+        params,
+        desiredAlias
+      );
+      this.attachedSourceAliases.set(sourceKey, attachedAlias);
+    } else {
+      throw new Error(`Unsupported attachment kind: ${String(input.kind)}`);
+    }
+
+    await this.refreshAttachedSchema();
+    const allTables = this.buildAiTables(this.cachedSchema);
+    const newTables = allTables.filter((t) => !beforeNames.has(t.name));
+    return {
+      attachedAlias,
+      alreadyAttached: false,
+      newTables,
+      allTables,
+    };
+  }
+
+  async aiRunQuery(
+    sql: string,
+    opts?: { previewRows?: number }
+  ): Promise<AiRunQueryResult> {
+    const check = validateReadOnlySql(sql);
+    if (!check.ok) {
+      return { ok: false, error: check.reason };
+    }
+    if (!this.provider) {
+      return { ok: false, error: "DripView session is not initialized yet." };
+    }
+    try {
+      this.addToHistory(check.normalizedSql);
+      this.lastExecutedSql = check.normalizedSql;
+      const result = await this.provider.runQuery(check.normalizedSql);
+      await this.postQueryResult(result, {
+        hostPaginated: true,
+        executedSql: check.normalizedSql,
+      });
+      const limit = Math.max(
+        0,
+        Math.min(Math.floor(opts?.previewRows ?? 15), 50)
+      );
+      return {
+        ok: true,
+        sql: check.normalizedSql,
+        columns: result.columns,
+        totalRows: result.totalRows,
+        truncated: Boolean(result.truncated),
+        timeMs: result.timeMs,
+        previewRows: truncateAiPreviewRows(result.rows.slice(0, limit)),
+      };
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      return { ok: false, error: message };
+    }
+  }
+
   private addToHistory(sql: string): void {
     const history = this.context.globalState.get<string[]>(HISTORY_KEY, []);
     const filtered = history.filter((q) => q !== sql);
@@ -765,6 +1019,7 @@ export class DripViewSession implements vscode.Disposable {
 
   dispose(): void {
     this.activeResult = null;
+    this.attachedSourceAliases.clear();
     this.provider?.dispose();
     for (const d of this.disposables) {
       d.dispose();
@@ -879,6 +1134,13 @@ export function getViewerHtml(
               <polygon points="6 3 20 12 6 21 6 3"/>
             </svg>
             Run
+          </button>
+          <button class="btn btn-secondary" id="ask-ai-btn" style="display:none" title="Ask AI about this data in VS Code Chat (@dripview)">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"/>
+              <path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15z"/>
+            </svg>
+            Ask AI
           </button>
           <button class="icon-btn" id="more-btn" title="More actions">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -1019,6 +1281,16 @@ export function getViewerHtml(
   <script nonce="${nonce}" src="${scriptUri}"></script>
 </body>
 </html>`;
+}
+
+function truncateAiPreviewRows(rows: unknown[][], maxChars = 200): unknown[][] {
+  return rows.map((row) =>
+    row.map((cell) =>
+      typeof cell === "string" && cell.length > maxChars
+        ? cell.slice(0, maxChars) + "…"
+        : cell
+    )
+  );
 }
 
 function getNonce(): string {

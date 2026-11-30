@@ -229,6 +229,7 @@ export interface ExportCompleteMsg {
 export interface CapabilitiesMsg {
   type: "capabilities";
   hasDripGrep: boolean;
+  hasAiChat?: boolean;
 }
 
 export type WebviewIncomingMessage =

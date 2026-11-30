@@ -15,6 +15,7 @@ const bundledTypesPath = join(process.cwd(), "dist", ".smoke-types.cjs");
 const bundledRegistryPath = join(process.cwd(), "dist", ".smoke-registry.cjs");
 const bundledRemotePath = join(process.cwd(), "dist", ".smoke-remote.cjs");
 const bundledResolverPath = join(process.cwd(), "dist", ".smoke-resolver.cjs");
+const bundledAiPath = join(process.cwd(), "dist", ".smoke-ai.cjs");
 
 function crc32(buf) {
   let crc = 0xffffffff;
@@ -161,6 +162,30 @@ async function loadTestExports(mockVscode) {
       target: "node20",
       external: ["vscode", "@duckdb/node-bindings"],
     }),
+    esbuild.build({
+      stdin: {
+        contents: `
+          export { validateReadOnlySql } from "./src/aiSqlGuard";
+          export { ensureAiNoticeAcknowledged, AI_PRIVACY_NOTICE_KEY } from "./src/aiNotice";
+          export { DripViewSession } from "./src/viewerSession";
+          export { sessionRegistry, SessionRegistry } from "./src/sessionRegistry";
+          export {
+            execGetActiveContext,
+            execDiscoverSources,
+            execAttachSource,
+            execRunQuery,
+          } from "./src/aiTools";
+        `,
+        resolveDir: process.cwd(),
+        loader: "ts",
+      },
+      bundle: true,
+      outfile: bundledAiPath,
+      platform: "node",
+      format: "cjs",
+      target: "node20",
+      external: ["vscode", "@duckdb/node-bindings"],
+    }),
   ]);
 
   const origLoad = Module._load;
@@ -169,8 +194,10 @@ async function loadTestExports(mockVscode) {
     return origLoad.call(this, request, parent, isMain);
   };
   let resolverExports;
+  let aiExports;
   try {
     resolverExports = require(bundledResolverPath);
+    aiExports = require(bundledAiPath);
   } finally {
     Module._load = origLoad;
   }
@@ -181,6 +208,7 @@ async function loadTestExports(mockVscode) {
     ...require(bundledRegistryPath),
     ...require(bundledRemotePath),
     ...resolverExports,
+    ai: aiExports,
   };
 }
 
@@ -301,8 +329,28 @@ async function main() {
       };
     },
   };
+  let mockNoticeDecision = "Continue";
+  let noticePromptCount = 0;
+  let noticeGate = null;
+  let mockWorkspaceFiles = [];
+  let mockWorkspaceFolders = [];
   const mockVscode = {
     Uri: {
+      file(fsPath) {
+        return {
+          scheme: "file",
+          fsPath,
+          toString: () => `file://${fsPath}`,
+        };
+      },
+      joinPath(base, ...segments) {
+        const joined = join(base.fsPath, ...segments);
+        return {
+          scheme: base.scheme,
+          fsPath: joined,
+          toString: () => `${base.scheme}://${joined}`,
+        };
+      },
       parse(raw) {
         const idx = raw.indexOf(":");
         return {
@@ -310,6 +358,29 @@ async function main() {
           fsPath: raw,
           toString: () => raw,
         };
+      },
+    },
+    window: {
+      async showInformationMessage(_message, _options, ...actions) {
+        noticePromptCount++;
+        if (noticeGate) {
+          await noticeGate;
+        }
+        return mockNoticeDecision && actions.includes(mockNoticeDecision)
+          ? mockNoticeDecision
+          : undefined;
+      },
+      showErrorMessage() {},
+    },
+    commands: {
+      async getCommands() {
+        return ["workbench.action.chat.open"];
+      },
+      async executeCommand() {},
+    },
+    chat: {
+      createChatParticipant() {
+        return { dispose() {} };
       },
     },
     extensions: {
@@ -333,6 +404,12 @@ async function main() {
       },
     },
     workspace: {
+      get workspaceFolders() {
+        return mockWorkspaceFolders;
+      },
+      async findFiles() {
+        return mockWorkspaceFiles;
+      },
       getConfiguration() {
         return {
           get(_key, fallback) {
@@ -361,6 +438,7 @@ async function main() {
     createProviderForUri,
     receiveConnectionParams,
     resolveRemoteConnectionParams,
+    ai,
   } = await loadTestExports(mockVscode);
   dripViewExports = { receiveConnectionParams };
 
@@ -966,11 +1044,14 @@ async function main() {
       assert.equal(cappedQuery.truncated, true);
       await assert.rejects(() => directRemote.attachFile("/tmp/a.csv", "a"), /DuckDB engine mode/);
 
+      // Unknown / expired requestId must be rejected cleanly
       assert.equal(receiveConnectionParams("bogus-request-id", mockParams), false);
 
+      // Push handoff succeeds once when allowed
       const pushed = await resolveRemoteConnectionParams("dripdb://mysql/conn-1");
       assert.equal(pushed?.password, "secret");
 
+      // Native engine mode must not request credentials at all
       deliverCredentialsCallCount = 0;
       mockRemoteEngine = "native";
       const nativeProvider = await createProviderForUri(mockVscode.Uri.parse("dripdb://mysql/conn-1"));
@@ -979,6 +1060,7 @@ async function main() {
       assert.equal(nativeProvider.engineKind, "native");
       nativeProvider.dispose();
 
+      // Auto mode falls back to native without credentials when push delivery returns false
       mockRemoteEngine = "auto";
       mockAllowCredentialDelivery = false;
       const proxyOnlyAuto = await createProviderForUri(mockVscode.Uri.parse("dripdb://mysql/conn-1"));
@@ -986,6 +1068,7 @@ async function main() {
       assert.equal(proxyOnlyAuto.engineKind, "native", "auto mode should use native proxy when credential delivery is disallowed");
       proxyOnlyAuto.dispose();
 
+      // Auto mode tries DuckDB ATTACH when delivery succeeds and falls back to native on connect error
       mockAllowCredentialDelivery = true;
       const autoProvider = await createProviderForUri(mockVscode.Uri.parse("dripdb://mysql/conn-1"));
       await autoProvider.connect();
@@ -996,6 +1079,302 @@ async function main() {
 
       console.log("PASS RemoteDbProvider, push credential handoff & connectionResolver (native + auto fallback)");
     }
+
+    // 8. AI SQL Guard, Focus Registry, Privacy Notice & End-to-End Join Demo
+    {
+      const {
+        validateReadOnlySql,
+        ensureAiNoticeAcknowledged,
+        AI_PRIVACY_NOTICE_KEY,
+        DripViewSession,
+        sessionRegistry: aiSessionRegistry,
+        SessionRegistry: AiSessionRegistry,
+        execGetActiveContext,
+        execDiscoverSources,
+        execAttachSource,
+        execRunQuery,
+      } = ai;
+
+      // 8a. validateReadOnlySql
+      for (const good of [
+        "SELECT 1",
+        "  -- header\nWITH cte AS (SELECT * FROM data) SELECT t.update FROM cte AS t;",
+        "FROM data LIMIT 10",
+        "SUMMARIZE data",
+        "DESCRIBE data",
+        "SHOW TABLES",
+        "EXPLAIN SELECT * FROM data",
+        "EXPLAIN (FORMAT JSON) SELECT 'DROP TABLE x' AS s, \"delete\" FROM data",
+      ]) {
+        const res = validateReadOnlySql(good);
+        assert.equal(res.ok, true, `Expected valid read-only SQL: ${good}`);
+      }
+      for (const bad of [
+        "",
+        "   -- comment only",
+        "COPY (SELECT * FROM data) TO '/tmp/out.csv'",
+        "ATTACH '/tmp/other.db' AS other",
+        "DROP TABLE data",
+        "DELETE FROM data",
+        "INSERT INTO data VALUES (1)",
+        "UPDATE data SET x = 1",
+        "INSTALL httpfs",
+        "LOAD sqlite",
+        "SET memory_limit = '1GB'",
+        "EXPLAIN ANALYZE DROP TABLE data",
+        "SELECT 1; DROP TABLE data",
+        "WITH d AS (DELETE FROM data RETURNING *) SELECT * FROM d",
+        "SELECT * FROM postgres_query('pg_db', 'DELETE FROM users')",
+        "SELECT * FROM mysql_query('mysql_db', 'DROP TABLE users')",
+        "SELECT * FROM sqlite_query('sqlite_db', 'SELECT 1')",
+        "SELECT * FROM duckdb_secrets()",
+        "SELECT getenv('HOME')",
+      ]) {
+        const res = validateReadOnlySql(bad);
+        assert.equal(res.ok, false, `Expected rejected SQL: ${bad}`);
+      }
+      console.log("PASS aiSqlGuard (read-only allow/block + comment/quote safety)");
+
+      // 8b. SessionRegistry markFocused preserves active session when Chat takes focus
+      {
+        const reg = new AiSessionRegistry();
+        const u1 = mockVscode.Uri.file("/tmp/focus-one.csv");
+        const u2 = mockVscode.Uri.file("/tmp/focus-two.csv");
+        const p1 = { visible: true, active: false, reveal() {} };
+        const p2 = { visible: true, active: false, reveal() {} };
+        const e1 = { panel: p1, session: { async applyTarget() {} } };
+        const e2 = { panel: p2, session: { async applyTarget() {} } };
+        reg.register(u1, e1);
+        reg.register(u2, e2);
+        reg.markFocused(e2);
+        assert.equal(reg.getActive(), e2, "lastFocused visible panel should win when Chat steals focus");
+        p1.active = true;
+        assert.equal(reg.getActive(), e1, "currently active panel should override lastFocused");
+        p1.active = false;
+        reg.markFocused(e1);
+        p1.visible = false;
+        p2.visible = false;
+        assert.equal(reg.getActive(), e1, "lastFocused fallback should still resolve even if hidden");
+        console.log("PASS SessionRegistry focus tracking (Chat sidebar focus preservation)");
+      }
+
+      // 8c. One-time privacy notice (decline, concurrent coalesce, persist)
+      const globalMap = new Map();
+      const mockContext = {
+        extensionUri: mockVscode.Uri.file(process.cwd()),
+        globalState: {
+          get(key, defaultVal) {
+            return globalMap.has(key) ? globalMap.get(key) : defaultVal;
+          },
+          async update(key, val) {
+            globalMap.set(key, val);
+          },
+        },
+      };
+
+      mockNoticeDecision = undefined;
+      noticePromptCount = 0;
+      assert.equal(await ensureAiNoticeAcknowledged(mockContext), false);
+      assert.equal(globalMap.get(AI_PRIVACY_NOTICE_KEY), undefined);
+      assert.equal(noticePromptCount, 1);
+
+      let releaseGate;
+      noticeGate = new Promise((resolve) => {
+        releaseGate = resolve;
+      });
+      mockNoticeDecision = "Continue";
+      noticePromptCount = 0;
+      const pFirst = ensureAiNoticeAcknowledged(mockContext);
+      const pSecond = ensureAiNoticeAcknowledged(mockContext);
+      releaseGate();
+      noticeGate = null;
+      assert.deepEqual(await Promise.all([pFirst, pSecond]), [true, true]);
+      assert.equal(noticePromptCount, 1, "concurrent calls must coalesce to one prompt");
+      assert.equal(globalMap.get(AI_PRIVACY_NOTICE_KEY), true);
+      assert.equal(await ensureAiNoticeAcknowledged(mockContext), true);
+      assert.equal(noticePromptCount, 1, "subsequent calls must not re-prompt");
+      console.log("PASS aiNotice (decline, concurrent coalescing, persistence)");
+
+      // 8d. End-to-end demo: tracks.csv + chinook.duckdb + mocked DripDB
+      const aiDir = join(workDir, "ai-demo");
+      const { mkdirSync } = require("node:fs");
+      mkdirSync(aiDir, { recursive: true });
+      const tracksCsv = join(aiDir, "tracks.csv");
+      const chinookDb = join(aiDir, "chinook.duckdb");
+      const workbookXlsx = join(aiDir, "workbook.xlsx");
+      writeFileSync(
+        tracksCsv,
+        "track_id,name,album_id\n1,For Those About To Rock,1\n2,Balls to the Wall,2\n3,Fast As a Shark,2\n",
+        "utf8"
+      );
+      writeMinimalXlsx(workbookXlsx);
+      {
+        const inst = await DuckDBInstance.create(chinookDb);
+        const conn = await inst.connect();
+        await conn.run(
+          "CREATE TABLE albums (album_id INTEGER, title VARCHAR); INSERT INTO albums VALUES (1, 'For Those About To Rock We Salute You'), (2, 'Balls to the Wall');"
+        );
+        conn.disconnectSync();
+        inst.closeSync();
+      }
+
+      mockWorkspaceFolders = [{ uri: mockVscode.Uri.file(aiDir) }];
+      mockWorkspaceFiles = [
+        mockVscode.Uri.file(tracksCsv),
+        mockVscode.Uri.file(chinookDb),
+        mockVscode.Uri.file(workbookXlsx),
+      ];
+
+      const postedMessages = [];
+      let webviewMessageHandler = null;
+      const mockWebview = {
+        html: "",
+        cspSource: "vscode-webview://smoke",
+        asWebviewUri(uri) {
+          return uri;
+        },
+        async postMessage(msg) {
+          postedMessages.push(msg);
+          return true;
+        },
+        onDidReceiveMessage(handler) {
+          webviewMessageHandler = handler;
+          return { dispose() {} };
+        },
+      };
+
+      const tracksUri = mockVscode.Uri.file(tracksCsv);
+      const session = new DripViewSession(mockContext, mockWebview, tracksUri);
+      const regEntry = {
+        panel: { visible: true, active: true, reveal() {} },
+        session,
+      };
+      aiSessionRegistry.register(tracksUri, regEntry);
+      try {
+        await session.initialize();
+        await webviewMessageHandler({ type: "ready" });
+        const capMsg = postedMessages.find((m) => m.type === "capabilities");
+        assert.ok(capMsg && capMsg.hasAiChat === true, "capabilities should advertise hasAiChat");
+
+        const ctxRes = await execGetActiveContext(mockContext, {
+          includeSampleRows: true,
+          maxSampleRows: 2,
+        });
+        assert.equal(ctxRes.ok, true);
+        assert.equal(ctxRes.canAttach, true);
+        assert.equal(ctxRes.tables[0].tableRef, '"data"');
+        assert.equal(ctxRes.activeResultPreview.sampleRows.length, 2);
+
+        const discRes = await execDiscoverSources(mockContext, { query: "album" });
+        assert.equal(discRes.ok, true);
+        assert.ok(
+          discRes.localDatabases.some(
+            (d) =>
+              d.path === chinookDb &&
+              d.tables.some((t) => t.name === "albums" && t.columns.includes("title"))
+          ),
+          "discover_sources should find chinook.duckdb with albums table"
+        );
+        const xlsxDisc = await execDiscoverSources(mockContext, { query: "orders" });
+        assert.ok(
+          xlsxDisc.dataFiles.some(
+            (f) =>
+              f.path === workbookXlsx &&
+              Array.isArray(f.sheets) &&
+              f.sheets.includes("Users") &&
+              f.sheets.includes("Orders")
+          ),
+          "discover_sources should discover multi-sheet .xlsx files by sheet name offline"
+        );
+        const fullDisc = await execDiscoverSources(mockContext, {});
+        assert.ok(
+          fullDisc.remoteConnections.some(
+            (r) =>
+              r.uri === "dripdb://mysql/conn-1" &&
+              r.tables.some((t) => t.name === "users")
+          ),
+          "discover_sources should surface DripDB remote connection schemas"
+        );
+
+        const attach1 = await execAttachSource(mockContext, {
+          kind: "localDb",
+          path: chinookDb,
+        });
+        assert.equal(attach1.ok, true);
+        assert.equal(attach1.alreadyAttached, false);
+        assert.equal(attach1.attachedAlias, "chinook");
+        assert.ok(
+          attach1.newTables.some((t) => t.tableRef === '"chinook"."albums"'),
+          "attach_source should report exact tableRef for chinook.albums"
+        );
+        assert.ok(
+          postedMessages.some(
+            (m) =>
+              m.type === "schemaLoaded" &&
+              m.schema.tables.some((t) => t.name === "chinook.albums")
+          ),
+          "attach_source should refresh webview schemaLoaded"
+        );
+
+        const attach2 = await execAttachSource(mockContext, {
+          kind: "localDb",
+          path: chinookDb,
+        });
+        assert.equal(attach2.alreadyAttached, true, "re-attaching same DB should be idempotent");
+
+        const blockedRes = await execRunQuery(mockContext, {
+          sql: "COPY (SELECT * FROM data) TO '/tmp/pwn.csv'",
+        });
+        assert.equal(blockedRes.ok, false);
+
+        const badSqlRes = await execRunQuery(mockContext, {
+          sql: 'SELECT t.name, a.nonexistent_col FROM "data" t JOIN "chinook"."albums" a ON t.album_id = a.album_id',
+        });
+        assert.equal(badSqlRes.ok, false, "invalid column should return ok:false error for self-correction");
+
+        const joinSql =
+          'SELECT t.track_id, t.name AS track_name, a.title AS album_title FROM "data" t JOIN "chinook"."albums" a ON t.album_id = a.album_id ORDER BY t.track_id';
+        const joinRes = await execRunQuery(mockContext, { sql: joinSql });
+        assert.equal(joinRes.ok, true);
+        assert.equal(joinRes.totalRows, 3);
+        assert.deepEqual(joinRes.previewRows[0], [
+          1,
+          "For Those About To Rock",
+          "For Those About To Rock We Salute You",
+        ]);
+        const updatedResultMsg = [...postedMessages]
+          .reverse()
+          .find((m) => m.type === "queryResult" && m.executedSql === joinSql);
+        assert.ok(updatedResultMsg, "run_query should post executedSql queryResult to webview");
+
+        console.log("PASS AI workflow end-to-end (tracks.csv + chinook.duckdb join + live grid update)");
+
+        // 8e. Multi-sheet .xlsx attach (runs live when excel extension is available)
+        try {
+          const xlsxAttach = await execAttachSource(mockContext, {
+            kind: "dataFile",
+            path: workbookXlsx,
+          });
+          assert.equal(xlsxAttach.ok, true);
+          assert.ok(
+            xlsxAttach.newTables.some((t) => t.tableRef === '"workbook"."Users"') &&
+              xlsxAttach.newTables.some((t) => t.tableRef === '"workbook"."Orders"'),
+            "multi-sheet .xlsx attach should expose every sheet as a view"
+          );
+          console.log("PASS multi-sheet .xlsx attach (Users + Orders views)");
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          if (msg.includes("Failed to load DuckDB 'excel' extension")) {
+            console.log(`SKIP multi-sheet .xlsx attach (excel extension unavailable offline): ${msg}`);
+          } else {
+            throw err;
+          }
+        }
+      } finally {
+        aiSessionRegistry.unregister(tracksUri, regEntry);
+        session.dispose();
+      }
+    }
   } finally {
     rmSync(workDir, { recursive: true, force: true });
     rmSync(bundledProviderPath, { force: true });
@@ -1003,6 +1382,7 @@ async function main() {
     rmSync(bundledRegistryPath, { force: true });
     rmSync(bundledRemotePath, { force: true });
     rmSync(bundledResolverPath, { force: true });
+    rmSync(bundledAiPath, { force: true });
   }
 }
 

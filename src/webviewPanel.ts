@@ -82,6 +82,16 @@ export class DripViewPanel {
     this.registryEntry = { panel: this.panel, session: this.session };
     sessionRegistry.register(fileUri, this.registryEntry);
 
+    this.panel.onDidChangeViewState(
+      (e) => {
+        if (e.webviewPanel.active) {
+          sessionRegistry.markFocused(this.registryEntry);
+        }
+      },
+      null,
+      this.disposables
+    );
+
     this.panel.onDidDispose(() => this.dispose(), null, this.disposables);
   }
 

@@ -1,4 +1,7 @@
 import * as vscode from "vscode";
+import { registerDripViewChatParticipant } from "./aiChatParticipant";
+import { ensureAiNoticeAcknowledged } from "./aiNotice";
+import { registerDripViewTools } from "./aiTools";
 import { listRemoteConnections } from "./connectionResolver";
 import { receiveConnectionParams } from "./credentialInbox";
 import type {
@@ -198,6 +201,35 @@ export function activate(context: vscode.ExtensionContext): DripViewApi {
     "dripview.attachDatabase",
     attachDatabase
   );
+  const askAiCmd = vscode.commands.registerCommand(
+    "dripview.askAi",
+    async (): Promise<void> => {
+      let hasAiChat = false;
+      if (typeof vscode.chat?.createChatParticipant === "function") {
+        try {
+          const commands = await vscode.commands.getCommands(true);
+          hasAiChat = commands.includes("workbench.action.chat.open");
+        } catch {
+          hasAiChat = false;
+        }
+      }
+      if (!hasAiChat) {
+        void vscode.window.showInformationMessage(
+          "DripView AI Chat requires VS Code's native Chat view (unavailable in this editor environment)."
+        );
+        return;
+      }
+      if (!(await ensureAiNoticeAcknowledged(context))) {
+        return;
+      }
+      await vscode.commands.executeCommand("workbench.action.chat.open", {
+        query: "@dripview ",
+      });
+    }
+  );
+
+  const aiToolDisposables = registerDripViewTools(context);
+  const chatParticipant = registerDripViewChatParticipant(context);
 
   context.subscriptions.push(
     editorProvider,
@@ -205,7 +237,10 @@ export function activate(context: vscode.ExtensionContext): DripViewApi {
     openFileCmd,
     openAtCmd,
     openDbCmd,
-    attachDbCmd
+    attachDbCmd,
+    askAiCmd,
+    ...aiToolDisposables,
+    ...(chatParticipant ? [chatParticipant] : [])
   );
   console.log(
     "[DripView] Custom editor provider registered for viewType:",

@@ -158,6 +158,134 @@
       {
         "command": "dripview.attachDatabase",
         "title": "DripView: Attach Database"
+      },
+      {
+        "command": "dripview.askAi",
+        "title": "DripView: Ask AI in Chat"
+      }
+    ],
+    "chatParticipants": [
+      {
+        "id": "dripgrep.dripview",
+        "name": "dripview",
+        "fullName": "DripView",
+        "description": "Query, join, and explore open DripView tables and attached databases with DuckDB SQL",
+        "isSticky": true,
+        "commands": [
+          {
+            "name": "join",
+            "description": "Find and attach another file or database and join it with the active table"
+          },
+          {
+            "name": "sql",
+            "description": "Write and run a read-only DuckDB SQL query in the active DripView tab"
+          },
+          {
+            "name": "explore",
+            "description": "Summarize and explore schemas, distributions, or anomalies in the active data"
+          }
+        ]
+      }
+    ],
+    "languageModelTools": [
+      {
+        "name": "dripview_get_active_context",
+        "toolReferenceName": "dripviewContext",
+        "canBeReferencedInPrompt": true,
+        "displayName": "Get Active DripView Context",
+        "userDescription": "Inspect schemas, table references, SQL, and sample rows from the active DripView tab",
+        "modelDescription": "Inspect the active DripView tab's source file or connection, engine mode (duckdb vs native), whether attaching other sources is supported, all currently loaded/attached tables with their exact SQL tableRef and columns/types, last executed SQL, and optional sample rows from the current grid.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "includeSampleRows": {
+              "type": "boolean",
+              "description": "Whether to include up to maxSampleRows preview rows from the active query result (default true)."
+            },
+            "maxSampleRows": {
+              "type": "number",
+              "description": "Maximum number of sample rows to return (default 5, max 20)."
+            }
+          }
+        }
+      },
+      {
+        "name": "dripview_discover_sources",
+        "toolReferenceName": "dripviewSources",
+        "canBeReferencedInPrompt": true,
+        "displayName": "Discover DripView Data & Database Sources",
+        "userDescription": "Find workspace data files, local DuckDB/SQLite databases, and DripDB connections",
+        "modelDescription": "Discover attachable workspace and sibling-directory data files (CSV, TSV, Parquet, Arrow, Excel `.xlsx` including `sheets` names, JSON), local DuckDB/SQLite databases (peeking their table and column names), and configured DripDB MySQL/PostgreSQL connections. Use this before dripview_attach_source when the user asks to join or pull data from another file or database.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "query": {
+              "type": "string",
+              "description": "Optional search term (table name, column name, or filename) to rank and filter matching sources."
+            },
+            "includeRemoteSchemas": {
+              "type": "boolean",
+              "description": "Whether to fetch table/column schemas from configured DripDB connections (default true)."
+            },
+            "inspectLocalDbSchemas": {
+              "type": "boolean",
+              "description": "Whether to peek table/column schemas inside discovered local DuckDB/SQLite files (default true)."
+            }
+          }
+        }
+      },
+      {
+        "name": "dripview_attach_source",
+        "toolReferenceName": "dripviewAttach",
+        "canBeReferencedInPrompt": true,
+        "displayName": "Attach Source to DripView",
+        "userDescription": "Attach a data file, local database, or DripDB connection (read-only) to the active DripView tab",
+        "modelDescription": "Attach a local data file (dataFile, including multi-sheet .xlsx workbooks), local DuckDB/SQLite database (localDb), or saved DripDB MySQL/PostgreSQL connection (remote) in read-only mode to the active DripView DuckDB session. Always attach external sources with this tool rather than inlining read_csv/read_parquet/read_xlsx paths in SQL so they appear in DripView's Schema sidebar and return exact tableRef names.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": ["dataFile", "localDb", "remote"],
+              "description": "Kind of source to attach."
+            },
+            "path": {
+              "type": "string",
+              "description": "File path for kind 'dataFile' or 'localDb'."
+            },
+            "connection": {
+              "type": "string",
+              "description": "DripDB connection name, id, or dripdb:// URI for kind 'remote'."
+            },
+            "alias": {
+              "type": "string",
+              "description": "Optional catalog/view alias to use in SQL."
+            }
+          },
+          "required": ["kind"]
+        }
+      },
+      {
+        "name": "dripview_run_query",
+        "toolReferenceName": "dripviewQuery",
+        "canBeReferencedInPrompt": true,
+        "displayName": "Run Read-Only SQL in DripView",
+        "userDescription": "Execute a read-only SQL query in the active DripView tab and update the grid",
+        "modelDescription": "Execute a single read-only SQL query in the active DripView tab, updating the SQL editor and data grid live. Use DuckDB SQL when engineKind is 'duckdb' (the default for all files, local DBs, and attached sources) or native MySQL/PostgreSQL SQL when engineKind is 'native' (avoiding DuckDB-only syntax like SUMMARIZE/QUALIFY/EXCLUDE). Multi-statement batches, writes/DDL, ATTACH, COPY, CALL, and *_query pass-through functions are blocked. Returns columns, total row count, preview rows, or any SQL error so you can fix and retry.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "sql": {
+              "type": "string",
+              "description": "Single read-only DuckDB SQL query (or native dialect SQL if engineKind is 'native') using exact tableRef names from dripview_get_active_context or dripview_attach_source."
+            },
+            "previewRows": {
+              "type": "number",
+              "description": "Maximum number of preview rows to return to the model (default 15, max 50)."
+            }
+          },
+          "required": ["sql"]
+        }
       }
     ],
     "menus": {

@@ -67,6 +67,7 @@ let hasSnapshot = false;
 const $ = (id: string) => document.getElementById(id)!;
 const tableList = $("table-list");
 const runBtn = $("run-btn");
+const askAiBtn = $("ask-ai-btn") as HTMLButtonElement;
 const csvBtn = $("csv-btn") as HTMLButtonElement;
 const jsonBtn = $("json-btn") as HTMLButtonElement;
 const historyBtn = $("history-btn");
@@ -135,6 +136,7 @@ bridge.onMessage((msg: WebviewIncomingMessage) => {
   switch (msg.type) {
     case "capabilities":
       hasDripGrep = msg.hasDripGrep;
+      askAiBtn.style.display = msg.hasAiChat ? "" : "none";
       break;
     case "schemaLoaded":
       schemaTables = msg.schema.tables;
@@ -166,6 +168,9 @@ bridge.onMessage((msg: WebviewIncomingMessage) => {
 
 // ─── Event listeners ───
 runBtn.addEventListener("click", runQuery);
+askAiBtn.addEventListener("click", () => {
+  bridge.postMessage({ type: "openAiChat" });
+});
 csvBtn.addEventListener("click", (e) => {
   e.stopPropagation();
   actionsDropdown.style.display = "none";
@@ -680,6 +685,13 @@ function renderResult(result: QueryResultMsg): void {
   if (result.sortColumn !== undefined) sortColumn = result.sortColumn || null;
   if (result.sortDir) sortDir = result.sortDir as SortDir;
   if (result.executedSql) {
+    if (builderMode) {
+      builderMode = false;
+      sqlModeBtn.classList.add("active");
+      builderModeBtn.classList.remove("active");
+      queryEditorWrapper.style.display = "";
+      queryBuilder.style.display = "none";
+    }
     editor.setValue(result.executedSql);
     lastExecutedSql = result.executedSql;
   }

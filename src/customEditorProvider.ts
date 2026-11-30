@@ -47,7 +47,14 @@ export class DripViewEditorProvider
     const registryEntry = { panel: webviewPanel, session };
     sessionRegistry.register(document.uri, registryEntry);
 
+    const viewStateSub = webviewPanel.onDidChangeViewState((e) => {
+      if (e.webviewPanel.active) {
+        sessionRegistry.markFocused(registryEntry);
+      }
+    });
+
     webviewPanel.onDidDispose(() => {
+      viewStateSub.dispose();
       sessionRegistry.unregister(document.uri, registryEntry);
       session.dispose();
     });

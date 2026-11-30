@@ -1,4 +1,10 @@
 import * as path from "path";
+import type {
+  AiAttachSourceInput,
+  AiAttachSourceResult,
+  AiRunQueryResult,
+  AiSessionContext,
+} from "./aiTypes";
 import type { DeepLinkTarget } from "./shared/types";
 
 export interface SessionUriLike {
@@ -16,6 +22,15 @@ export interface SessionPanelLike {
 export interface SessionTargetLike {
   applyTarget(target: DeepLinkTarget): Promise<void>;
   promptAttachDatabase?(): Promise<void>;
+  getAiContext?(opts?: {
+    includeSampleRows?: boolean;
+    maxSampleRows?: number;
+  }): Promise<AiSessionContext>;
+  aiAttachSource?(input: AiAttachSourceInput): Promise<AiAttachSourceResult>;
+  aiRunQuery?(
+    sql: string,
+    opts?: { previewRows?: number }
+  ): Promise<AiRunQueryResult>;
 }
 
 export interface RegisteredSession {
@@ -38,6 +53,15 @@ export function uriSessionKey(
 
 export class SessionRegistry {
   private readonly entries = new Map<string, RegisteredSession[]>();
+  private lastFocused: RegisteredSession | undefined;
+
+  private isRegistered(entry: RegisteredSession | undefined): entry is RegisteredSession {
+    if (!entry) return false;
+    for (const list of this.entries.values()) {
+      if (list.includes(entry)) return true;
+    }
+    return false;
+  }
 
   register(uri: SessionUriLike, entry: RegisteredSession): void {
     const key = uriSessionKey(uri);
@@ -45,6 +69,9 @@ export class SessionRegistry {
     if (!list.includes(entry)) {
       list.push(entry);
       this.entries.set(key, list);
+    }
+    if (entry.panel.active === true || !this.lastFocused) {
+      this.lastFocused = entry;
     }
   }
 
@@ -58,6 +85,33 @@ export class SessionRegistry {
     } else {
       this.entries.set(key, filtered);
     }
+    if (this.lastFocused === entry) {
+      this.lastFocused = undefined;
+    }
+  }
+
+  markFocused(entry: RegisteredSession): void {
+    if (this.isRegistered(entry)) {
+      this.lastFocused = entry;
+    }
+  }
+
+  markFocusedBySession(session: SessionTargetLike): void {
+    for (const list of this.entries.values()) {
+      const match = list.find((e) => e.session === session);
+      if (match) {
+        this.lastFocused = match;
+        return;
+      }
+    }
+  }
+
+  list(): RegisteredSession[] {
+    const all: RegisteredSession[] = [];
+    for (const list of this.entries.values()) {
+      all.push(...list);
+    }
+    return all;
   }
 
   get(uri: SessionUriLike): RegisteredSession | undefined {
@@ -70,9 +124,16 @@ export class SessionRegistry {
   }
 
   getActive(): RegisteredSession | undefined {
+    if (this.isRegistered(this.lastFocused) && this.lastFocused.panel.active === true) {
+      return this.lastFocused;
+    }
     let firstVisible: RegisteredSession | undefined;
+    let firstAny: RegisteredSession | undefined;
     for (const list of this.entries.values()) {
       for (const entry of list) {
+        if (!firstAny) {
+          firstAny = entry;
+        }
         if (entry.panel.active === true) {
           return entry;
         }
@@ -81,7 +142,19 @@ export class SessionRegistry {
         }
       }
     }
-    return firstVisible;
+    if (
+      this.isRegistered(this.lastFocused) &&
+      this.lastFocused.panel.visible === true
+    ) {
+      return this.lastFocused;
+    }
+    if (firstVisible) {
+      return firstVisible;
+    }
+    if (this.isRegistered(this.lastFocused)) {
+      return this.lastFocused;
+    }
+    return firstAny;
   }
 
   size(): number {

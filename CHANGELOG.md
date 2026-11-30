@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Multi-page charts & full-table Snapshot / Compare (Batch 5):**
+  - Charts (`Bar`, `Line`, `Scatter`) now fetch up to `2,000` rows across pages from the extension host, preserve selected chart type and X/Y columns across Table ↔ Chart toggles, skip/break cleanly on `NULL` or non-numeric values (instead of plotting them as `0`), and auto-resize via `ResizeObserver`.
+  - **Snapshot** & **Compare** now store untruncated datasets on the extension host across full tables or query results (up to `dripview.maxQueryRows`), distinguish `NULL` vs `""`, render `old → new` in changed cells, paginate large diffs, and include an **Only changes** filter.
 - **Layout, resizing, pagination & query control upgrades (Batch 4):**
   - Added a drag handle under the SQL editor (double-click to reset), a collapsible & resizable Schema sidebar with a live table/column quick filter, and a single merged workspace/status/view bar.
   - Added horizontal sticky `#` row numbers, persistent manual column widths across paging/sorting, and double-click column resize handle to auto-fit width.

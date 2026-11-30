@@ -47,15 +47,15 @@ Tracked improvements and architectural follow-ups for **DripView** (`dripgrep.dr
 - [x] **Pagination upgrades:** Added First / Last buttons, jump-to-page input, and configurable page size (`50 / 100 / 500`).
 - [x] **Configurable custom-SQL row cap (`dripview.maxQueryRows`):** Added VS Code setting (default `10000`, range `100`–`1000000`) for in-memory custom SQL buffering (table browsing and `COPY (...)` exports remain uncapped).
 
-## Batch 5 — Charts & Full-Table Snapshot / Compare
+## Batch 5 — Charts & Full-Table Snapshot / Compare (Done)
 
-- [ ] **Charts fixes:**
-  - Plot beyond the current 100-row page (up to ~2,000 rows from `activeResult` or host query).
-  - Preserve chosen chart type and X/Y axis columns across Table ↔ Chart toggles.
-  - Skip/handle `NULL` values properly instead of coercing them to `0`, and re-render on container resize.
-- [ ] **Full-table Snapshot & Compare:**
-  - Store snapshots and compute diffs on the extension host across the full table/result (up to 10,000 untruncated rows) with pagination.
-  - Distinguish `NULL` vs `""`, and show `old → new` in changed cells.
+- [x] **Charts fixes:**
+  - Plot beyond the current 100-row page (up to `2,000` rows from `activeResult` or host query via `getChartData`).
+  - Preserve chosen chart type and X/Y axis columns by column name across Table ↔ Chart toggles and re-queries.
+  - Skip/handle `NULL` values properly (`parseChartNumber`, line gaps instead of dropping to `0`, empty-state message when no numeric values) and re-render on container resize (`ResizeObserver`).
+- [x] **Full-table Snapshot & Compare:**
+  - Store snapshots and compute diffs on the extension host across the full table/result (up to `dripview.maxQueryRows` untruncated rows) with pagination and an **Only changes** filter.
+  - Strictly distinguish `NULL` vs `""`, and show `old → new` in changed cells.
 
 ## Longer-Term Refactoring & Future Features
 

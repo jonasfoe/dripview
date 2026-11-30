@@ -24,20 +24,28 @@ import type {
 import { quoteIdent, quoteTableRef, stripDataExtension } from "./duckdbProvider";
 import {
   ATTACHABLE_DATA_EXTENSIONS,
+  CHART_MAX_ROWS,
   DATABASE_FILE_EXTENSIONS,
   MAX_QUERY_ROWS,
   PAGE_SIZE,
+  computeTableDiff,
   formatRangeAsTsv,
   normalizePageSize,
   normalizeSqlForCopy,
   resolveSchemaTargetMode,
   sortRowsByColumn,
+  truncateDiffCell,
   truncatePageRows,
+  type ChartDataMsg,
   type ColumnInfo,
   type DeepLinkTarget,
+  type DiffResultMsg,
+  type DiffRow,
+  type DiffSummary,
   type ExtensionMessage,
   type QueryResultMsg,
   type SchemaInfo,
+  type SnapshotSavedMsg,
   type SortDir,
 } from "./shared/types";
 
@@ -74,6 +82,25 @@ export class DripViewSession implements vscode.Disposable {
   } | null = null;
   private nextResultId = 1;
   private currentPageSize = PAGE_SIZE;
+  private snapshot: {
+    columns: ColumnInfo[];
+    rows: unknown[][];
+    totalRows: number;
+    truncated: boolean;
+    label: string;
+  } | null = null;
+  private activeDiff: {
+    columns: ColumnInfo[];
+    allRows: DiffRow[];
+    changedOnlyRows: DiffRow[];
+    summary: DiffSummary;
+    snapshotLabel: string;
+    currentLabel: string;
+    snapshotTruncated: boolean;
+    currentTruncated: boolean;
+    onlyChanges: boolean;
+    page: number;
+  } | null = null;
 
   private getMaxQueryRows(): number {
     const raw = vscode.workspace
@@ -110,6 +137,8 @@ export class DripViewSession implements vscode.Disposable {
     this.initError = null;
     this.lastExecutedSql = undefined;
     this.attachedSourceAliases.clear();
+    this.snapshot = null;
+    this.activeDiff = null;
     try {
       this.provider?.dispose();
       this.provider = await createProviderForUri(this.sourceUri);
@@ -213,6 +242,7 @@ export class DripViewSession implements vscode.Disposable {
       this.lastExecutedSql = opts.exportSql ?? opts.executedSql;
     }
 
+    this.activeDiff = null;
     this.activeResult = {
       id,
       columns: result.columns,
@@ -293,6 +323,143 @@ export class DripViewSession implements vscode.Disposable {
       exportSql: canExport ? this.activeResult.exportSql : undefined,
       canExport,
     });
+  }
+
+  private async collectActiveDatasetRows(limit: number): Promise<{
+    resultId: number;
+    columns: ColumnInfo[];
+    rows: unknown[][];
+    totalRows: number;
+    truncated: boolean;
+    label: string;
+  } | null> {
+    if (!this.activeResult || !this.provider) return null;
+    const active = this.activeResult;
+    const label =
+      active.table ??
+      (active.contextTable
+        ? `query (${active.contextTable})`
+        : "query result");
+
+    if (active.hostPaginated) {
+      const rows = active.rows.slice(0, limit);
+      const truncated = Boolean(active.truncated || active.rows.length > limit);
+      return {
+        resultId: active.id,
+        columns: active.columns,
+        rows,
+        totalRows: active.totalRows,
+        truncated,
+        label,
+      };
+    }
+
+    if (active.page === 0 && active.totalRows <= active.rows.length) {
+      const rows = active.rows.slice(0, limit);
+      const truncated = active.rows.length > limit;
+      return {
+        resultId: active.id,
+        columns: active.columns,
+        rows,
+        totalRows: active.totalRows,
+        truncated,
+        label,
+      };
+    }
+
+    if (this.provider.engineKind === "duckdb" && active.table) {
+      const quotedTable = quoteTableRef(
+        active.table,
+        this.cachedSchema?.tables
+      );
+      const orderClause = active.sortColumn
+        ? ` ORDER BY ${quoteIdent(active.sortColumn)} ${active.sortDir === "DESC" ? "DESC" : "ASC"}`
+        : "";
+      const res = await this.provider.runQuery(
+        `SELECT * FROM ${quotedTable}${orderClause}`,
+        limit
+      );
+      const truncated = Boolean(
+        res.truncated || active.totalRows > res.rows.length
+      );
+      return {
+        resultId: active.id,
+        columns: res.columns.length > 0 ? res.columns : active.columns,
+        rows: res.rows,
+        totalRows: active.totalRows,
+        truncated,
+        label,
+      };
+    }
+
+    if (active.table) {
+      const fetchSize = Math.min(limit, 1000);
+      const res = await this.provider.getTableData(
+        active.table,
+        0,
+        active.sortColumn,
+        active.sortDir,
+        undefined,
+        fetchSize
+      );
+      return {
+        resultId: active.id,
+        columns: res.columns.length > 0 ? res.columns : active.columns,
+        rows: res.rows,
+        totalRows: res.totalRows,
+        truncated: res.totalRows > res.rows.length,
+        label,
+      };
+    }
+
+    return {
+      resultId: active.id,
+      columns: active.columns,
+      rows: active.rows.slice(0, limit),
+      totalRows: active.totalRows,
+      truncated: active.rows.length > limit,
+      label,
+    };
+  }
+
+  private async postDiffPage(requestedPage: number): Promise<void> {
+    if (!this.activeDiff) return;
+    const diff = this.activeDiff;
+    const sourceRows = diff.onlyChanges ? diff.changedOnlyRows : diff.allRows;
+    const pageSize = this.currentPageSize;
+    const totalRows = sourceRows.length;
+    const totalPages = Math.max(1, Math.ceil(totalRows / pageSize));
+    const page = Math.max(0, Math.min(requestedPage, totalPages - 1));
+    diff.page = page;
+    const start = page * pageSize;
+    const pageRows: DiffRow[] = sourceRows
+      .slice(start, start + pageSize)
+      .map((dr) => ({
+        rowIndex: dr.rowIndex,
+        status: dr.status,
+        cells: dr.cells.map((cell) => truncateDiffCell(cell)),
+        changedCells: dr.changedCells?.map((cc) => ({
+          col: cc.col,
+          oldVal: truncateDiffCell(cc.oldVal),
+          newVal: truncateDiffCell(cc.newVal),
+        })),
+      }));
+
+    const msg: DiffResultMsg = {
+      type: "diffResult",
+      columns: diff.columns,
+      rows: pageRows,
+      totalRows,
+      page,
+      pageSize,
+      summary: diff.summary,
+      snapshotLabel: diff.snapshotLabel,
+      currentLabel: diff.currentLabel,
+      snapshotTruncated: diff.snapshotTruncated,
+      currentTruncated: diff.currentTruncated,
+      onlyChanges: diff.onlyChanges,
+    };
+    await this.webview.postMessage(msg);
   }
 
   async applyTarget(target: DeepLinkTarget): Promise<void> {
@@ -511,6 +678,7 @@ export class DripViewSession implements vscode.Disposable {
               : null;
           if (msg.type === "refresh") {
             this.activeResult = null;
+            this.activeDiff = null;
             this.attachedSourceAliases.clear();
             await this.provider.reconnect();
           }
@@ -898,6 +1066,108 @@ export class DripViewSession implements vscode.Disposable {
                 ? `Copied ${rowCount}×${colCount} cells + headers as TSV`
                 : `Copied ${rowCount}×${colCount} cells as TSV`;
           await this.webview.postMessage({ type: "copied", message });
+          break;
+        }
+        case "getChartData": {
+          if (!this.activeResult || !this.provider) break;
+          if (
+            msg.resultId !== undefined &&
+            this.activeResult.id !== msg.resultId
+          ) {
+            break;
+          }
+          const resultId = this.activeResult.id;
+          const dataset = await this.collectActiveDatasetRows(CHART_MAX_ROWS);
+          if (!dataset || this.activeResult?.id !== resultId) break;
+          const { rows: wireRows } = truncatePageRows(dataset.rows, 200);
+          const chartMsg: ChartDataMsg = {
+            type: "chartData",
+            resultId: dataset.resultId,
+            columns: dataset.columns,
+            rows: wireRows,
+            totalRows: dataset.totalRows,
+            truncated: dataset.truncated,
+          };
+          await this.webview.postMessage(chartMsg);
+          break;
+        }
+        case "takeSnapshot": {
+          if (!this.activeResult || !this.provider) break;
+          if (
+            msg.resultId !== undefined &&
+            this.activeResult.id !== msg.resultId
+          ) {
+            break;
+          }
+          const resultId = this.activeResult.id;
+          const dataset = await this.collectActiveDatasetRows(
+            this.getMaxQueryRows()
+          );
+          if (!dataset || this.activeResult?.id !== resultId) break;
+          this.snapshot = {
+            columns: dataset.columns,
+            rows: dataset.rows,
+            totalRows: dataset.totalRows,
+            truncated: dataset.truncated,
+            label: dataset.label,
+          };
+          const snapMsg: SnapshotSavedMsg = {
+            type: "snapshotSaved",
+            rowCount: dataset.rows.length,
+            colCount: dataset.columns.length,
+            label: dataset.label,
+            truncated: dataset.truncated,
+          };
+          await this.webview.postMessage(snapMsg);
+          break;
+        }
+        case "compareSnapshot": {
+          if (!this.activeResult || !this.provider || !this.snapshot) break;
+          if (
+            msg.resultId !== undefined &&
+            this.activeResult.id !== msg.resultId
+          ) {
+            break;
+          }
+          const resultId = this.activeResult.id;
+          const current = await this.collectActiveDatasetRows(
+            this.getMaxQueryRows()
+          );
+          if (!current || this.activeResult?.id !== resultId || !this.snapshot) {
+            break;
+          }
+          const diff = computeTableDiff(
+            this.snapshot.columns,
+            this.snapshot.rows,
+            current.columns,
+            current.rows
+          );
+          this.activeDiff = {
+            columns: diff.columns,
+            allRows: diff.rows,
+            changedOnlyRows: diff.rows.filter((r) => r.status !== "unchanged"),
+            summary: diff.summary,
+            snapshotLabel: this.snapshot.label,
+            currentLabel: current.label,
+            snapshotTruncated: this.snapshot.truncated,
+            currentTruncated: current.truncated,
+            onlyChanges: Boolean(msg.onlyChanges),
+            page: 0,
+          };
+          await this.postDiffPage(0);
+          break;
+        }
+        case "getDiffPage": {
+          if (!this.activeDiff) break;
+          if (typeof msg.pageSize === "number") {
+            this.currentPageSize = normalizePageSize(msg.pageSize);
+          }
+          if (typeof msg.onlyChanges === "boolean") {
+            this.activeDiff.onlyChanges = msg.onlyChanges;
+          }
+          const requested =
+            typeof msg.page === "number" ? Math.floor(msg.page) : 0;
+          await this.postDiffPage(requested);
           break;
         }
         case "summarize": {
@@ -1464,6 +1734,8 @@ export class DripViewSession implements vscode.Disposable {
 
   dispose(): void {
     this.activeResult = null;
+    this.snapshot = null;
+    this.activeDiff = null;
     this.attachedSourceAliases.clear();
     this.provider?.dispose();
     for (const d of this.disposables) {

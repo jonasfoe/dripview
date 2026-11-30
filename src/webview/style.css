@@ -1247,11 +1247,28 @@ body.vscode-high-contrast-light .btn-ai {
 .diff-summary {
   display: flex;
   align-items: center;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 8px 12px;
   padding: 6px 14px;
   border-bottom: 1px solid var(--vscode-panel-border, transparent);
   font-size: 12px;
   flex-shrink: 0;
+}
+
+.diff-meta {
+  color: var(--vscode-descriptionForeground);
+  font-size: 11px;
+}
+
+.diff-filter-toggle {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--vscode-foreground);
+  cursor: pointer;
+  user-select: none;
 }
 
 .diff-stat {
@@ -1316,7 +1333,33 @@ body.vscode-high-contrast-light .btn-ai {
 
 .diff-cell-changed {
   background: rgba(204, 167, 0, 0.2) !important;
+  font-weight: 500;
+}
+
+.diff-old {
+  color: var(--vscode-charts-red, #f14c4c);
+  text-decoration: line-through;
+  opacity: 0.85;
+}
+
+.diff-arrow {
+  color: var(--vscode-descriptionForeground);
+  font-weight: 400;
+}
+
+.diff-new {
+  color: var(--vscode-charts-green, #89d185);
   font-weight: 600;
+}
+
+.diff-null {
+  font-style: italic;
+  opacity: 0.75;
+}
+
+.diff-empty-str {
+  font-family: var(--vscode-editor-font-family, monospace);
+  opacity: 0.75;
 }
 
 /* ─── Deep-link Match Highlights ─── */

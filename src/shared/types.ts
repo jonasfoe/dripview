@@ -27,6 +27,8 @@ export const PAGE_SIZE = 100;
 export const PAGE_SIZE_OPTIONS = [50, 100, 500] as const;
 export const MAX_QUERY_ROWS = 10_000;
 export const MAX_GRID_CELL_CHARS = 1_000;
+export const CHART_MAX_ROWS = 2_000;
+export const MAX_DIFF_CELL_CHARS = 300;
 
 export function normalizePageSize(n?: number): number {
   if (typeof n !== "number" || !Number.isFinite(n) || n <= 0) {
@@ -503,6 +505,139 @@ export function computeSelectionStats(
   };
 }
 
+export function parseChartNumber(value: unknown): number | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? value : null;
+  }
+  if (typeof value === "bigint") {
+    const n = Number(value);
+    return Number.isFinite(n) ? n : null;
+  }
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!trimmed) return null;
+    const n = Number(trimmed);
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
+}
+
+export type DiffRowStatus = "added" | "removed" | "changed" | "unchanged";
+
+export interface DiffChangedCell {
+  col: number;
+  oldVal: unknown;
+  newVal: unknown;
+}
+
+export interface DiffRow {
+  rowIndex: number;
+  status: DiffRowStatus;
+  cells: unknown[];
+  changedCells?: DiffChangedCell[];
+}
+
+export interface DiffSummary {
+  added: number;
+  removed: number;
+  changed: number;
+  unchanged: number;
+}
+
+export interface TableDiffResult {
+  columns: ColumnInfo[];
+  rows: DiffRow[];
+  summary: DiffSummary;
+}
+
+function diffValuesEqual(a: unknown, b: unknown): boolean {
+  const aNull = a === null || a === undefined;
+  const bNull = b === null || b === undefined;
+  if (aNull || bNull) return aNull && bNull;
+  if (typeof a === typeof b) return a === b;
+  return String(a) === String(b);
+}
+
+export function truncateDiffCell(
+  value: unknown,
+  maxChars = MAX_DIFF_CELL_CHARS
+): unknown {
+  if (typeof value === "string" && value.length > maxChars) {
+    return value.slice(0, maxChars) + "…";
+  }
+  return value;
+}
+
+export function computeTableDiff(
+  snapCols: readonly ColumnInfo[],
+  snapRows: readonly unknown[][],
+  currCols: readonly ColumnInfo[],
+  currRows: readonly unknown[][]
+): TableDiffResult {
+  const columns =
+    currCols.length > 0 ? [...currCols] : [...snapCols];
+  if (snapCols.length > columns.length) {
+    columns.push(...snapCols.slice(columns.length));
+  }
+
+  let added = 0;
+  let removed = 0;
+  let changed = 0;
+  let unchanged = 0;
+  const rows: DiffRow[] = [];
+  const maxRows = Math.max(snapRows.length, currRows.length);
+
+  for (let i = 0; i < maxRows; i++) {
+    const snapRow = snapRows[i] as unknown[] | undefined;
+    const currRow = currRows[i] as unknown[] | undefined;
+
+    if (!snapRow && currRow) {
+      added++;
+      rows.push({ rowIndex: i, status: "added", cells: currRow });
+    } else if (snapRow && !currRow) {
+      removed++;
+      rows.push({ rowIndex: i, status: "removed", cells: snapRow });
+    } else if (snapRow && currRow) {
+      const changedCells: DiffChangedCell[] = [];
+      const maxCells = Math.max(
+        snapRow.length,
+        currRow.length,
+        columns.length
+      );
+      for (let c = 0; c < maxCells; c++) {
+        const oldVal = snapRow[c];
+        const newVal = currRow[c];
+        if (!diffValuesEqual(oldVal, newVal)) {
+          changedCells.push({
+            col: c,
+            oldVal: oldVal === undefined ? null : oldVal,
+            newVal: newVal === undefined ? null : newVal,
+          });
+        }
+      }
+      if (changedCells.length > 0) {
+        changed++;
+        rows.push({
+          rowIndex: i,
+          status: "changed",
+          cells: currRow,
+          changedCells,
+        });
+      } else {
+        unchanged++;
+        rows.push({ rowIndex: i, status: "unchanged", cells: currRow });
+      }
+    }
+  }
+
+  return {
+    columns,
+    rows,
+    summary: { added, removed, changed, unchanged },
+  };
+}
+
 export interface ExtensionMessage {
   type: string;
   table?: string;
@@ -521,6 +656,7 @@ export interface ExtensionMessage {
   col?: number;
   range?: CellRange;
   includeHeaders?: boolean;
+  onlyChanges?: boolean;
 }
 
 export interface QueryResultMsg {
@@ -551,6 +687,38 @@ export interface CellValueMsg {
   row: number;
   col: number;
   value: string | null;
+}
+
+export interface ChartDataMsg {
+  type: "chartData";
+  resultId: number;
+  columns: ColumnInfo[];
+  rows: unknown[][];
+  totalRows: number;
+  truncated: boolean;
+}
+
+export interface SnapshotSavedMsg {
+  type: "snapshotSaved";
+  rowCount: number;
+  colCount: number;
+  label: string;
+  truncated: boolean;
+}
+
+export interface DiffResultMsg {
+  type: "diffResult";
+  columns: ColumnInfo[];
+  rows: DiffRow[];
+  totalRows: number;
+  page: number;
+  pageSize: number;
+  summary: DiffSummary;
+  snapshotLabel: string;
+  currentLabel: string;
+  snapshotTruncated: boolean;
+  currentTruncated: boolean;
+  onlyChanges: boolean;
 }
 
 export interface SchemaLoadedMsg {
@@ -595,6 +763,9 @@ export interface CapabilitiesMsg {
 export type WebviewIncomingMessage =
   | QueryResultMsg
   | CellValueMsg
+  | ChartDataMsg
+  | SnapshotSavedMsg
+  | DiffResultMsg
   | SchemaLoadedMsg
   | HistoryLoadedMsg
   | ErrorMsg

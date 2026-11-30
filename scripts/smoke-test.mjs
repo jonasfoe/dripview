@@ -522,12 +522,15 @@ async function main() {
     readXlsxSheetNames,
     buildSqliteImmutableUri,
     quoteTableRef,
+    CHART_MAX_ROWS,
     MAX_GRID_CELL_CHARS,
     computeSelectionStats,
+    computeTableDiff,
     formatRangeAsTsv,
     isNumericColumnType,
     normalizePageSize,
     normalizeSqlForCopy,
+    parseChartNumber,
     resolveSchemaTargetMode,
     sortRowsByColumn,
     truncatePageRows,
@@ -2201,6 +2204,181 @@ async function main() {
           assert.equal(afterCancelMsg.rows[0][0], 42);
 
           console.log("PASS Batch 4 (normalizePageSize, dynamic pageSize, maxQueryRows setting, cancelQuery)");
+        }
+
+        // 8k. Batch 5: parseChartNumber, computeTableDiff, getChartData (>100 rows), takeSnapshot, compareSnapshot & getDiffPage
+        {
+          // parseChartNumber edge cases
+          assert.equal(parseChartNumber(null), null);
+          assert.equal(parseChartNumber(undefined), null);
+          assert.equal(parseChartNumber(""), null);
+          assert.equal(parseChartNumber("   "), null);
+          assert.equal(parseChartNumber("abc"), null);
+          assert.equal(parseChartNumber(NaN), null);
+          assert.equal(parseChartNumber(Infinity), null);
+          assert.equal(parseChartNumber(0), 0);
+          assert.equal(parseChartNumber("0"), 0);
+          assert.equal(parseChartNumber("-12.5"), -12.5);
+          assert.equal(parseChartNumber(42n), 42);
+
+          // computeTableDiff edge cases (strict NULL vs "", old -> new, added/removed)
+          const diffCols = [
+            { name: "id", type: "INTEGER" },
+            { name: "note", type: "VARCHAR" },
+          ];
+          const unitDiff = computeTableDiff(
+            diffCols,
+            [
+              [1, null],
+              [2, ""],
+              [3, null],
+              [4, "alpha"],
+            ],
+            diffCols,
+            [
+              [1, ""],
+              [2, null],
+              [3, null],
+              [4, "NULL"],
+              [5, "extra"],
+            ]
+          );
+          assert.deepEqual(unitDiff.summary, {
+            added: 1,
+            removed: 0,
+            changed: 3,
+            unchanged: 1,
+          });
+          assert.deepEqual(unitDiff.rows[0].changedCells, [{ col: 1, oldVal: null, newVal: "" }]);
+          assert.deepEqual(unitDiff.rows[1].changedCells, [{ col: 1, oldVal: "", newVal: null }]);
+          assert.equal(unitDiff.rows[2].status, "unchanged");
+          assert.deepEqual(unitDiff.rows[3].changedCells, [{ col: 1, oldVal: "alpha", newVal: "NULL" }]);
+          assert.equal(unitDiff.rows[4].status, "added");
+
+          // Host getChartData returns >100 rows on custom SQL and preserves activeResult pagination
+          assert.ok(CHART_MAX_ROWS >= 2000);
+          await webviewMessageHandler({
+            type: "runQuery",
+            sql: "SELECT i AS id, (i * 2) AS val FROM range(1, 251) t(i)",
+          });
+          const chartQueryMsg = postedMessages[postedMessages.length - 1];
+          assert.equal(chartQueryMsg.rows.length, 100);
+          await webviewMessageHandler({
+            type: "getChartData",
+            resultId: chartQueryMsg.resultId,
+          });
+          const chartDataMsg = postedMessages[postedMessages.length - 1];
+          assert.equal(chartDataMsg.type, "chartData");
+          assert.equal(chartDataMsg.rows.length, 250);
+          assert.equal(chartDataMsg.totalRows, 250);
+          assert.equal(chartDataMsg.truncated, false);
+          await webviewMessageHandler({
+            type: "getQueryPage",
+            resultId: chartQueryMsg.resultId,
+            page: 1,
+          });
+          const afterChartPageMsg = postedMessages[postedMessages.length - 1];
+          assert.equal(afterChartPageMsg.page, 1);
+          assert.equal(afterChartPageMsg.rows[0][0], 101);
+
+          // Host getChartData returns >100 rows in table-browse mode (attached 250-row CSV)
+          const bigCsvPath = join(aiDir, "big_chart_source.csv");
+          const csvLines = ["id,metric"];
+          for (let i = 1; i <= 250; i++) {
+            csvLines.push(`${i},${i * 3}`);
+          }
+          writeFileSync(bigCsvPath, csvLines.join("\n") + "\n", "utf8");
+          const attachRes = await session.aiAttachSource({
+            kind: "dataFile",
+            path: bigCsvPath,
+          });
+          const attachedTable = attachRes.allTables.find((t) =>
+            t.name.includes("big_chart_source")
+          );
+          assert.ok(attachedTable, "250-row CSV should be attached in schema");
+          await webviewMessageHandler({
+            type: "selectTable",
+            table: attachedTable.name,
+            page: 0,
+            pageSize: 100,
+          });
+          const tableBrowseMsg = postedMessages[postedMessages.length - 1];
+          assert.equal(tableBrowseMsg.rows.length, 100);
+          assert.equal(tableBrowseMsg.totalRows, 250);
+          await webviewMessageHandler({
+            type: "getChartData",
+            resultId: tableBrowseMsg.resultId,
+          });
+          const tableChartMsg = postedMessages[postedMessages.length - 1];
+          assert.equal(tableChartMsg.type, "chartData");
+          assert.equal(tableChartMsg.rows.length, 250);
+          assert.equal(tableChartMsg.truncated, false);
+
+          // Full-table untruncated Snapshot + Compare + getDiffPage across queries
+          const sharedPrefix = "M".repeat(MAX_GRID_CELL_CHARS + 20);
+          await webviewMessageHandler({
+            type: "runQuery",
+            sql: `SELECT i AS id, CASE WHEN i = 150 THEN NULL ELSE '' END AS empty_or_null, CASE WHEN i = 180 THEN '${sharedPrefix}_OLD' ELSE 'ok' END AS payload FROM range(1, 251) t(i)`,
+          });
+          const snapQueryMsg = postedMessages[postedMessages.length - 1];
+          await webviewMessageHandler({
+            type: "takeSnapshot",
+            resultId: snapQueryMsg.resultId,
+          });
+          const snapSavedMsg = postedMessages[postedMessages.length - 1];
+          assert.equal(snapSavedMsg.type, "snapshotSaved");
+          assert.equal(snapSavedMsg.rowCount, 250);
+          assert.equal(snapSavedMsg.truncated, false);
+
+          await webviewMessageHandler({
+            type: "runQuery",
+            sql: `SELECT i AS id, CASE WHEN i = 150 THEN '' ELSE '' END AS empty_or_null, CASE WHEN i = 180 THEN '${sharedPrefix}_NEW' ELSE 'ok' END AS payload FROM range(1, 256) t(i)`,
+          });
+          const currQueryMsg = postedMessages[postedMessages.length - 1];
+          await webviewMessageHandler({
+            type: "compareSnapshot",
+            resultId: currQueryMsg.resultId,
+          });
+          const diffPage0 = postedMessages[postedMessages.length - 1];
+          assert.equal(diffPage0.type, "diffResult");
+          assert.deepEqual(diffPage0.summary, {
+            added: 5,
+            removed: 0,
+            changed: 2,
+            unchanged: 248,
+          });
+          assert.equal(diffPage0.page, 0);
+          assert.equal(diffPage0.totalRows, 255);
+          assert.equal(diffPage0.rows.length, 100);
+
+          await webviewMessageHandler({
+            type: "getDiffPage",
+            page: 1,
+          });
+          const diffPage1 = postedMessages[postedMessages.length - 1];
+          assert.equal(diffPage1.page, 1);
+          const row150 = diffPage1.rows.find((r) => r.rowIndex === 149);
+          assert.ok(row150 && row150.status === "changed");
+          assert.deepEqual(row150.changedCells, [
+            { col: 1, oldVal: null, newVal: "" },
+          ]);
+          const row180 = diffPage1.rows.find((r) => r.rowIndex === 179);
+          assert.ok(
+            row180 && row180.status === "changed",
+            "host diff must detect differences past MAX_GRID_CELL_CHARS wire truncation"
+          );
+
+          await webviewMessageHandler({
+            type: "getDiffPage",
+            page: 0,
+            onlyChanges: true,
+          });
+          const diffOnlyChanged = postedMessages[postedMessages.length - 1];
+          assert.equal(diffOnlyChanged.onlyChanges, true);
+          assert.equal(diffOnlyChanged.totalRows, 7);
+          assert.equal(diffOnlyChanged.rows.length, 7);
+
+          console.log("PASS Batch 5 (parseChartNumber, computeTableDiff, host getChartData, untruncated Snapshot/Compare & paginated diff)");
         }
       } finally {
         aiSessionRegistry.unregister(tracksUri, regEntry);

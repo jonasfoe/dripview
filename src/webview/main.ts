@@ -6,11 +6,15 @@ import {
   computeSelectionStats,
   isNumericColumnType,
   normalizeSqlForCopy,
+  parseChartNumber,
   type CellRange,
   type CellValueMsg,
+  type ChartDataMsg,
   type ColumnInfo,
+  type DiffResultMsg,
   type QueryResultMsg,
   type SchemaTable,
+  type SnapshotSavedMsg,
   type WebviewIncomingMessage,
   type SortDir,
 } from "../shared/types";
@@ -65,11 +69,24 @@ let activeView: "table" | "chart" | "diff" = "table";
 let chartType: "bar" | "line" | "scatter" = "bar";
 let chartXCol = 0;
 let chartYCol = 1;
+let chartXColName: string | null = null;
+let chartYColName: string | null = null;
+let chartDataKey: string | null = null;
+let chartRows: unknown[][] = [];
+let chartTotalRows = 0;
+let chartTruncated = false;
+let chartLoading = false;
+let chartResizeLastWidth = 0;
+let chartResizeRaf: number | null = null;
 
 // ─── Diff State ───
-let snapshotColumns: ColumnInfo[] = [];
-let snapshotRows: unknown[][] = [];
 let hasSnapshot = false;
+let diffState: {
+  totalRows: number;
+  page: number;
+  pageSize: number;
+  onlyChanges: boolean;
+} | null = null;
 
 // ─── Elements ───
 const $ = (id: string) => document.getElementById(id)!;
@@ -156,6 +173,16 @@ bridge.onMessage((msg: WebviewIncomingMessage) => {
     case "queryResult":
       renderResult(msg);
       hideLoading();
+      break;
+    case "chartData":
+      handleChartData(msg);
+      break;
+    case "snapshotSaved":
+      handleSnapshotSaved(msg);
+      break;
+    case "diffResult":
+      hideLoading();
+      renderDiffResult(msg);
       break;
     case "cellValue":
       handleCellValueResponse(msg);
@@ -493,13 +520,32 @@ chartTypeSelect.addEventListener("change", () => {
   renderChart();
 });
 chartXColSelect.addEventListener("change", () => {
-  chartXCol = parseInt(chartXColSelect.value);
+  chartXCol = parseInt(chartXColSelect.value, 10);
+  chartXColName = currentColumns[chartXCol]?.name ?? null;
   renderChart();
 });
 chartYColSelect.addEventListener("change", () => {
-  chartYCol = parseInt(chartYColSelect.value);
+  chartYCol = parseInt(chartYColSelect.value, 10);
+  chartYColName = currentColumns[chartYCol]?.name ?? null;
   renderChart();
 });
+
+if (typeof ResizeObserver !== "undefined") {
+  const chartResizeObserver = new ResizeObserver((entries) => {
+    if (activeView !== "chart") return;
+    const width = Math.round(entries[0]?.contentRect.width ?? chartCanvas.clientWidth);
+    if (Math.abs(width - chartResizeLastWidth) < 4) return;
+    chartResizeLastWidth = width;
+    if (chartResizeRaf !== null) cancelAnimationFrame(chartResizeRaf);
+    chartResizeRaf = requestAnimationFrame(() => {
+      chartResizeRaf = null;
+      if (activeView === "chart" && !chartLoading) {
+        renderChart();
+      }
+    });
+  });
+  chartResizeObserver.observe(chartCanvas);
+}
 
 // ─── Core functions ───
 
@@ -831,6 +877,7 @@ function renderResult(result: QueryResultMsg): void {
 
   currentColumns = result.columns ?? [];
   currentRows = result.rows ?? [];
+  diffState = null;
   if (typeof result.pageSize === "number" && result.pageSize > 0) {
     currentPageSize = result.pageSize;
   }
@@ -963,7 +1010,7 @@ function renderResult(result: QueryResultMsg): void {
     chartPanel.style.display = "flex";
     diffPanel.style.display = "none";
     populateChartControls();
-    renderChart();
+    ensureChartData();
   } else if (activeView === "diff") {
     activeView = "table";
     tableViewBtn.classList.add("active");
@@ -1067,6 +1114,10 @@ function renderGrid(): void {
 }
 
 function shouldShowPagination(): boolean {
+  if (activeView === "diff" && diffState) {
+    const pages = Math.max(1, Math.ceil(diffState.totalRows / diffState.pageSize));
+    return pages > 1 || diffState.totalRows > PAGE_SIZE_OPTIONS[0];
+  }
   const canPaginate = Boolean(currentTable) || currentResultId !== null;
   return (
     activeView === "table" &&
@@ -1080,27 +1131,45 @@ function renderPagination(): void {
     pagination.style.display = "none";
     return;
   }
+  const isDiff = activeView === "diff" && diffState !== null;
+  const viewPageSize = isDiff ? diffState!.pageSize : currentPageSize;
+  const viewTotalRows = isDiff ? diffState!.totalRows : totalRows;
+  const viewTotalPages = Math.max(1, Math.ceil(viewTotalRows / viewPageSize));
+  let viewPage = Math.max(0, Math.min(isDiff ? diffState!.page : currentPage, viewTotalPages - 1));
+
   pagination.style.display = "flex";
-  const start = currentPage * currentPageSize + 1;
-  const end = Math.min((currentPage + 1) * currentPageSize, totalRows);
+  const start = viewTotalRows === 0 ? 0 : viewPage * viewPageSize + 1;
+  const end = Math.min((viewPage + 1) * viewPageSize, viewTotalRows);
 
   const sizeOptions = PAGE_SIZE_OPTIONS.map(
     (sz) =>
-      `<option value="${sz}"${sz === currentPageSize ? " selected" : ""}>${sz} / page</option>`
+      `<option value="${sz}"${sz === viewPageSize ? " selected" : ""}>${sz} / page</option>`
   ).join("");
 
   pagination.innerHTML =
-    `<span class="pagination-info">Rows ${start.toLocaleString()} – ${end.toLocaleString()} of ${totalRows.toLocaleString()}</span>` +
+    `<span class="pagination-info">Rows ${start.toLocaleString()} – ${end.toLocaleString()} of ${viewTotalRows.toLocaleString()}</span>` +
     `<div class="pagination-controls">` +
     `<select class="page-size-select" id="page-size-select" title="Rows per page">${sizeOptions}</select>` +
-    `<button class="page-btn" id="first-btn" title="First page"${currentPage === 0 ? " disabled" : ""}>⟪</button>` +
-    `<button class="page-btn" id="prev-btn"${currentPage === 0 ? " disabled" : ""}>← Prev</button>` +
-    `<span class="page-indicator">Page <input type="number" class="page-jump-input" id="page-jump-input" min="1" max="${totalPages}" value="${currentPage + 1}" title="Jump to page"> of ${totalPages.toLocaleString()}</span>` +
-    `<button class="page-btn" id="next-btn"${currentPage >= totalPages - 1 ? " disabled" : ""}>Next →</button>` +
-    `<button class="page-btn" id="last-btn" title="Last page"${currentPage >= totalPages - 1 ? " disabled" : ""}>⟫</button>` +
+    `<button class="page-btn" id="first-btn" title="First page"${viewPage === 0 ? " disabled" : ""}>⟪</button>` +
+    `<button class="page-btn" id="prev-btn"${viewPage === 0 ? " disabled" : ""}>← Prev</button>` +
+    `<span class="page-indicator">Page <input type="number" class="page-jump-input" id="page-jump-input" min="1" max="${viewTotalPages}" value="${viewPage + 1}" title="Jump to page"> of ${viewTotalPages.toLocaleString()}</span>` +
+    `<button class="page-btn" id="next-btn"${viewPage >= viewTotalPages - 1 ? " disabled" : ""}>Next →</button>` +
+    `<button class="page-btn" id="last-btn" title="Last page"${viewPage >= viewTotalPages - 1 ? " disabled" : ""}>⟫</button>` +
     `</div>`;
 
-  const requestPage = () => {
+  const requestPage = (targetPage: number, targetSize = viewPageSize) => {
+    if (isDiff && diffState) {
+      showLoading();
+      bridge.postMessage({
+        type: "getDiffPage",
+        page: targetPage,
+        pageSize: targetSize,
+        onlyChanges: diffState.onlyChanges,
+      });
+      return;
+    }
+    currentPage = targetPage;
+    currentPageSize = targetSize;
     highlightRow = null;
     highlightColumn = null;
     showLoading();
@@ -1124,28 +1193,16 @@ function renderPagination(): void {
   };
 
   $("first-btn")?.addEventListener("click", () => {
-    if (currentPage > 0) {
-      currentPage = 0;
-      requestPage();
-    }
+    if (viewPage > 0) requestPage(0);
   });
   $("prev-btn")?.addEventListener("click", () => {
-    if (currentPage > 0) {
-      currentPage--;
-      requestPage();
-    }
+    if (viewPage > 0) requestPage(viewPage - 1);
   });
   $("next-btn")?.addEventListener("click", () => {
-    if (currentPage < totalPages - 1) {
-      currentPage++;
-      requestPage();
-    }
+    if (viewPage < viewTotalPages - 1) requestPage(viewPage + 1);
   });
   $("last-btn")?.addEventListener("click", () => {
-    if (currentPage < totalPages - 1) {
-      currentPage = totalPages - 1;
-      requestPage();
-    }
+    if (viewPage < viewTotalPages - 1) requestPage(viewTotalPages - 1);
   });
 
   const pageSizeSelect = $("page-size-select") as HTMLSelectElement | null;
@@ -1153,15 +1210,14 @@ function renderPagination(): void {
     const nextSize = parseInt(pageSizeSelect.value, 10);
     if (!Number.isFinite(nextSize) || nextSize <= 0) return;
     currentPageSize = nextSize;
-    currentPage = 0;
-    if (currentTable && !editorDirty) {
+    if (!isDiff && currentTable && !editorDirty) {
       const quoted = quoteTableSql(currentTable);
       const orderClause = sortColumn
         ? ` ORDER BY ${quoteIdentSql(sortColumn)} ${sortDir}`
         : "";
       editor.setValue(`SELECT * FROM ${quoted}${orderClause} LIMIT ${currentPageSize}`);
     }
-    requestPage();
+    requestPage(0, nextSize);
   });
 
   const jumpInput = $("page-jump-input") as HTMLInputElement | null;
@@ -1169,15 +1225,14 @@ function renderPagination(): void {
     if (!jumpInput) return;
     const raw = parseInt(jumpInput.value, 10);
     if (!Number.isFinite(raw)) {
-      jumpInput.value = String(currentPage + 1);
+      jumpInput.value = String(viewPage + 1);
       return;
     }
-    const targetPage = Math.max(0, Math.min(totalPages - 1, raw - 1));
-    if (targetPage !== currentPage) {
-      currentPage = targetPage;
-      requestPage();
+    const targetPage = Math.max(0, Math.min(viewTotalPages - 1, raw - 1));
+    if (targetPage !== viewPage) {
+      requestPage(targetPage);
     } else {
-      jumpInput.value = String(currentPage + 1);
+      jumpInput.value = String(viewPage + 1);
     }
   };
   jumpInput?.addEventListener("keydown", (e) => {
@@ -2138,12 +2193,12 @@ function switchView(view: "table" | "chart" | "diff"): void {
   gridWrapper.style.display = view === "table" ? "flex" : "none";
   chartPanel.style.display = view === "chart" ? "flex" : "none";
   diffPanel.style.display = view === "diff" ? "flex" : "none";
-  pagination.style.display = shouldShowPagination() ? "flex" : "none";
 
   if (view === "chart") {
     populateChartControls();
-    renderChart();
+    ensureChartData();
   }
+  renderPagination();
 }
 
 // ─── Charts ───
@@ -2161,9 +2216,14 @@ function isNumericType(type: string): boolean {
   return isNumericColumnType(type);
 }
 
+function currentChartDataKey(): string {
+  return `${currentResultId ?? ""}|${currentTable ?? ""}|${sortColumn ?? ""}|${sortDir}`;
+}
+
 function populateChartControls(): void {
   chartXColSelect.innerHTML = "";
   chartYColSelect.innerHTML = "";
+  chartTypeSelect.value = chartType;
 
   currentColumns.forEach((col, i) => {
     const xOpt = document.createElement("option");
@@ -2177,58 +2237,179 @@ function populateChartControls(): void {
     chartYColSelect.appendChild(yOpt);
   });
 
+  const savedXIdx = chartXColName
+    ? currentColumns.findIndex((c) => c.name === chartXColName)
+    : -1;
+  const savedYIdx = chartYColName
+    ? currentColumns.findIndex((c) => c.name === chartYColName)
+    : -1;
+
   const firstStringIdx = currentColumns.findIndex((c) => !isNumericType(c.type));
   const firstNumIdx = currentColumns.findIndex((c) => isNumericType(c.type));
 
-  chartXCol = firstStringIdx >= 0 ? firstStringIdx : 0;
-  chartYCol = firstNumIdx >= 0 ? firstNumIdx : (currentColumns.length > 1 ? 1 : 0);
+  chartXCol = savedXIdx >= 0 ? savedXIdx : (firstStringIdx >= 0 ? firstStringIdx : 0);
+  chartYCol = savedYIdx >= 0 ? savedYIdx : (firstNumIdx >= 0 ? firstNumIdx : (currentColumns.length > 1 ? 1 : 0));
+
+  chartXColName = currentColumns[chartXCol]?.name ?? null;
+  chartYColName = currentColumns[chartYCol]?.name ?? null;
 
   chartXColSelect.value = String(chartXCol);
   chartYColSelect.value = String(chartYCol);
 }
 
+function ensureChartData(): void {
+  const key = currentChartDataKey();
+  if (chartDataKey === key) {
+    renderChart();
+    return;
+  }
+  if (totalRows <= currentRows.length) {
+    chartDataKey = key;
+    chartRows = currentRows;
+    chartTotalRows = totalRows;
+    chartTruncated = currentResultTruncated;
+    chartLoading = false;
+    renderChart();
+    return;
+  }
+  if (currentResultId !== null) {
+    chartLoading = true;
+    chartCanvas.innerHTML = '<div class="chart-empty">Loading chart data…</div>';
+    bridge.postMessage({ type: "getChartData", resultId: currentResultId });
+    return;
+  }
+  renderChart();
+}
+
+function handleChartData(msg: ChartDataMsg): void {
+  if (msg.resultId !== currentResultId) return;
+  chartDataKey = currentChartDataKey();
+  chartRows = msg.rows;
+  chartTotalRows = msg.totalRows;
+  chartTruncated = msg.truncated;
+  chartLoading = false;
+  if (activeView === "chart") {
+    renderChart();
+  }
+}
+
+function arrayMinMax(values: readonly number[], includeZero = false): { min: number; max: number } {
+  let min = includeZero ? 0 : Infinity;
+  let max = includeZero ? 0 : -Infinity;
+  for (let i = 0; i < values.length; i++) {
+    const v = values[i];
+    if (v < min) min = v;
+    if (v > max) max = v;
+  }
+  return { min, max };
+}
+
 function renderChart(): void {
-  if (!currentColumns.length || !currentRows.length) {
+  const key = currentChartDataKey();
+  const usingFullCache = chartDataKey === key;
+  const sourceRows = usingFullCache ? chartRows : currentRows;
+  const sourceTotal = usingFullCache ? chartTotalRows : totalRows;
+
+  if (!currentColumns.length || !sourceRows.length) {
     chartCanvas.innerHTML = '<div class="chart-empty">No data to visualize</div>';
     return;
   }
 
-  const maxPoints = 200;
-  const rows = currentRows.slice(0, maxPoints);
-  const xValues = rows.map((r) => r[chartXCol] === null ? "NULL" : String(r[chartXCol]));
-  const yValues = rows.map((r) => {
-    const v = r[chartYCol];
-    return v === null ? 0 : Number(v) || 0;
-  });
+  const width = Math.max(320, (chartCanvas.clientWidth || 640) - 28);
+  chartResizeLastWidth = Math.round(chartCanvas.clientWidth || width);
+  const height = Math.min(420, Math.max(240, Math.round(width * 0.48)));
 
-  const width = chartCanvas.clientWidth || 600;
-  const height = Math.min(400, Math.max(250, width * 0.5));
+  let svgHtml = "";
+  let skippedCount = 0;
+  let emptyMessage: string | null = null;
 
-  switch (chartType) {
-    case "bar":
-      chartCanvas.innerHTML = renderBarChart(width, height, xValues, yValues);
-      break;
-    case "line":
-      chartCanvas.innerHTML = renderLineChart(width, height, xValues, yValues);
-      break;
-    case "scatter":
-      chartCanvas.innerHTML = renderScatterChart(width, height, rows);
-      break;
+  if (chartType === "bar") {
+    const labels: string[] = [];
+    const values: number[] = [];
+    for (let i = 0; i < sourceRows.length; i++) {
+      const r = sourceRows[i] as unknown[];
+      const num = parseChartNumber(r[chartYCol]);
+      if (num === null) {
+        skippedCount++;
+        continue;
+      }
+      const xRaw = r[chartXCol];
+      labels.push(xRaw === null || xRaw === undefined ? "NULL" : String(xRaw));
+      values.push(num);
+    }
+    if (values.length === 0) {
+      emptyMessage = `No numeric values in column "${currentColumns[chartYCol]?.name ?? ""}"`;
+    } else {
+      svgHtml = renderBarChart(width, height, labels, values);
+    }
+  } else if (chartType === "line") {
+    const labels: string[] = [];
+    const values: (number | null)[] = [];
+    let validCount = 0;
+    for (let i = 0; i < sourceRows.length; i++) {
+      const r = sourceRows[i] as unknown[];
+      const xRaw = r[chartXCol];
+      labels.push(xRaw === null || xRaw === undefined ? "NULL" : String(xRaw));
+      const num = parseChartNumber(r[chartYCol]);
+      if (num === null) {
+        skippedCount++;
+        values.push(null);
+      } else {
+        validCount++;
+        values.push(num);
+      }
+    }
+    if (validCount === 0) {
+      emptyMessage = `No numeric values in column "${currentColumns[chartYCol]?.name ?? ""}"`;
+    } else {
+      svgHtml = renderLineChart(width, height, labels, values, validCount);
+    }
+  } else {
+    const xVals: number[] = [];
+    const yVals: number[] = [];
+    for (let i = 0; i < sourceRows.length; i++) {
+      const r = sourceRows[i] as unknown[];
+      const xNum = parseChartNumber(r[chartXCol]);
+      const yNum = parseChartNumber(r[chartYCol]);
+      if (xNum === null || yNum === null) {
+        skippedCount++;
+        continue;
+      }
+      xVals.push(xNum);
+      yVals.push(yNum);
+    }
+    if (xVals.length === 0) {
+      emptyMessage = `No numeric (X, Y) pairs in "${currentColumns[chartXCol]?.name ?? ""}" & "${currentColumns[chartYCol]?.name ?? ""}"`;
+    } else {
+      svgHtml = renderScatterChart(width, height, xVals, yVals);
+    }
   }
 
-  if (currentRows.length > maxPoints) {
-    chartCanvas.innerHTML += `<div class="chart-truncated">Showing first ${maxPoints} of ${currentRows.length} rows</div>`;
+  if (emptyMessage) {
+    chartCanvas.innerHTML = `<div class="chart-empty">${esc(emptyMessage)}</div>`;
+    return;
   }
+
+  const notes: string[] = [];
+  if (usingFullCache && chartTruncated) {
+    notes.push(`Showing first ${sourceRows.length.toLocaleString()} of ${sourceTotal.toLocaleString()} rows`);
+  } else if (usingFullCache && sourceRows.length > currentRows.length) {
+    notes.push(`Plotting ${sourceRows.length.toLocaleString()} rows across pages`);
+  }
+  if (skippedCount > 0) {
+    notes.push(`Skipped ${skippedCount.toLocaleString()} NULL/non-numeric row${skippedCount !== 1 ? "s" : ""}`);
+  }
+  const noteHtml = notes.length > 0 ? `<div class="chart-truncated">${esc(notes.join(" · "))}</div>` : "";
+  chartCanvas.innerHTML = svgHtml + noteHtml;
 }
 
 function renderBarChart(width: number, height: number, labels: string[], values: number[]): string {
   const pad = { top: 20, right: 20, bottom: 80, left: 60 };
   const cw = width - pad.left - pad.right;
   const ch = height - pad.top - pad.bottom;
-  const maxVal = Math.max(...values, 0);
-  const minVal = Math.min(...values, 0);
+  const { min: minVal, max: maxVal } = arrayMinMax(values, true);
   const range = maxVal - minVal || 1;
-  const barW = Math.max(2, cw / labels.length - 2);
+  const barW = Math.max(1, cw / labels.length - (labels.length > 150 ? 0.5 : 2));
   const color = CHART_COLORS[0];
 
   let svg = `<svg width="100%" height="${height}" viewBox="0 0 ${width} ${height}" xmlns="http://www.w3.org/2000/svg" style="overflow:visible">`;
@@ -2241,7 +2422,7 @@ function renderBarChart(width: number, height: number, labels: string[], values:
   }
 
   labels.forEach((label, i) => {
-    const x = pad.left + i * (cw / labels.length) + 1;
+    const x = pad.left + i * (cw / labels.length) + 0.5;
     const barH = (ch * Math.abs(values[i])) / range;
     const y = values[i] >= 0
       ? pad.top + ch - (ch * (values[i] - minVal)) / range
@@ -2265,12 +2446,22 @@ function renderBarChart(width: number, height: number, labels: string[], values:
   return svg;
 }
 
-function renderLineChart(width: number, height: number, labels: string[], values: number[]): string {
+function renderLineChart(
+  width: number,
+  height: number,
+  labels: string[],
+  values: (number | null)[],
+  validCount: number
+): string {
   const pad = { top: 20, right: 20, bottom: 80, left: 60 };
   const cw = width - pad.left - pad.right;
   const ch = height - pad.top - pad.bottom;
-  const maxVal = Math.max(...values);
-  const minVal = Math.min(...values);
+  const finiteVals: number[] = [];
+  for (let i = 0; i < values.length; i++) {
+    const v = values[i];
+    if (v !== null) finiteVals.push(v);
+  }
+  const { min: minVal, max: maxVal } = arrayMinMax(finiteVals, false);
   const range = maxVal - minVal || 1;
   const color = CHART_COLORS[0];
 
@@ -2283,23 +2474,41 @@ function renderLineChart(width: number, height: number, labels: string[], values
     svg += `<text x="${pad.left - 8}" y="${y + 3}" text-anchor="end" fill="var(--vscode-descriptionForeground)" font-size="10" font-family="var(--vscode-font-family)">${formatChartNum(val)}</text>`;
   }
 
-  const points = values.map((v, i) => {
+  // Build contiguous segments so NULL/non-numeric rows create visual gaps rather than dropping to 0
+  type SegPoint = { idx: number; x: number; y: number; v: number };
+  const segments: SegPoint[][] = [];
+  let currentSeg: SegPoint[] = [];
+  for (let i = 0; i < values.length; i++) {
+    const v = values[i];
+    if (v === null) {
+      if (currentSeg.length > 0) {
+        segments.push(currentSeg);
+        currentSeg = [];
+      }
+      continue;
+    }
     const x = pad.left + (i / Math.max(1, values.length - 1)) * cw;
     const y = pad.top + ch - (ch * (v - minVal)) / range;
-    return `${x},${y}`;
-  });
+    currentSeg.push({ idx: i, x, y, v });
+  }
+  if (currentSeg.length > 0) {
+    segments.push(currentSeg);
+  }
 
-  const firstX = pad.left;
-  const lastX = pad.left + (values.length > 1 ? cw : 0);
   const bottomY = pad.top + ch;
-  svg += `<polygon points="${points.join(" ")} ${lastX},${bottomY} ${firstX},${bottomY}" fill="${color}" opacity="0.08"/>`;
-  svg += `<polyline points="${points.join(" ")}" fill="none" stroke="${color}" stroke-width="2" stroke-linejoin="round"/>`;
-
-  values.forEach((v, i) => {
-    const x = pad.left + (i / Math.max(1, values.length - 1)) * cw;
-    const y = pad.top + ch - (ch * (v - minVal)) / range;
-    svg += `<circle cx="${x}" cy="${y}" r="3" fill="${color}"><title>${esc(labels[i])}: ${v}</title></circle>`;
-  });
+  const drawAllCircles = validCount <= 150;
+  for (const seg of segments) {
+    if (seg.length >= 2) {
+      const pts = seg.map((p) => `${p.x},${p.y}`).join(" ");
+      svg += `<polygon points="${pts} ${seg[seg.length - 1].x},${bottomY} ${seg[0].x},${bottomY}" fill="${color}" opacity="0.08"/>`;
+      svg += `<polyline points="${pts}" fill="none" stroke="${color}" stroke-width="2" stroke-linejoin="round"/>`;
+    }
+    if (drawAllCircles || seg.length === 1) {
+      for (const p of seg) {
+        svg += `<circle cx="${p.x}" cy="${p.y}" r="3" fill="${color}"><title>${esc(labels[p.idx])}: ${p.v}</title></circle>`;
+      }
+    }
+  }
 
   const step = Math.max(1, Math.ceil(labels.length / 15));
   labels.forEach((label, i) => {
@@ -2317,18 +2526,14 @@ function renderLineChart(width: number, height: number, labels: string[], values
   return svg;
 }
 
-function renderScatterChart(width: number, height: number, rows: unknown[][]): string {
+function renderScatterChart(width: number, height: number, xVals: number[], yVals: number[]): string {
   const pad = { top: 20, right: 20, bottom: 80, left: 60 };
   const cw = width - pad.left - pad.right;
   const ch = height - pad.top - pad.bottom;
   const color = CHART_COLORS[0];
 
-  const xVals = rows.map((r) => Number(r[chartXCol]) || 0);
-  const yVals = rows.map((r) => Number(r[chartYCol]) || 0);
-  const xMin = Math.min(...xVals);
-  const xMax = Math.max(...xVals);
-  const yMin = Math.min(...yVals);
-  const yMax = Math.max(...yVals);
+  const { min: xMin, max: xMax } = arrayMinMax(xVals, false);
+  const { min: yMin, max: yMax } = arrayMinMax(yVals, false);
   const xRange = xMax - xMin || 1;
   const yRange = yMax - yMin || 1;
 
@@ -2345,11 +2550,13 @@ function renderScatterChart(width: number, height: number, rows: unknown[][]): s
     svg += `<text x="${x}" y="${pad.top + ch + 14}" text-anchor="middle" fill="var(--vscode-descriptionForeground)" font-size="10">${formatChartNum(xVal)}</text>`;
   }
 
-  rows.forEach((_, i) => {
+  const radius = xVals.length > 400 ? 2.5 : 4;
+  const opacity = xVals.length > 400 ? 0.55 : 0.72;
+  for (let i = 0; i < xVals.length; i++) {
     const x = pad.left + (cw * (xVals[i] - xMin)) / xRange;
     const y = pad.top + ch - (ch * (yVals[i] - yMin)) / yRange;
-    svg += `<circle cx="${x}" cy="${y}" r="4" fill="${color}" opacity="0.7"><title>(${xVals[i]}, ${yVals[i]})</title></circle>`;
-  });
+    svg += `<circle cx="${x}" cy="${y}" r="${radius}" fill="${color}" opacity="${opacity}"><title>(${xVals[i]}, ${yVals[i]})</title></circle>`;
+  }
 
   svg += `<line x1="${pad.left}" y1="${pad.top}" x2="${pad.left}" y2="${pad.top + ch}" stroke="var(--vscode-editor-foreground)" opacity="0.3"/>`;
   svg += `<line x1="${pad.left}" y1="${pad.top + ch}" x2="${width - pad.right}" y2="${pad.top + ch}" stroke="var(--vscode-editor-foreground)" opacity="0.3"/>`;
@@ -2369,84 +2576,111 @@ function formatChartNum(n: number): string {
 // ─── Diff / Compare ───
 
 function takeSnapshot(): void {
-  if (!currentColumns.length || !currentRows.length) return;
-  snapshotColumns = [...currentColumns];
-  snapshotRows = currentRows.map((r) => [...(r as unknown[])]);
+  if (!currentColumns.length || currentResultId === null) return;
+  bridge.postMessage({ type: "takeSnapshot", resultId: currentResultId });
+}
+
+function handleSnapshotSaved(msg: SnapshotSavedMsg): void {
   hasSnapshot = true;
   compareBtn.style.display = "";
+  const capNote = msg.truncated ? " (capped)" : "";
+  compareBtn.title = `Compare current view against snapshot "${msg.label}" (${msg.rowCount.toLocaleString()} rows${capNote})`;
   snapshotBtn.textContent = "Saved!";
   setTimeout(() => { snapshotBtn.textContent = "Snapshot"; }, 1200);
+  showStatusNotice(`Snapshot saved (${msg.rowCount.toLocaleString()} rows${capNote})`);
 }
 
 function showDiffView(): void {
   if (!hasSnapshot) return;
+  showLoading();
+  bridge.postMessage({
+    type: "compareSnapshot",
+    resultId: currentResultId ?? undefined,
+    onlyChanges: diffState?.onlyChanges ?? false,
+  });
+}
 
-  const maxRows = Math.max(snapshotRows.length, currentRows.length);
-  const allCols = currentColumns.length > 0 ? currentColumns : snapshotColumns;
-
-  let added = 0;
-  let removed = 0;
-  let changed = 0;
-  let unchanged = 0;
-
-  type DiffRow = { type: "added" | "removed" | "changed" | "unchanged"; cells: unknown[]; changedCells?: Set<number> };
-  const diffRows: DiffRow[] = [];
-
-  for (let i = 0; i < maxRows; i++) {
-    const snapRow = snapshotRows[i] as unknown[] | undefined;
-    const currRow = currentRows[i] as unknown[] | undefined;
-
-    if (!snapRow && currRow) {
-      added++;
-      diffRows.push({ type: "added", cells: currRow });
-    } else if (snapRow && !currRow) {
-      removed++;
-      diffRows.push({ type: "removed", cells: snapRow });
-    } else if (snapRow && currRow) {
-      const changedCells = new Set<number>();
-      const maxCells = Math.max(snapRow.length, currRow.length);
-      for (let c = 0; c < maxCells; c++) {
-        if (String(snapRow[c] ?? "") !== String(currRow[c] ?? "")) {
-          changedCells.add(c);
-        }
-      }
-      if (changedCells.size > 0) {
-        changed++;
-        diffRows.push({ type: "changed", cells: currRow, changedCells });
-      } else {
-        unchanged++;
-        diffRows.push({ type: "unchanged", cells: currRow });
-      }
-    }
+function formatDiffCellHtml(val: unknown): { html: string; title: string } {
+  if (val === null || val === undefined) {
+    return { html: '<span class="diff-null">NULL</span>', title: "NULL" };
   }
+  const str = String(val);
+  if (str === "") {
+    return { html: '<span class="diff-empty-str">""</span>', title: '"" (empty string)' };
+  }
+  return { html: esc(str), title: str };
+}
+
+function renderDiffResult(msg: DiffResultMsg): void {
+  diffState = {
+    totalRows: msg.totalRows,
+    page: msg.page,
+    pageSize: msg.pageSize,
+    onlyChanges: msg.onlyChanges,
+  };
+
+  const snapCap = msg.snapshotTruncated ? " capped" : "";
+  const currCap = msg.currentTruncated ? " capped" : "";
 
   diffSummary.innerHTML = `
-    <span class="diff-stat diff-stat-added">${added} added</span>
-    <span class="diff-stat diff-stat-removed">${removed} removed</span>
-    <span class="diff-stat diff-stat-changed">${changed} changed</span>
-    <span class="diff-stat diff-stat-unchanged">${unchanged} unchanged</span>
+    <span class="diff-stat diff-stat-added">${msg.summary.added.toLocaleString()} added</span>
+    <span class="diff-stat diff-stat-removed">${msg.summary.removed.toLocaleString()} removed</span>
+    <span class="diff-stat diff-stat-changed">${msg.summary.changed.toLocaleString()} changed</span>
+    <span class="diff-stat diff-stat-unchanged">${msg.summary.unchanged.toLocaleString()} unchanged</span>
+    <span class="diff-meta">${esc(msg.snapshotLabel)}${snapCap ? ` (${snapCap.trim()})` : ""} → ${esc(msg.currentLabel)}${currCap ? ` (${currCap.trim()})` : ""}</span>
+    <label class="diff-filter-toggle">
+      <input type="checkbox" id="diff-only-changes"${msg.onlyChanges ? " checked" : ""}>
+      Only changes
+    </label>
   `;
+
+  const onlyChangesCheckbox = $("diff-only-changes") as HTMLInputElement | null;
+  onlyChangesCheckbox?.addEventListener("change", () => {
+    if (!diffState) return;
+    diffState.onlyChanges = onlyChangesCheckbox.checked;
+    showLoading();
+    bridge.postMessage({
+      type: "getDiffPage",
+      page: 0,
+      pageSize: diffState.pageSize,
+      onlyChanges: diffState.onlyChanges,
+    });
+  });
 
   let html = "<thead><tr>";
   html += '<th class="row-num-header">#</th>';
   html += '<th class="diff-status-col">Status</th>';
-  allCols.forEach((col) => {
+  msg.columns.forEach((col) => {
     html += `<th>${esc(col.name)}<span class="col-type">${esc(col.type)}</span></th>`;
   });
   html += "</tr></thead><tbody>";
 
-  diffRows.forEach((dr, i) => {
-    html += `<tr class="diff-row-${dr.type}">`;
-    html += `<td class="row-num">${i + 1}</td>`;
-    const statusLabel = dr.type === "unchanged" ? "—" : dr.type;
-    html += `<td class="diff-status-cell">${statusLabel}</td>`;
-    (dr.cells as unknown[]).forEach((cell, ci) => {
-      const cellClass = dr.changedCells?.has(ci) ? " diff-cell-changed" : "";
-      const val = cell === null || cell === undefined ? "NULL" : String(cell);
-      html += `<td class="${cellClass}">${esc(val)}</td>`;
+  if (msg.rows.length === 0) {
+    html += `<tr><td colspan="${msg.columns.length + 2}" style="padding:20px;color:var(--vscode-descriptionForeground);font-style:italic">No rows match the current filter.</td></tr>`;
+  } else {
+    msg.rows.forEach((dr) => {
+      html += `<tr class="diff-row-${dr.status}">`;
+      html += `<td class="row-num">${dr.rowIndex + 1}</td>`;
+      const statusLabel = dr.status === "unchanged" ? "—" : dr.status;
+      html += `<td class="diff-status-cell">${statusLabel}</td>`;
+      const changedMap = new Map<number, { oldVal: unknown; newVal: unknown }>();
+      dr.changedCells?.forEach((cc) => changedMap.set(cc.col, { oldVal: cc.oldVal, newVal: cc.newVal }));
+      const totalCols = Math.max(msg.columns.length, dr.cells.length);
+      for (let ci = 0; ci < totalCols; ci++) {
+        const diffCell = changedMap.get(ci);
+        if (diffCell) {
+          const oldFmt = formatDiffCellHtml(diffCell.oldVal);
+          const newFmt = formatDiffCellHtml(diffCell.newVal);
+          html += `<td class="diff-cell-changed" title="${esc(`${oldFmt.title} → ${newFmt.title}`)}"><span class="diff-old">${oldFmt.html}</span> <span class="diff-arrow">→</span> <span class="diff-new">${newFmt.html}</span></td>`;
+        } else {
+          const val = dr.cells[ci];
+          const fmt = formatDiffCellHtml(val);
+          html += `<td>${fmt.html}</td>`;
+        }
+      }
+      html += "</tr>";
     });
-    html += "</tr>";
-  });
+  }
   html += "</tbody>";
 
   diffGrid.innerHTML = html;
@@ -2455,10 +2689,10 @@ function showDiffView(): void {
   gridWrapper.style.display = "none";
   chartPanel.style.display = "none";
   diffPanel.style.display = "flex";
-  pagination.style.display = "none";
   tableViewBtn.classList.remove("active");
   chartViewBtn.classList.remove("active");
   setViewControlsVisible(true);
+  renderPagination();
 }
 
 // ─── Helpers ───

@@ -248,8 +248,8 @@ body {
 .query-actions {
   display: flex;
   flex-direction: row;
-  align-items: flex-start;
-  gap: 4px;
+  align-items: center;
+  gap: 6px;
   flex-shrink: 0;
   position: relative;
 }
@@ -297,6 +297,50 @@ body {
 
 .btn-secondary:hover:not(:disabled) {
   background: var(--vscode-button-secondaryHoverBackground);
+}
+
+.btn-ai {
+  padding: 4px 11px;
+  font-weight: 500;
+  color: var(--vscode-editor-foreground);
+  border: 1px solid color-mix(in srgb, var(--vscode-charts-purple, #b180d7) 45%, var(--vscode-button-background, #0e639c) 35%);
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--vscode-charts-purple, #b180d7) 18%, var(--vscode-editor-background)),
+    color-mix(in srgb, var(--vscode-button-background, #0e639c) 16%, var(--vscode-editor-background))
+  );
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+  transition: background 0.14s, border-color 0.14s, box-shadow 0.14s, transform 0.08s;
+}
+
+.btn-ai .ai-sparkle-icon {
+  color: var(--vscode-charts-purple, #b180d7);
+  transition: transform 0.16s ease;
+}
+
+.btn-ai:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--vscode-charts-purple, #b180d7) 75%, var(--vscode-button-background, #0e639c) 25%);
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--vscode-charts-purple, #b180d7) 28%, var(--vscode-editor-background)),
+    color-mix(in srgb, var(--vscode-button-background, #0e639c) 24%, var(--vscode-editor-background))
+  );
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--vscode-charts-purple, #b180d7) 30%, transparent);
+}
+
+.btn-ai:hover:not(:disabled) .ai-sparkle-icon {
+  transform: scale(1.08);
+}
+
+.btn-ai:active:not(:disabled) {
+  transform: translateY(0.5px);
+}
+
+body.vscode-high-contrast .btn-ai,
+body.vscode-high-contrast-light .btn-ai {
+  background: var(--vscode-button-secondaryBackground);
+  border: 1px solid var(--vscode-contrastBorder, currentColor);
+  box-shadow: none;
 }
 
 /* ─── Context Menu ─── */

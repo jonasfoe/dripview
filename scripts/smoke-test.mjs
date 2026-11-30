@@ -338,6 +338,8 @@ async function main() {
   let registeredChatHandler = null;
   let mockLmInvokeTool = async () => ({ content: [] });
   let mockSelectChatModels = async () => [];
+  let mockSaveDialogUri = undefined;
+  let lastClipboardText = "";
 
   class MockLanguageModelTextPart {
     constructor(value) {
@@ -435,6 +437,16 @@ async function main() {
           : undefined;
       },
       showErrorMessage() {},
+      async showSaveDialog() {
+        return mockSaveDialogUri;
+      },
+    },
+    env: {
+      clipboard: {
+        async writeText(text) {
+          lastClipboardText = text;
+        },
+      },
     },
     commands: {
       async getCommands() {
@@ -508,6 +520,7 @@ async function main() {
     buildSqliteImmutableUri,
     quoteTableRef,
     MAX_GRID_CELL_CHARS,
+    normalizeSqlForCopy,
     resolveSchemaTargetMode,
     truncatePageRows,
     SessionRegistry,
@@ -1769,6 +1782,114 @@ async function main() {
           }
 
           console.log("PASS aiChatParticipant (Copilot Auto routing, bare @dripview, history sanitization, empty-stream & error guards)");
+        }
+
+        // 8g. Batch 1 session fixes: normalizeSqlForCopy, export cancel/;/comment/sort/summarize/describe, copyPage untruncated, refresh reload
+        {
+          const { readFileSync } = require("node:fs");
+          assert.equal(normalizeSqlForCopy("  SELECT 1;; \n "), "SELECT 1");
+          assert.equal(
+            normalizeSqlForCopy("SELECT 1 -- comment\n;"),
+            "SELECT 1 -- comment"
+          );
+          assert.equal(
+            normalizeSqlForCopy("SELECT 1; -- trailing ; comment"),
+            "SELECT 1 -- trailing ; comment"
+          );
+
+          // Export cancellation must post exportCancelled
+          mockSaveDialogUri = undefined;
+          const beforeCancel = postedMessages.length;
+          await webviewMessageHandler({
+            type: "runQuery",
+            sql: "SELECT track_id, name FROM data ORDER BY track_id; -- trailing comment",
+          });
+          await webviewMessageHandler({ type: "exportToFile", format: "csv" });
+          const cancelSlice = postedMessages.slice(beforeCancel);
+          assert.ok(
+            cancelSlice.some((m) => m.type === "exportCancelled"),
+            "cancelling export dialog must post exportCancelled"
+          );
+
+          // Export with trailing semicolon + trailing comment must succeed
+          const commentExportPath = join(aiDir, "comment_export.csv");
+          mockSaveDialogUri = mockVscode.Uri.file(commentExportPath);
+          await webviewMessageHandler({ type: "exportToFile", format: "csv" });
+          const commentCsv = readFileSync(commentExportPath, "utf8");
+          assert.ok(commentCsv.includes("For Those About To Rock"));
+
+          // selectTable with sortColumn/sortDir must export sorted rows
+          await webviewMessageHandler({
+            type: "selectTable",
+            table: "data",
+            page: 0,
+            sortColumn: "track_id",
+            sortDir: "DESC",
+          });
+          const sortedResultMsg = postedMessages[postedMessages.length - 1];
+          assert.equal(sortedResultMsg.canExport, true);
+          assert.ok(sortedResultMsg.exportSql.includes('ORDER BY "track_id" DESC'));
+          const sortedExportPath = join(aiDir, "sorted_export.csv");
+          mockSaveDialogUri = mockVscode.Uri.file(sortedExportPath);
+          await webviewMessageHandler({ type: "exportToFile", format: "csv" });
+          const sortedLines = readFileSync(sortedExportPath, "utf8").trim().split("\n");
+          assert.ok(
+            sortedLines[1].startsWith("3,"),
+            `sorted table export should start with track_id 3, got: ${sortedLines[1]}`
+          );
+
+          // summarize and describeTable must update active exportSql
+          await webviewMessageHandler({ type: "summarize", table: "data" });
+          const sumExportPath = join(aiDir, "summarize_export.csv");
+          mockSaveDialogUri = mockVscode.Uri.file(sumExportPath);
+          await webviewMessageHandler({ type: "exportToFile", format: "csv" });
+          const sumCsv = readFileSync(sumExportPath, "utf8");
+          assert.ok(sumCsv.includes("column_name"), "export after summarize should export summarize schema");
+
+          await webviewMessageHandler({ type: "describeTable", table: "data" });
+          const descExportPath = join(aiDir, "describe_export.csv");
+          mockSaveDialogUri = mockVscode.Uri.file(descExportPath);
+          await webviewMessageHandler({ type: "exportToFile", format: "csv" });
+          const descCsv = readFileSync(descExportPath, "utf8");
+          assert.ok(descCsv.includes("column_type"), "export after describeTable should export describe schema");
+
+          // copyPage must copy untruncated values to vscode.env.clipboard
+          const longStr = "Z".repeat(MAX_GRID_CELL_CHARS + 250);
+          await webviewMessageHandler({
+            type: "runQuery",
+            sql: `SELECT '${longStr}' AS big_col`,
+          });
+          const longMsg = postedMessages[postedMessages.length - 1];
+          assert.ok(longMsg.rows[0][0].endsWith("…"), "wire row should be truncated");
+          await webviewMessageHandler({
+            type: "copyPage",
+            resultId: longMsg.resultId,
+            format: "csv",
+          });
+          assert.ok(lastClipboardText.includes(longStr), "copyPage CSV must use untruncated host value");
+          const copiedNotice = postedMessages[postedMessages.length - 1];
+          assert.equal(copiedNotice.type, "copied");
+
+          // refresh must reload schema AND re-fetch the active table view
+          await webviewMessageHandler({
+            type: "selectTable",
+            table: "data",
+            page: 0,
+            sortColumn: "track_id",
+            sortDir: "DESC",
+          });
+          const beforeRefresh = postedMessages.length;
+          await webviewMessageHandler({ type: "refresh" });
+          const refreshSlice = postedMessages.slice(beforeRefresh);
+          assert.ok(refreshSlice.some((m) => m.type === "schemaLoaded"));
+          const refreshedGrid = refreshSlice.find((m) => m.type === "queryResult");
+          assert.ok(refreshedGrid, "refresh must re-post queryResult for active table");
+          assert.equal(refreshedGrid.table, "data");
+          assert.equal(refreshedGrid.sortColumn, "track_id");
+          assert.equal(refreshedGrid.sortDir, "DESC");
+          assert.equal(refreshedGrid.rows[0][0], 3);
+
+          console.log("PASS Batch 1 session fixes (export cancel/;/comments/sort/profile, copyPage untruncated, refresh reload)");
         }
       } finally {
         aiSessionRegistry.unregister(tracksUri, regEntry);

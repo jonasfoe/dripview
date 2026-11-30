@@ -682,7 +682,7 @@ export class DuckDBProvider implements IDataProvider {
       let rowCount = -1;
       try {
         const countReader = await conn.runAndReadAll(
-          `SELECT COUNT(*)::INTEGER FROM ${this.quoteTableRef(displayName)}`
+          `SELECT COUNT(*)::BIGINT FROM ${this.quoteTableRef(displayName)}`
         );
         rowCount = Number(countReader.getRows()[0][0]);
       } catch {
@@ -735,7 +735,7 @@ export class DuckDBProvider implements IDataProvider {
         let rowCount = -1;
         try {
           const countReader = await conn.runAndReadAll(
-            `SELECT COUNT(*)::INTEGER FROM ${this.quoteTableRef(tableName)}`
+            `SELECT COUNT(*)::BIGINT FROM ${this.quoteTableRef(tableName)}`
           );
           rowCount = Number(countReader.getRows()[0][0]);
         } catch {
@@ -803,7 +803,7 @@ export class DuckDBProvider implements IDataProvider {
         if (!isRemote) {
           try {
             const countReader = await conn.runAndReadAll(
-              `SELECT COUNT(*)::INTEGER FROM ${this.quoteTableRef(displayName)}`
+              `SELECT COUNT(*)::BIGINT FROM ${this.quoteTableRef(displayName)}`
             );
             rowCount = Number(countReader.getRows()[0][0]);
           } catch {
@@ -929,7 +929,7 @@ export class DuckDBProvider implements IDataProvider {
         dataSql += ` ORDER BY ${quoteIdent(sortCol)} ${dir}`;
       }
       dataSql += ` LIMIT ${PAGE_SIZE} OFFSET ${offset}`;
-      const countSql = `SELECT COUNT(*)::INTEGER FROM ${quotedTable}`;
+      const countSql = `SELECT COUNT(*)::BIGINT FROM ${quotedTable}`;
 
       const start = performance.now();
       const dataReader = await conn.runAndReadAll(dataSql);

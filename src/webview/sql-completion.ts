@@ -102,7 +102,7 @@ export function updateSchema(tables: SchemaTable[]): void {
       label: t.name,
       type: "class",
       apply,
-      detail: `${t.rowCount.toLocaleString()} rows`,
+      detail: t.rowCount >= 0 ? `${t.rowCount.toLocaleString()} rows` : undefined,
       boost: 2,
     };
   });
@@ -136,6 +136,6 @@ export function duckdbCompletion(
   return {
     from: word.from,
     options: all,
-    validFor: /^[\w"]*$/,
+    validFor: /^[\w."]*$/,
   };
 }

@@ -164,6 +164,93 @@ export function resolveSchemaTargetMode(
   return { native: false };
 }
 
+/**
+ * Strip trailing unquoted statement-terminating semicolons (even if followed by
+ * trailing whitespace or SQL comments) so a query can be wrapped in `COPY (...)`.
+ */
+export function normalizeSqlForCopy(sql: string): string {
+  const len = sql.length;
+  let i = 0;
+  let trailingSemis: number[] = [];
+  let hasCode = false;
+
+  while (i < len) {
+    const ch = sql[i];
+    if (/\s/.test(ch)) {
+      i++;
+      continue;
+    }
+    if (ch === "-" && sql[i + 1] === "-") {
+      i += 2;
+      while (i < len && sql[i] !== "\n") i++;
+      continue;
+    }
+    if (ch === "/" && sql[i + 1] === "*") {
+      i += 2;
+      let depth = 1;
+      while (i < len && depth > 0) {
+        if (sql[i] === "/" && sql[i + 1] === "*") {
+          depth++;
+          i += 2;
+        } else if (sql[i] === "*" && sql[i + 1] === "/") {
+          depth--;
+          i += 2;
+        } else {
+          i++;
+        }
+      }
+      continue;
+    }
+    if (ch === ";") {
+      if (hasCode) {
+        trailingSemis.push(i);
+      }
+      i++;
+      continue;
+    }
+    trailingSemis = [];
+    hasCode = true;
+    if (ch === "'" || ch === '"' || ch === "`") {
+      const q = ch;
+      i++;
+      while (i < len) {
+        if (sql[i] === q) {
+          if (sql[i + 1] === q) i += 2;
+          else {
+            i++;
+            break;
+          }
+        } else {
+          i++;
+        }
+      }
+      continue;
+    }
+    if (ch === "$") {
+      const tagMatch = sql.slice(i).match(/^\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$/);
+      if (tagMatch) {
+        const tag = tagMatch[0];
+        const closeIdx = sql.indexOf(tag, i + tag.length);
+        if (closeIdx !== -1) {
+          i = closeIdx + tag.length;
+          continue;
+        }
+      }
+    }
+    i++;
+  }
+
+  if (trailingSemis.length === 0) {
+    return sql.trim();
+  }
+  const drop = new Set(trailingSemis);
+  let out = "";
+  for (let idx = 0; idx < len; idx++) {
+    if (!drop.has(idx)) out += sql[idx];
+  }
+  return out.trim();
+}
+
 export interface ExtensionMessage {
   type: string;
   table?: string;
@@ -196,6 +283,8 @@ export interface QueryResultMsg {
   highlightRow?: number;
   highlightColumn?: string;
   executedSql?: string;
+  exportSql?: string;
+  canExport?: boolean;
 }
 
 export interface CellValueMsg {
@@ -226,6 +315,15 @@ export interface ExportCompleteMsg {
   path: string;
 }
 
+export interface ExportCancelledMsg {
+  type: "exportCancelled";
+}
+
+export interface CopiedMsg {
+  type: "copied";
+  message: string;
+}
+
 export interface CapabilitiesMsg {
   type: "capabilities";
   hasDripGrep: boolean;
@@ -239,4 +337,6 @@ export type WebviewIncomingMessage =
   | HistoryLoadedMsg
   | ErrorMsg
   | ExportCompleteMsg
+  | ExportCancelledMsg
+  | CopiedMsg
   | CapabilitiesMsg;

@@ -14,6 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **DripGrep column schema search:** Right-clicking a cell, grid column header, or Schema sidebar column offers **Search column `<column>` in DripGrep** (`dripgrep.searchSchema`) alongside cell `column:value` tracing.
 
 ### Changed
+- **Batch 1 UX & reliability fixes:**
+  - Removed the Visual Query Builder in favor of `@dripview` AI Chat and upcoming header quick actions (tracked in `BACKLOG.md`).
+  - Kept the data grid visible below a dismissible error banner when a query fails, protected dirty SQL drafts when browsing sidebar tables, and synced table sorting with the SQL editor and exports.
+  - Fixed Export Save dialog cancellation leaving the loading overlay stuck, trailing `;` / `-- comment` failures in `COPY (...)`, stale `exportSql` after `SUMMARIZE` / `DESCRIBE` or sorted table browsing, `Refresh` not reloading the active grid, `Copy page as CSV/JSON` (now untruncated via extension host clipboard), column resize clipping past `400px` and accidental post-resize sorting, text-selection click modal interference, `INTERVAL`/`POINT` numeric misclassification, `COUNT(*)::BIGINT` overflow safety, and SQL autocomplete `-1 rows` / `.` flickering.
 - **Push-only DripDB credential handoff & cleaner native proxy:** Switched `dataConnectionProvider` v1 resolution to push-only `deliverCredentials` → `receiveConnectionParams` (eliminating public password pulls), removed native MySQL/Postgres SQL building (`buildNativeWhereSql` and `DESCRIBE` branching) from `dripview` in favor of parameterized `getTableData(..., where)` and `describeTable(...)` in DripDB, and avoided requesting credentials altogether when `dripview.remoteEngine` is `"native"`.
 
 ## [0.1.0] - 2026-11-29

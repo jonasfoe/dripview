@@ -33,6 +33,9 @@ let currentContextTable: string | null = null;
 let currentResultId: number | null = null;
 let currentResultTruncated = false;
 let truncatedCellSet = new Set<string>();
+let editorDirty = false;
+let justResizedColumn = false;
+let statusNoticeTimer: ReturnType<typeof setTimeout> | null = null;
 let pendingCellRequest: {
   resultId: number;
   row: number;
@@ -40,17 +43,6 @@ let pendingCellRequest: {
   columnName: string;
   action: "preview" | "copy" | "copyPair" | "search";
 } | null = null;
-
-// ─── Query Builder State ───
-let builderMode = false;
-let builderTable: string | null = null;
-let builderSelectedCols = new Set<string>();
-let builderFilters: { col: string; op: string; val: string }[] = [];
-let builderGroupBy = new Set<string>();
-let builderOrderBy: string | null = null;
-let builderOrderDir: SortDir = "ASC";
-let builderLimit = 100;
-let builderSelectAll = true;
 
 // ─── Chart State ───
 let activeView: "table" | "chart" | "diff" = "table";
@@ -84,6 +76,8 @@ const gridWrapper = $("grid-wrapper");
 const gridContainer = $("grid-container");
 const dataGrid = $("data-grid");
 const errorBanner = $("error-banner");
+const errorBannerText = $("error-banner-text");
+const errorBannerClose = $("error-banner-close");
 const pagination = $("pagination");
 const loading = $("loading");
 const cellPreview = $("cell-preview");
@@ -94,19 +88,6 @@ const historyDropdown = $("history-dropdown");
 
 // New feature elements
 const attachFileBtn = $("attach-file-btn");
-const queryEditorWrapper = $("query-editor-wrapper");
-const sqlModeBtn = $("sql-mode-btn");
-const builderModeBtn = $("builder-mode-btn");
-const queryBuilder = $("query-builder");
-const builderTableSelect = $("builder-table") as HTMLSelectElement;
-const builderColumnsDiv = $("builder-columns");
-const builderFiltersDiv = $("builder-filters");
-const addFilterBtn = $("add-filter-btn");
-const builderGroupBySelect = $("builder-groupby") as HTMLSelectElement;
-const builderOrderBySelect = $("builder-orderby") as HTMLSelectElement;
-const builderOrderDirSelect = $("builder-order-dir") as HTMLSelectElement;
-const builderLimitInput = $("builder-limit") as HTMLInputElement;
-const builderSqlPreview = $("builder-sql-preview");
 const viewToggle = $("view-toggle");
 const tableViewBtn = $("table-view-btn");
 const chartViewBtn = $("chart-view-btn");
@@ -128,6 +109,9 @@ const modKey = isMac ? "Cmd" : "Ctrl";
 const editor: EditorController = createEditor($("query-editor"), {
   onRun: runQuery,
   onExplain: runExplain,
+  onUserEdit: (isEmpty) => {
+    editorDirty = !isEmpty;
+  },
   placeholder: `Write SQL and press ${modKey}+Enter to run...`,
 });
 
@@ -142,7 +126,6 @@ bridge.onMessage((msg: WebviewIncomingMessage) => {
       schemaTables = msg.schema.tables;
       renderSchemaTree();
       editor.updateSchema(schemaTables);
-      if (builderMode) populateBuilder();
       hideLoading();
       break;
     case "queryResult":
@@ -156,8 +139,14 @@ bridge.onMessage((msg: WebviewIncomingMessage) => {
       renderHistory(msg.history);
       break;
     case "exportComplete":
-      statusBar.innerHTML = `<span class="status-item">Exported to ${esc(msg.path)}</span>`;
+      showStatusNotice(`Exported to ${msg.path}`);
       hideLoading();
+      break;
+    case "exportCancelled":
+      hideLoading();
+      break;
+    case "copied":
+      showStatusNotice(msg.message);
       break;
     case "error":
       showError(msg.message);
@@ -278,23 +267,7 @@ cellPreviewSearchBtn.addEventListener("click", () => {
   });
 });
 
-// ─── Mode toggle ───
-sqlModeBtn.addEventListener("click", () => {
-  builderMode = false;
-  sqlModeBtn.classList.add("active");
-  builderModeBtn.classList.remove("active");
-  queryEditorWrapper.style.display = "";
-  queryBuilder.style.display = "none";
-});
-
-builderModeBtn.addEventListener("click", () => {
-  builderMode = true;
-  builderModeBtn.classList.add("active");
-  sqlModeBtn.classList.remove("active");
-  queryEditorWrapper.style.display = "none";
-  queryBuilder.style.display = "";
-  populateBuilder();
-});
+errorBannerClose.addEventListener("click", clearError);
 
 // ─── Attach file ───
 attachFileBtn.addEventListener("click", () => {
@@ -323,59 +296,17 @@ chartYColSelect.addEventListener("change", () => {
   renderChart();
 });
 
-// ─── Builder controls ───
-builderTableSelect.addEventListener("change", () => {
-  builderTable = builderTableSelect.value || null;
-  builderSelectedCols.clear();
-  builderSelectAll = true;
-  builderFilters = [];
-  builderGroupBy.clear();
-  builderOrderBy = null;
-  populateBuilderColumns();
-  updateBuilderSql();
-});
-addFilterBtn.addEventListener("click", () => {
-  if (!builderTable) return;
-  builderFilters.push({ col: "", op: "=", val: "" });
-  renderBuilderFilters();
-  updateBuilderSql();
-});
-builderGroupBySelect.addEventListener("change", () => {
-  builderGroupBy.clear();
-  for (const opt of Array.from(builderGroupBySelect.selectedOptions)) {
-    builderGroupBy.add(opt.value);
-  }
-  updateBuilderSql();
-});
-builderOrderBySelect.addEventListener("change", () => {
-  builderOrderBy = builderOrderBySelect.value || null;
-  updateBuilderSql();
-});
-builderOrderDirSelect.addEventListener("change", () => {
-  builderOrderDir = builderOrderDirSelect.value as SortDir;
-  updateBuilderSql();
-});
-builderLimitInput.addEventListener("input", () => {
-  builderLimit = parseInt(builderLimitInput.value) || 100;
-  updateBuilderSql();
-});
-
 // ─── Core functions ───
 
 function runQuery(): void {
-  let sql: string;
-  if (builderMode) {
-    sql = generateBuilderSql();
-    editor.setValue(sql);
-  } else {
-    sql = editor.getValue().trim();
-  }
+  const sql = editor.getValue().trim();
   const nonCommentSql = sql
     .split("\n")
     .filter((line) => !line.trimStart().startsWith("--"))
     .join("\n")
     .trim();
   if (!nonCommentSql) return;
+  editorDirty = true;
   lastExecutedSql = sql;
   highlightRow = null;
   highlightColumn = null;
@@ -440,7 +371,9 @@ function selectTable(name: string): void {
   highlightColumn = null;
   const quoted = quoteTableSql(name);
   lastExecutedSql = `SELECT * FROM ${quoted}`;
-  editor.setValue(`SELECT * FROM ${quoted} LIMIT ${PAGE_SIZE}`);
+  if (!editorDirty) {
+    editor.setValue(`SELECT * FROM ${quoted} LIMIT ${PAGE_SIZE}`);
+  }
   showLoading();
   clearError();
   document.querySelectorAll(".tree-table").forEach((el) => {
@@ -516,10 +449,10 @@ function createSchemaTableItem(
       const colName = document.createElement("span");
       colName.className = "tree-col-name";
       colName.textContent = col.name;
-      colName.title = `Click to insert "${col.name}" into editor`;
+      colName.title = `Click to insert ${quoteIdentSql(col.name)} into editor`;
       colName.addEventListener("click", (e) => {
         e.stopPropagation();
-        editor.insertAtCursor(`"${col.name}"`);
+        editor.insertAtCursor(quoteIdentSql(col.name));
       });
 
       colItem.addEventListener("contextmenu", (e) => {
@@ -685,15 +618,12 @@ function renderResult(result: QueryResultMsg): void {
   if (result.sortColumn !== undefined) sortColumn = result.sortColumn || null;
   if (result.sortDir) sortDir = result.sortDir as SortDir;
   if (result.executedSql) {
-    if (builderMode) {
-      builderMode = false;
-      sqlModeBtn.classList.add("active");
-      builderModeBtn.classList.remove("active");
-      queryEditorWrapper.style.display = "";
-      queryBuilder.style.display = "none";
-    }
     editor.setValue(result.executedSql);
+    editorDirty = !result.table;
     lastExecutedSql = result.executedSql;
+  }
+  if (result.exportSql) {
+    lastExecutedSql = result.exportSql;
   }
   highlightRow = result.highlightRow ?? null;
   highlightColumn = result.highlightColumn ?? null;
@@ -727,14 +657,15 @@ function renderResult(result: QueryResultMsg): void {
       ?.addEventListener("click", () => selectTable(ctxTable));
   }
 
+  const canExport = result.canExport ?? Boolean(lastExecutedSql);
   emptyState.style.display = "none";
-  errorBanner.style.display = "none";
+  clearError();
   csvBtn.disabled = currentRows.length === 0;
   jsonBtn.disabled = currentRows.length === 0;
   profileBtn.disabled = !(currentTable ?? currentContextTable);
-  exportCsvBtn.disabled = !lastExecutedSql;
-  exportParquetBtn.disabled = !lastExecutedSql;
-  exportJsonBtn.disabled = !lastExecutedSql;
+  exportCsvBtn.disabled = !canExport;
+  exportParquetBtn.disabled = !canExport;
+  exportJsonBtn.disabled = !canExport;
 
   // Show view toggle when we have data
   viewToggle.style.display = currentColumns.length > 0 ? "flex" : "none";
@@ -776,6 +707,7 @@ function renderGrid(): void {
 
   currentColumns.forEach((col, i) => {
     const w = calcColWidth(col, i);
+    dataGrid.style.setProperty(`--col-w-${i}`, `${w}px`);
     const isSorted = currentTable && sortColumn === col.name;
     const arrow = isSorted
       ? `<span class="sort-arrow">${sortDir === "ASC" ? "▲" : "▼"}</span>`
@@ -783,7 +715,7 @@ function renderGrid(): void {
     const sortClass = currentTable ? " col-sortable" : "";
     const sortedClass = isSorted ? " col-sorted" : "";
 
-    html += `<th style="min-width:${w}px;width:${w}px" class="${sortClass}${sortedClass}" data-col-idx="${i}">`;
+    html += `<th style="width:var(--col-w-${i});min-width:var(--col-w-${i});max-width:var(--col-w-${i})" class="${sortClass}${sortedClass}" data-col-idx="${i}">`;
     html += `<span class="col-name">${esc(col.name)}</span>${arrow}`;
     html += `<span class="col-type">${esc(col.type)}</span>`;
     html += `<div class="col-resizer" data-col="${i}"></div>`;
@@ -807,11 +739,12 @@ function renderGrid(): void {
       const truncTitle = truncated
         ? ' title="Truncated — click to inspect full value"'
         : "";
+      const cellStyle = `style="max-width:var(--col-w-${ci})"`;
       if (cell === null || cell === undefined) {
-        html += `<td class="cell-null cell-clickable${hiClass}" ${dataAttrs}>NULL</td>`;
+        html += `<td class="cell-null cell-clickable${hiClass}" ${cellStyle} ${dataAttrs}>NULL</td>`;
       } else {
         const cls = getCellClass(cell, currentColumns[ci]);
-        html += `<td class="${cls} cell-clickable${hiClass}${truncClass}" ${dataAttrs}${truncTitle}>${esc(String(cell))}</td>`;
+        html += `<td class="${cls} cell-clickable${hiClass}${truncClass}" ${cellStyle} ${dataAttrs}${truncTitle}>${esc(String(cell))}</td>`;
       }
     });
     html += "</tr>";
@@ -899,12 +832,13 @@ function initSortHeaders(): void {
   if (!currentTable) return;
   dataGrid.querySelectorAll("th.col-sortable").forEach((th) => {
     th.addEventListener("click", (e) => {
+      if (justResizedColumn) return;
       const target = e.target as HTMLElement;
       if (target.classList.contains("col-resizer")) return;
 
       const idx = parseInt(th.getAttribute("data-col-idx") ?? "0");
       const colName = currentColumns[idx]?.name;
-      if (!colName) return;
+      if (!colName || !currentTable) return;
 
       if (sortColumn === colName) {
         if (sortDir === "ASC") {
@@ -916,6 +850,15 @@ function initSortHeaders(): void {
       } else {
         sortColumn = colName;
         sortDir = "ASC";
+      }
+
+      const quoted = quoteTableSql(currentTable);
+      const orderClause = sortColumn
+        ? ` ORDER BY ${quoteIdentSql(sortColumn)} ${sortDir}`
+        : "";
+      lastExecutedSql = `SELECT * FROM ${quoted}${orderClause}`;
+      if (!editorDirty) {
+        editor.setValue(`SELECT * FROM ${quoted}${orderClause} LIMIT ${PAGE_SIZE}`);
       }
 
       currentPage = 0;
@@ -1073,11 +1016,11 @@ function showColumnContextMenu(e: MouseEvent, colName: string): void {
 
   const insertItem = document.createElement("button");
   insertItem.className = "dropdown-item";
-  insertItem.textContent = `Insert "${colName}" in editor`;
+  insertItem.textContent = `Insert ${quoteIdentSql(colName)} in editor`;
   insertItem.addEventListener("click", (ev) => {
     ev.stopPropagation();
     closeContextMenu();
-    editor.insertAtCursor(`"${colName}"`);
+    editor.insertAtCursor(quoteIdentSql(colName));
   });
   menu.appendChild(insertItem);
 
@@ -1289,6 +1232,7 @@ function initCellClick(): void {
   if (!tbody) return;
 
   tbody.addEventListener("click", (e) => {
+    if ((window.getSelection()?.toString() ?? "").length > 0) return;
     const td = (e.target as HTMLElement).closest(".cell-clickable") as HTMLElement | null;
     if (!td) return;
     const ri = parseInt(td.getAttribute("data-row") ?? "0");
@@ -1312,43 +1256,20 @@ function initCellClick(): void {
 
 function copyAsCsv(): void {
   if (!currentColumns.length || !currentRows.length) return;
-  const header = currentColumns.map((c) => csvEsc(c.name)).join(",");
-  const rows = currentRows.map((row) =>
-    (row as unknown[])
-      .map((cell) => csvEsc(cell === null || cell === undefined ? "" : String(cell)))
-      .join(",")
-  );
-  const csv = [header, ...rows].join("\n");
-  copyToClipboard(csv, csvBtn);
+  bridge.postMessage({
+    type: "copyPage",
+    resultId: currentResultId ?? undefined,
+    format: "csv",
+  });
 }
 
 function copyAsJson(): void {
   if (!currentColumns.length || !currentRows.length) return;
-  const data = currentRows.map((row) => {
-    const obj: Record<string, unknown> = {};
-    currentColumns.forEach((col, i) => {
-      obj[col.name] = (row as unknown[])[i];
-    });
-    return obj;
+  bridge.postMessage({
+    type: "copyPage",
+    resultId: currentResultId ?? undefined,
+    format: "json",
   });
-  copyToClipboard(JSON.stringify(data, null, 2), jsonBtn);
-}
-
-function copyToClipboard(text: string, btn: HTMLButtonElement): void {
-  navigator.clipboard.writeText(text).then(() => {
-    const orig = btn.textContent;
-    btn.textContent = "✓ Copied!";
-    setTimeout(() => {
-      btn.textContent = orig;
-    }, 1200);
-  });
-}
-
-function csvEsc(str: string): string {
-  if (str.includes(",") || str.includes('"') || str.includes("\n")) {
-    return '"' + str.replace(/"/g, '""') + '"';
-  }
-  return str;
 }
 
 // ─── Query history ───
@@ -1366,6 +1287,7 @@ function renderHistory(history: string[]): void {
       item.addEventListener("click", (e) => {
         e.stopPropagation();
         editor.setValue(sql);
+        editorDirty = true;
         editor.focus();
         historyDropdown.style.display = "none";
       });
@@ -1384,20 +1306,29 @@ function initColumnResize(): void {
       me.preventDefault();
       me.stopPropagation();
       const th = (resizer as HTMLElement).parentElement!;
+      const colIdx = th.getAttribute("data-col-idx");
       const startX = me.pageX;
       const startWidth = th.offsetWidth;
+      justResizedColumn = true;
       (resizer as HTMLElement).classList.add("active");
 
       function onMove(ev: MouseEvent): void {
         const newWidth = Math.max(50, startWidth + (ev.pageX - startX));
-        th.style.width = newWidth + "px";
-        th.style.minWidth = newWidth + "px";
-        th.style.maxWidth = newWidth + "px";
+        if (colIdx !== null) {
+          dataGrid.style.setProperty(`--col-w-${colIdx}`, `${newWidth}px`);
+        } else {
+          th.style.width = newWidth + "px";
+          th.style.minWidth = newWidth + "px";
+          th.style.maxWidth = newWidth + "px";
+        }
       }
       function onUp(): void {
         (resizer as HTMLElement).classList.remove("active");
         document.removeEventListener("mousemove", onMove);
         document.removeEventListener("mouseup", onUp);
+        setTimeout(() => {
+          justResizedColumn = false;
+        }, 0);
       }
       document.addEventListener("mousemove", onMove);
       document.addEventListener("mouseup", onUp);
@@ -1428,197 +1359,6 @@ function switchView(view: "table" | "chart" | "diff"): void {
   }
 }
 
-// ─── Query Builder ───
-
-function populateBuilder(): void {
-  builderTableSelect.innerHTML = '<option value="">Select table...</option>';
-  schemaTables.forEach((t) => {
-    const opt = document.createElement("option");
-    opt.value = t.name;
-    opt.textContent = t.name;
-    if (builderTable === t.name) opt.selected = true;
-    builderTableSelect.appendChild(opt);
-  });
-  populateBuilderColumns();
-  updateBuilderSql();
-}
-
-function populateBuilderColumns(): void {
-  builderColumnsDiv.innerHTML = "";
-  builderGroupBySelect.innerHTML = "";
-  builderOrderBySelect.innerHTML = '<option value="">None</option>';
-
-  const table = schemaTables.find((t) => t.name === builderTable);
-  if (!table) {
-    builderColumnsDiv.innerHTML = '<span class="builder-hint">Select a table first</span>';
-    return;
-  }
-
-  const allLabel = document.createElement("label");
-  allLabel.className = "builder-col-item";
-  const allCb = document.createElement("input");
-  allCb.type = "checkbox";
-  allCb.checked = builderSelectAll;
-  allCb.addEventListener("change", () => {
-    builderSelectAll = allCb.checked;
-    if (builderSelectAll) builderSelectedCols.clear();
-    populateBuilderColumns();
-    updateBuilderSql();
-  });
-  allLabel.appendChild(allCb);
-  allLabel.appendChild(document.createTextNode(" * (all)"));
-  builderColumnsDiv.appendChild(allLabel);
-
-  table.columns.forEach((col) => {
-    const label = document.createElement("label");
-    label.className = "builder-col-item";
-    const cb = document.createElement("input");
-    cb.type = "checkbox";
-    cb.checked = builderSelectAll || builderSelectedCols.has(col.name);
-    cb.disabled = builderSelectAll;
-    cb.addEventListener("change", () => {
-      if (cb.checked) builderSelectedCols.add(col.name);
-      else builderSelectedCols.delete(col.name);
-      updateBuilderSql();
-    });
-    const text = document.createElement("span");
-    text.textContent = ` ${col.name}`;
-    const typeSpan = document.createElement("span");
-    typeSpan.className = "builder-col-type";
-    typeSpan.textContent = col.type.toLowerCase();
-    label.appendChild(cb);
-    label.appendChild(text);
-    label.appendChild(typeSpan);
-    builderColumnsDiv.appendChild(label);
-
-    const gbOpt = document.createElement("option");
-    gbOpt.value = col.name;
-    gbOpt.textContent = col.name;
-    if (builderGroupBy.has(col.name)) gbOpt.selected = true;
-    builderGroupBySelect.appendChild(gbOpt);
-
-    const obOpt = document.createElement("option");
-    obOpt.value = col.name;
-    obOpt.textContent = col.name;
-    if (builderOrderBy === col.name) obOpt.selected = true;
-    builderOrderBySelect.appendChild(obOpt);
-  });
-
-  renderBuilderFilters();
-}
-
-function renderBuilderFilters(): void {
-  builderFiltersDiv.innerHTML = "";
-  const table = schemaTables.find((t) => t.name === builderTable);
-  if (!table) return;
-
-  builderFilters.forEach((filter, idx) => {
-    const row = document.createElement("div");
-    row.className = "builder-filter-row";
-
-    const colSelect = document.createElement("select");
-    colSelect.className = "builder-select";
-    colSelect.innerHTML = '<option value="">Column...</option>';
-    table.columns.forEach((col) => {
-      const opt = document.createElement("option");
-      opt.value = col.name;
-      opt.textContent = col.name;
-      if (filter.col === col.name) opt.selected = true;
-      colSelect.appendChild(opt);
-    });
-    colSelect.addEventListener("change", () => {
-      builderFilters[idx].col = colSelect.value;
-      updateBuilderSql();
-    });
-
-    const opSelect = document.createElement("select");
-    opSelect.className = "builder-select builder-select-sm";
-    ["=", "!=", ">", "<", ">=", "<=", "LIKE", "IS NULL", "IS NOT NULL"].forEach((op) => {
-      const opt = document.createElement("option");
-      opt.value = op;
-      opt.textContent = op;
-      if (filter.op === op) opt.selected = true;
-      opSelect.appendChild(opt);
-    });
-    opSelect.addEventListener("change", () => {
-      builderFilters[idx].op = opSelect.value;
-      renderBuilderFilters();
-      updateBuilderSql();
-    });
-
-    const valInput = document.createElement("input");
-    valInput.className = "builder-input";
-    valInput.placeholder = "Value...";
-    valInput.value = filter.val;
-    valInput.disabled = filter.op === "IS NULL" || filter.op === "IS NOT NULL";
-    valInput.addEventListener("input", () => {
-      builderFilters[idx].val = valInput.value;
-      updateBuilderSql();
-    });
-
-    const removeBtn = document.createElement("button");
-    removeBtn.className = "icon-btn";
-    removeBtn.title = "Remove filter";
-    removeBtn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>';
-    removeBtn.addEventListener("click", () => {
-      builderFilters.splice(idx, 1);
-      renderBuilderFilters();
-      updateBuilderSql();
-    });
-
-    row.appendChild(colSelect);
-    row.appendChild(opSelect);
-    row.appendChild(valInput);
-    row.appendChild(removeBtn);
-    builderFiltersDiv.appendChild(row);
-  });
-}
-
-function updateBuilderSql(): void {
-  builderSqlPreview.textContent = generateBuilderSql();
-}
-
-function generateBuilderSql(): string {
-  if (!builderTable) return "-- Select a table to build a query";
-
-  let cols = "*";
-  if (!builderSelectAll && builderSelectedCols.size > 0) {
-    cols = [...builderSelectedCols].map((c) => `"${c}"`).join(", ");
-  }
-
-  let sql = `SELECT ${cols}\nFROM ${quoteTableSql(builderTable)}`;
-
-  const validFilters = builderFilters.filter((f) => {
-    if (!f.col) return false;
-    if (f.op === "IS NULL" || f.op === "IS NOT NULL") return true;
-    return f.val !== "";
-  });
-
-  if (validFilters.length > 0) {
-    const conditions = validFilters.map((f) => {
-      if (f.op === "IS NULL") return `"${f.col}" IS NULL`;
-      if (f.op === "IS NOT NULL") return `"${f.col}" IS NOT NULL`;
-      if (f.op === "LIKE") return `"${f.col}" LIKE '${f.val.replace(/'/g, "''")}'`;
-      const numVal = Number(f.val);
-      const isNum = !isNaN(numVal) && f.val.trim() !== "";
-      return `"${f.col}" ${f.op} ${isNum ? f.val : `'${f.val.replace(/'/g, "''")}'`}`;
-    });
-    sql += `\nWHERE ${conditions.join("\n  AND ")}`;
-  }
-
-  if (builderGroupBy.size > 0) {
-    sql += `\nGROUP BY ${[...builderGroupBy].map((c) => `"${c}"`).join(", ")}`;
-  }
-
-  if (builderOrderBy) {
-    sql += `\nORDER BY "${builderOrderBy}" ${builderOrderDir}`;
-  }
-
-  sql += `\nLIMIT ${builderLimit}`;
-
-  return sql;
-}
-
 // ─── Charts ───
 
 const CHART_COLORS = [
@@ -1630,11 +1370,11 @@ const CHART_COLORS = [
   "var(--vscode-charts-orange, #e8ab53)",
 ];
 
+const NUMERIC_TYPE_RE =
+  /\b(?:TINYINT|SMALLINT|INTEGER|BIGINT|HUGEINT|UTINYINT|USMALLINT|UINTEGER|UBIGINT|UHUGEINT|INT|INT1|INT2|INT4|INT8|FLOAT|DOUBLE|DECIMAL|NUMERIC|REAL)\b/i;
+
 function isNumericType(type: string): boolean {
-  const t = type.toUpperCase();
-  return ["INTEGER", "BIGINT", "SMALLINT", "TINYINT", "FLOAT", "DOUBLE", "DECIMAL",
-    "HUGEINT", "UBIGINT", "UINTEGER", "USMALLINT", "UTINYINT", "INT", "INT4",
-    "INT8", "INT2", "REAL", "NUMERIC"].some((n) => t.includes(n));
+  return NUMERIC_TYPE_RE.test(type);
 }
 
 function populateChartControls(): void {
@@ -1940,21 +1680,39 @@ function showDiffView(): void {
 // ─── Helpers ───
 
 function showError(message: string): void {
-  emptyState.style.display = "none";
-  gridWrapper.style.display = "none";
-  chartPanel.style.display = "none";
-  diffPanel.style.display = "none";
-  errorBanner.style.display = "block";
-  errorBanner.textContent = message;
-  pagination.style.display = "none";
-  viewToggle.style.display = "none";
-  csvBtn.disabled = true;
-  jsonBtn.disabled = true;
-  statusBar.innerHTML = "";
+  if (currentColumns.length === 0) {
+    emptyState.style.display = "none";
+  }
+  errorBannerText.textContent = message;
+  errorBanner.style.display = "flex";
 }
 
 function clearError(): void {
   errorBanner.style.display = "none";
+  errorBannerText.textContent = "";
+}
+
+function showStatusNotice(message: string): void {
+  if (statusNoticeTimer !== null) {
+    clearTimeout(statusNoticeTimer);
+    statusNoticeTimer = null;
+  }
+  statusBar.querySelectorAll(".status-notice-sep, .status-notice").forEach((el) => el.remove());
+  if (statusBar.children.length > 0) {
+    const sep = document.createElement("span");
+    sep.className = "status-notice-sep";
+    sep.style.opacity = "0.3";
+    sep.textContent = "|";
+    statusBar.appendChild(sep);
+  }
+  const notice = document.createElement("span");
+  notice.className = "status-item status-notice";
+  notice.textContent = message;
+  statusBar.appendChild(notice);
+  statusNoticeTimer = setTimeout(() => {
+    statusNoticeTimer = null;
+    statusBar.querySelectorAll(".status-notice-sep, .status-notice").forEach((el) => el.remove());
+  }, 2500);
 }
 
 function showLoading(): void {
@@ -1981,11 +1739,7 @@ function calcColWidth(col: ColumnInfo, colIdx: number): number {
 function getCellClass(value: unknown, col: ColumnInfo | undefined): string {
   if (value === null || value === undefined) return "cell-null";
   const t = ((col?.type) ?? "").toUpperCase();
-  if (
-    ["INTEGER", "BIGINT", "SMALLINT", "TINYINT", "FLOAT", "DOUBLE", "DECIMAL",
-      "HUGEINT", "UBIGINT", "UINTEGER", "USMALLINT", "UTINYINT", "INT", "INT4",
-      "INT8", "INT2", "REAL", "NUMERIC"].some((n) => t.includes(n))
-  ) {
+  if (NUMERIC_TYPE_RE.test(t)) {
     return "cell-number";
   }
   if (t === "BOOLEAN" || t === "BOOL") return "cell-bool";
@@ -2008,9 +1762,11 @@ function formatNumber(n: number): string {
 }
 
 function esc(str: string): string {
-  const el = document.createElement("span");
-  el.textContent = str;
-  return el.innerHTML;
+  return str
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
 }
 
 bridge.postMessage({ type: "ready" });

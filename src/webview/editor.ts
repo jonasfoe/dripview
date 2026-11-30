@@ -38,9 +38,12 @@ export function createEditor(
   options: {
     onRun: () => void;
     onExplain: () => void;
+    onUserEdit?: (isEmpty: boolean) => void;
     placeholder?: string;
   }
 ): EditorController {
+  let suppressUserEdit = false;
+
   const runKeymap = keymap.of([
     {
       key: "Mod-Enter",
@@ -58,10 +61,17 @@ export function createEditor(
     },
   ]);
 
+  const userEditListener = EditorView.updateListener.of((update) => {
+    if (update.docChanged && !suppressUserEdit) {
+      options.onUserEdit?.(update.state.doc.length === 0);
+    }
+  });
+
   const state = EditorState.create({
     doc: "",
     extensions: [
       runKeymap,
+      userEditListener,
       vscodeTheme,
       vscodeHighlight,
       syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
@@ -96,9 +106,14 @@ export function createEditor(
       return view.state.doc.toString();
     },
     setValue(text: string): void {
-      view.dispatch({
-        changes: { from: 0, to: view.state.doc.length, insert: text },
-      });
+      suppressUserEdit = true;
+      try {
+        view.dispatch({
+          changes: { from: 0, to: view.state.doc.length, insert: text },
+        });
+      } finally {
+        suppressUserEdit = false;
+      }
     },
     focus(): void {
       view.focus();

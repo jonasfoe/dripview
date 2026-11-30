@@ -1,0 +1,65 @@
+# DripView UX & Refactor Backlog
+
+Tracked improvements and architectural follow-ups for **DripView** (`dripgrep.dripview`).
+
+## Batch 1 — Critical Bug Fixes, Hygiene & UI Simplification (Done)
+
+- [x] Fix loading overlay lockup when cancelling the Export Save dialog (`exportCancelled`).
+- [x] Fix `COPY (...) TO ...` export failures on trailing `;` / trailing `-- comments`, sync sorted table `ORDER BY` into `exportSql`, and update `exportSql` after `SUMMARIZE` / `DESCRIBE`.
+- [x] Keep the data grid visible below a dismissible error banner when a SQL query fails.
+- [x] Protect dirty SQL editor drafts when clicking tables in the Schema sidebar; sync editor when sorting in unmodified table-browse mode.
+- [x] Make **Refresh** reload the currently active table/page/sort or query result after reconnecting.
+- [x] Route **Copy page as CSV / JSON** through the extension host (`vscode.env.clipboard`) for untruncated values, preserving button icons and showing a transient status notice.
+- [x] Fix column resizing past `400px` clipping (`--col-w-<idx>` CSS variables on `<th>` and `<td>`) and prevent accidental sort click immediately after a resize drag.
+- [x] Guard cell single-click against non-empty text selections.
+- [x] Fix `INTERVAL` / `POINT` misclassification in numeric type checks, speed up HTML escaping, quote column identifiers on insert, use `COUNT(*)::BIGINT`, and fix `-1 rows` / `.` completion flickering in SQL autocomplete.
+- [x] Remove the half-finished Visual Query Builder (superseded by `@dripview` AI Chat and upcoming header quick actions).
+- [x] Add a helpful tooltip on **Snapshot** suggesting attaching additional files/tables to compare.
+
+## Batch 2 — Universal Column Header Sorting & Quick Actions (Next)
+
+- [ ] **Custom-SQL sorting across all pages:**
+  - For uncapped results (`!activeResult.truncated`), sort `activeResult.rows` in-memory on the extension host across all pages using `ColumnInfo.type` for numeric/string/`NULL` ordering without altering user SQL.
+  - For 10,000-row capped results (`truncated: true`), either wrap-and-rerun (`SELECT * FROM (<sql>) AS _q ORDER BY "col" DIR`) or sort the cached 10k rows with a status indicator + one-click **"Apply ORDER BY in SQL"**.
+- [ ] **Header quick actions** (hover `▾` trigger + right-click menu):
+  - Sort ASC / Sort DESC / Clear sort.
+  - **Value counts** (`SELECT "col", COUNT(*) AS n FROM ... GROUP BY 1 ORDER BY 2 DESC`).
+  - **Filter… / Exclude NULLs / Only NULLs** (inserts/appends `WHERE` into the SQL editor and runs).
+  - Copy column values (current page or distinct values).
+
+## Batch 3 — Spreadsheet-Style Multi-Cell Selection & TSV Copy-Paste
+
+- [ ] **Rectangular cell selection:**
+  - Single-click selects a cell; drag / `Shift+click` / `Shift+Arrow` selects a rectangular range `(r1..r2, c1..c2)`.
+  - Clicking a row number selects the row; `Ctrl/Cmd+A` inside the grid selects the current page.
+- [ ] **Inspect modal trigger:** Move cell inspect modal to **double-click** (or `Enter` / `Space`), preserving normal character-level text selection inside the modal.
+- [ ] **TSV Copy-Paste (`Ctrl/Cmd+C`):** Serialize the selected rectangle as `\t`-separated, `\n`-delimited TSV (resolving truncated >1,000-char cells from `activeResult` on the host, clean `NULL` handling) for direct paste into Excel, Google Sheets, Notion, and pandas.
+- [ ] **Live selection stats:** Show `Selected: N cells | Sum | Avg` in the status bar when a range is selected.
+
+## Batch 4 — Layout, Resizing & Workflow Polish
+
+- [ ] **Freely resizable SQL query box:** Remove the `160px` `.cm-scroller` height cap and add a bottom drag handle on `.query-bar` (resizable from ~36px up to ~60vh).
+- [ ] **Collapsible & resizable Schema sidebar:** Add a collapse toggle + resize drag handle, plus a quick filter input for schemas/tables/columns.
+- [ ] **Merged status & view bar:** Combine `.status-bar` and `.view-toggle` into a single compact toolbar (keeping `Table | Chart` on the left and `Snapshot / Compare` on the right).
+- [ ] **Grid ergonomics:** Make the `#` row-number column sticky horizontally (`position: sticky; left: 0`), persist manual column widths across paging/sorting, and support double-clicking `.col-resizer` to auto-fit column width.
+- [ ] **Run selected SQL:** `Ctrl+Enter` / `Cmd+Enter` executes the selected SQL text if non-empty, otherwise the full buffer.
+- [ ] **Query cancellation:** Add a Cancel button on the loading overlay wired to DuckDB `conn.interrupt()`.
+- [ ] **Pagination upgrades** (works directly with host-side `activeResult`, no full refactor required): First / Last buttons, jump-to-page input, and configurable page size (`50 / 100 / 500`).
+- [ ] **Configurable custom-SQL row cap (`dripview.maxQueryRows`):** Make the 10,000-row in-memory custom-SQL cap configurable via VS Code settings (note: table-browse pagination and `COPY (...)` file exports are already uncapped).
+
+## Batch 5 — Charts & Full-Table Snapshot / Compare
+
+- [ ] **Charts fixes:**
+  - Plot beyond the current 100-row page (up to ~2,000 rows from `activeResult` or host query).
+  - Preserve chosen chart type and X/Y axis columns across Table ↔ Chart toggles.
+  - Skip/handle `NULL` values properly instead of coercing them to `0`, and re-render on container resize.
+- [ ] **Full-table Snapshot & Compare:**
+  - Store snapshots and compute diffs on the extension host across the full table/result (up to 10,000 untruncated rows) with pagination.
+  - Distinguish `NULL` vs `""`, and show `old → new` in changed cells.
+
+## Longer-Term Refactoring & Future Features
+
+- [ ] **Modularize `src/webview/main.ts`:** Split into focused modules (`state.ts`, `grid.ts`, `selection.ts`, `charts.ts`, `sidebar.ts`) backed by an explicit `ViewSource` discriminated union (`table | query | profile`).
+- [ ] **Single source of truth on host:** Consolidate active result SQL, sort state, and export SQL in `viewerSession.ts`.
+- [ ] **Key-column / DuckDB `EXCEPT` Compare:** Optional key-column matching and DuckDB-backed diff for large datasets across files/tables.
+- [ ] **Lazy / background `COUNT(*)` in `getSchema()`:** Avoid blocking database open on serial `COUNT(*)` across many large tables.

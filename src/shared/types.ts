@@ -9,6 +9,7 @@ export interface SchemaTable {
   schema?: string;
   tableName?: string;
   rowCount: number;
+  rowCountEstimated?: boolean;
   columns: SchemaColumn[];
 }
 
@@ -665,6 +666,8 @@ export interface QueryResultMsg {
   columns: ColumnInfo[];
   rows: unknown[][];
   totalRows: number;
+  totalRowsEstimated?: boolean;
+  hasMore?: boolean;
   truncated?: boolean;
   truncatedCells?: [number, number][];
   timeMs: number;
@@ -679,6 +682,14 @@ export interface QueryResultMsg {
   executedSql?: string;
   exportSql?: string;
   canExport?: boolean;
+}
+
+export interface TableCountUpdatedMsg {
+  type: "tableCountUpdated";
+  table: string;
+  rowCount: number;
+  rowCountEstimated?: boolean;
+  resultId?: number;
 }
 
 export interface CellValueMsg {
@@ -762,6 +773,7 @@ export interface CapabilitiesMsg {
 
 export type WebviewIncomingMessage =
   | QueryResultMsg
+  | TableCountUpdatedMsg
   | CellValueMsg
   | ChartDataMsg
   | SnapshotSavedMsg

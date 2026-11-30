@@ -59,7 +59,9 @@ Tracked improvements and architectural follow-ups for **DripView** (`dripgrep.dr
 
 ## Longer-Term Refactoring & Future Features
 
+- [x] **Lazy / instant schema row counts & large-remote-DB safety:**
+  - Use DuckDB `duckdb_tables().estimated_size` and lazy on-open counts (`getSchema({ lazyCounts: true })`) instead of serial `COUNT(*)` across every local view/SQLite table on open, and cache table row counts once known (`!hasMore` or `COUNT(*)`).
+  - For remote MySQL/PostgreSQL (`dripdb://`) connections, skip automatic `COUNT(*)` on large tables (`LIMIT + 1` `hasMore` probing + `~est` row badges, no auto-select of `tables[0]` on open) and provide an on-demand **Exact count** button (`countTableRows`).
 - [ ] **Modularize `src/webview/main.ts`:** Split into focused modules (`state.ts`, `grid.ts`, `selection.ts`, `charts.ts`, `sidebar.ts`) backed by an explicit `ViewSource` discriminated union (`table | query | profile`).
 - [ ] **Single source of truth on host:** Consolidate active result SQL, sort state, and export SQL in `viewerSession.ts`.
 - [ ] **Key-column / DuckDB `EXCEPT` Compare:** Optional key-column matching and DuckDB-backed diff for large datasets across files/tables.
-- [ ] **Lazy / background `COUNT(*)` in `getSchema()`:** Avoid blocking database open on serial `COUNT(*)` across many large tables.

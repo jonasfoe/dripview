@@ -248,8 +248,43 @@ class AutoRemoteProvider implements IDataProvider {
     await this.active.reconnect();
   }
 
-  async getSchema(): Promise<SchemaInfo> {
-    return this.active.getSchema();
+  async getSchema(opts?: { lazyCounts?: boolean }): Promise<SchemaInfo> {
+    const schema = await this.active.getSchema(opts);
+    if (this.active instanceof DuckDBProvider) {
+      try {
+        const remoteSchema = await this.api.getSchema(this.uri);
+        const estMap = new Map<string, number>();
+        const infoByName = new Map(remoteSchema.tables.map((t) => [t.name, t]));
+        for (const t of remoteSchema.tables) {
+          if (t.rowCount >= 0) {
+            estMap.set(t.name, t.rowCount);
+          }
+        }
+        if (estMap.size > 0) {
+          this.active.setRemoteRowEstimates(estMap);
+        }
+        return {
+          tables: schema.tables.map((tbl) => {
+            if (tbl.catalog === "memory" || tbl.catalog === "temp") {
+              return tbl;
+            }
+            const match = infoByName.get(tbl.name);
+            if (!match) return tbl;
+            if (tbl.rowCount >= 0 && !tbl.rowCountEstimated) {
+              return tbl;
+            }
+            return {
+              ...tbl,
+              rowCount: match.rowCount,
+              rowCountEstimated: match.rowCountEstimated ?? true,
+            };
+          }),
+        };
+      } catch {
+        // Best-effort estimate enrichment; DuckDB schema still succeeds cleanly.
+      }
+    }
+    return schema;
   }
 
   async getTableData(
@@ -257,15 +292,37 @@ class AutoRemoteProvider implements IDataProvider {
     page: number,
     sortCol?: string,
     sortDirection?: SortDir,
-    where?: RemoteWhereFilter
+    where?: RemoteWhereFilter,
+    pageSize?: number
   ): Promise<IQueryResult> {
     return this.active.getTableData(
       table,
       page,
       sortCol,
       sortDirection,
-      where
+      where,
+      pageSize
     );
+  }
+
+  async countTableRows(table: string): Promise<number> {
+    if (
+      this.active instanceof DuckDBProvider &&
+      typeof this.api.countTableRows === "function" &&
+      !table.includes(".")
+    ) {
+      try {
+        const count = await this.api.countTableRows(this.uri, table);
+        this.active.setExactRowCount(table, count);
+        return count;
+      } catch {
+        // Fallback to DuckDB provider count if native helper fails or table is local/memory
+      }
+    }
+    if (this.active.countTableRows) {
+      return this.active.countTableRows(table);
+    }
+    throw new Error("countTableRows is not supported by the active provider.");
   }
 
   async describeTable(table: string): Promise<IQueryResult> {

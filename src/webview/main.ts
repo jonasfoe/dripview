@@ -15,6 +15,7 @@ import {
   type QueryResultMsg,
   type SchemaTable,
   type SnapshotSavedMsg,
+  type TableCountUpdatedMsg,
   type WebviewIncomingMessage,
   type SortDir,
 } from "../shared/types";
@@ -27,6 +28,9 @@ let currentPage = 0;
 let currentPageSize = PAGE_SIZE;
 let totalRows = 0;
 let totalPages = 0;
+let currentTotalRowsEstimated = false;
+let currentHasMore: boolean | undefined = undefined;
+let lastResultTimeMs: number | undefined = undefined;
 let currentColumns: ColumnInfo[] = [];
 let currentRows: unknown[][] = [];
 let sortColumn: string | null = null;
@@ -173,6 +177,9 @@ bridge.onMessage((msg: WebviewIncomingMessage) => {
     case "queryResult":
       renderResult(msg);
       hideLoading();
+      break;
+    case "tableCountUpdated":
+      handleTableCountUpdated(msg);
       break;
     case "chartData":
       handleChartData(msg);
@@ -694,9 +701,16 @@ function createSchemaTableItem(
 
   const badge = document.createElement("span");
   badge.className = "table-badge";
-  badge.textContent = formatNumber(t.rowCount);
-  badge.title =
-    t.rowCount >= 0 ? t.rowCount.toLocaleString() + " rows" : "unknown";
+  if (t.rowCount < 0) {
+    badge.textContent = "";
+    badge.title = "Row count loads when opened";
+  } else if (t.rowCountEstimated) {
+    badge.textContent = `~${formatNumber(t.rowCount)}`;
+    badge.title = `~${t.rowCount.toLocaleString()} rows (estimated)`;
+  } else {
+    badge.textContent = formatNumber(t.rowCount);
+    badge.title = t.rowCount.toLocaleString() + " rows";
+  }
 
   row.appendChild(toggle);
   row.appendChild(name);
@@ -882,7 +896,12 @@ function renderResult(result: QueryResultMsg): void {
     currentPageSize = result.pageSize;
   }
   totalRows = result.totalRows ?? currentRows.length;
-  totalPages = Math.max(1, Math.ceil(totalRows / currentPageSize));
+  currentTotalRowsEstimated = Boolean(result.totalRowsEstimated);
+  currentHasMore = result.hasMore;
+  lastResultTimeMs = result.timeMs;
+  totalPages = totalRows >= 0
+    ? Math.max(1, Math.ceil(totalRows / currentPageSize))
+    : currentPage + 1 + (currentHasMore ? 1 : 0);
   currentPage = result.page ?? 0;
   currentResultId = result.resultId ?? null;
   currentResultTruncated = Boolean(result.truncated);
@@ -941,57 +960,7 @@ function renderResult(result: QueryResultMsg): void {
   const canExport = result.canExport ?? Boolean(lastExecutedSql);
   currentCanExport = canExport;
 
-  // Status bar
-  const parts: string[] = [];
-  if (result.timeMs !== undefined) {
-    parts.push(`<span class="status-item">${formatTime(result.timeMs)}</span>`);
-  }
-  parts.push(
-    `<span class="status-item">${totalRows.toLocaleString()} row${totalRows !== 1 ? "s" : ""}</span>`
-  );
-  parts.push(
-    `<span class="status-item">${currentColumns.length} col${currentColumns.length !== 1 ? "s" : ""}</span>`
-  );
-  if (!currentTable && currentContextTable) {
-    parts.push(
-      `<span class="status-item status-context">From <strong>${esc(currentContextTable)}</strong> <button type="button" class="status-link-btn" id="browse-context-table-btn" title="Browse all rows of ${esc(currentContextTable)}">Browse full table</button></span>`
-    );
-  }
-  if (currentResultTruncated) {
-    const sortUpgradeBtn =
-      sortColumn && currentCanExport && currentResultId !== null
-        ? ` <button type="button" class="status-link-btn" id="sort-full-sql-btn" title="Re-run the full query in DuckDB with ORDER BY to sort across all rows beyond the 10,000-row cap">Sort full query in SQL</button>`
-        : "";
-    parts.push(
-      `<span class="status-item status-warning" title="Result reached the safety row cap; add a LIMIT/WHERE clause or export to file for full results">capped at ${totalRows.toLocaleString()} rows${sortUpgradeBtn}</span>`
-    );
-  }
-  statusBar.innerHTML = parts.join('<span style="opacity:0.3">|</span>');
-  if (!currentTable && currentContextTable) {
-    const ctxTable = currentContextTable;
-    document
-      .getElementById("browse-context-table-btn")
-      ?.addEventListener("click", () => selectTable(ctxTable));
-  }
-  if (currentResultTruncated && sortColumn && currentCanExport && currentResultId !== null) {
-    const rid = currentResultId;
-    const col = sortColumn;
-    const dir = sortDir;
-    document
-      .getElementById("sort-full-sql-btn")
-      ?.addEventListener("click", () => {
-        highlightRow = null;
-        highlightColumn = null;
-        showLoading();
-        bridge.postMessage({
-          type: "sortQueryResult",
-          resultId: rid,
-          sortColumn: col,
-          sortDir: dir,
-          wrapInSql: true,
-        });
-      });
-  }
+  renderStatusBar();
 
   emptyState.style.display = "none";
   clearError();
@@ -1113,6 +1082,93 @@ function renderGrid(): void {
   }
 }
 
+function handleTableCountUpdated(msg: TableCountUpdatedMsg): void {
+  hideLoading();
+  if (msg.table === currentTable) {
+    totalRows = msg.rowCount;
+    currentTotalRowsEstimated = Boolean(msg.rowCountEstimated);
+    totalPages = Math.max(1, Math.ceil(totalRows / currentPageSize));
+    currentHasMore = (currentPage + 1) * currentPageSize < totalRows;
+    renderStatusBar();
+    renderPagination();
+  }
+}
+
+function renderStatusBar(): void {
+  const parts: string[] = [];
+  if (lastResultTimeMs !== undefined) {
+    parts.push(`<span class="status-item">${formatTime(lastResultTimeMs)}</span>`);
+  }
+
+  let rowSummary: string;
+  if (currentTotalRowsEstimated && currentTable) {
+    const countLabel =
+      totalRows >= 0
+        ? `~${totalRows.toLocaleString()} rows`
+        : `${currentRows.length.toLocaleString()}${currentHasMore ? "+" : ""} rows`;
+    rowSummary =
+      `<span class="status-item" title="Estimated row count to avoid expensive COUNT(*) scans on large tables">` +
+      `${countLabel} <button type="button" class="status-link-btn" id="exact-count-btn" title="Run SELECT COUNT(*) on this table">Exact count</button>` +
+      `</span>`;
+  } else {
+    rowSummary = `<span class="status-item">${totalRows.toLocaleString()} row${totalRows !== 1 ? "s" : ""}</span>`;
+  }
+  parts.push(rowSummary);
+
+  parts.push(
+    `<span class="status-item">${currentColumns.length} col${currentColumns.length !== 1 ? "s" : ""}</span>`
+  );
+  if (!currentTable && currentContextTable) {
+    parts.push(
+      `<span class="status-item status-context">From <strong>${esc(currentContextTable)}</strong> <button type="button" class="status-link-btn" id="browse-context-table-btn" title="Browse all rows of ${esc(currentContextTable)}">Browse full table</button></span>`
+    );
+  }
+  if (currentResultTruncated) {
+    const sortUpgradeBtn =
+      sortColumn && currentCanExport && currentResultId !== null
+        ? ` <button type="button" class="status-link-btn" id="sort-full-sql-btn" title="Re-run the full query in DuckDB with ORDER BY to sort across all rows beyond the 10,000-row cap">Sort full query in SQL</button>`
+        : "";
+    parts.push(
+      `<span class="status-item status-warning" title="Result reached the safety row cap; add a LIMIT/WHERE clause or export to file for full results">capped at ${totalRows.toLocaleString()} rows${sortUpgradeBtn}</span>`
+    );
+  }
+  statusBar.innerHTML = parts.join('<span style="opacity:0.3">|</span>');
+
+  if (currentTotalRowsEstimated && currentTable) {
+    const tbl = currentTable;
+    const rid = currentResultId ?? undefined;
+    document.getElementById("exact-count-btn")?.addEventListener("click", () => {
+      showLoading();
+      bridge.postMessage({ type: "countTableRows", table: tbl, resultId: rid });
+    });
+  }
+  if (!currentTable && currentContextTable) {
+    const ctxTable = currentContextTable;
+    document
+      .getElementById("browse-context-table-btn")
+      ?.addEventListener("click", () => selectTable(ctxTable));
+  }
+  if (currentResultTruncated && sortColumn && currentCanExport && currentResultId !== null) {
+    const rid = currentResultId;
+    const col = sortColumn;
+    const dir = sortDir;
+    document
+      .getElementById("sort-full-sql-btn")
+      ?.addEventListener("click", () => {
+        highlightRow = null;
+        highlightColumn = null;
+        showLoading();
+        bridge.postMessage({
+          type: "sortQueryResult",
+          resultId: rid,
+          sortColumn: col,
+          sortDir: dir,
+          wrapInSql: true,
+        });
+      });
+  }
+}
+
 function shouldShowPagination(): boolean {
   if (activeView === "diff" && diffState) {
     const pages = Math.max(1, Math.ceil(diffState.totalRows / diffState.pageSize));
@@ -1122,7 +1178,10 @@ function shouldShowPagination(): boolean {
   return (
     activeView === "table" &&
     canPaginate &&
-    (totalPages > 1 || totalRows > PAGE_SIZE_OPTIONS[0])
+    (totalPages > 1 ||
+      totalRows > PAGE_SIZE_OPTIONS[0] ||
+      Boolean(currentHasMore) ||
+      currentPage > 0)
   );
 }
 
@@ -1134,12 +1193,40 @@ function renderPagination(): void {
   const isDiff = activeView === "diff" && diffState !== null;
   const viewPageSize = isDiff ? diffState!.pageSize : currentPageSize;
   const viewTotalRows = isDiff ? diffState!.totalRows : totalRows;
-  const viewTotalPages = Math.max(1, Math.ceil(viewTotalRows / viewPageSize));
-  let viewPage = Math.max(0, Math.min(isDiff ? diffState!.page : currentPage, viewTotalPages - 1));
+  const unknownTotal = !isDiff && viewTotalRows < 0;
+  const isEstimated = !isDiff && currentTotalRowsEstimated;
+  const viewTotalPages = unknownTotal
+    ? (isDiff ? 1 : currentPage + 1 + (currentHasMore ? 1 : 0))
+    : Math.max(1, Math.ceil(viewTotalRows / viewPageSize));
+  const viewPage = unknownTotal
+    ? Math.max(0, currentPage)
+    : Math.max(0, Math.min(isDiff ? diffState!.page : currentPage, viewTotalPages - 1));
 
   pagination.style.display = "flex";
-  const start = viewTotalRows === 0 ? 0 : viewPage * viewPageSize + 1;
-  const end = Math.min((viewPage + 1) * viewPageSize, viewTotalRows);
+
+  let infoText: string;
+  if (unknownTotal) {
+    const start = currentRows.length > 0 ? viewPage * viewPageSize + 1 : 0;
+    const end = viewPage * viewPageSize + currentRows.length;
+    infoText = `Rows ${start.toLocaleString()} – ${end.toLocaleString()}${currentHasMore ? "+" : ""}`;
+  } else {
+    const start = viewTotalRows === 0 ? 0 : viewPage * viewPageSize + 1;
+    const end = Math.min((viewPage + 1) * viewPageSize, viewTotalRows);
+    const totalLabel = isEstimated ? `~${viewTotalRows.toLocaleString()}` : viewTotalRows.toLocaleString();
+    infoText = `Rows ${start.toLocaleString()} – ${end.toLocaleString()} of ${totalLabel}`;
+  }
+
+  const nextDisabled = !isDiff && isEstimated && currentHasMore !== undefined
+    ? !currentHasMore
+    : viewPage >= viewTotalPages - 1;
+  const lastDisabled = (!isDiff && isEstimated) || viewPage >= viewTotalPages - 1;
+  const lastTitle = !isDiff && isEstimated
+    ? "Run Exact count to jump to the last page"
+    : "Last page";
+
+  const pageIndicatorHtml = unknownTotal
+    ? `<span class="page-indicator">Page <input type="number" class="page-jump-input" id="page-jump-input" min="1" value="${viewPage + 1}" title="Jump to page"></span>`
+    : `<span class="page-indicator">Page <input type="number" class="page-jump-input" id="page-jump-input" min="1" max="${viewTotalPages}" value="${viewPage + 1}" title="Jump to page"> of ${isEstimated ? `~${viewTotalPages.toLocaleString()}` : viewTotalPages.toLocaleString()}</span>`;
 
   const sizeOptions = PAGE_SIZE_OPTIONS.map(
     (sz) =>
@@ -1147,14 +1234,14 @@ function renderPagination(): void {
   ).join("");
 
   pagination.innerHTML =
-    `<span class="pagination-info">Rows ${start.toLocaleString()} – ${end.toLocaleString()} of ${viewTotalRows.toLocaleString()}</span>` +
+    `<span class="pagination-info">${infoText}</span>` +
     `<div class="pagination-controls">` +
     `<select class="page-size-select" id="page-size-select" title="Rows per page">${sizeOptions}</select>` +
     `<button class="page-btn" id="first-btn" title="First page"${viewPage === 0 ? " disabled" : ""}>⟪</button>` +
     `<button class="page-btn" id="prev-btn"${viewPage === 0 ? " disabled" : ""}>← Prev</button>` +
-    `<span class="page-indicator">Page <input type="number" class="page-jump-input" id="page-jump-input" min="1" max="${viewTotalPages}" value="${viewPage + 1}" title="Jump to page"> of ${viewTotalPages.toLocaleString()}</span>` +
-    `<button class="page-btn" id="next-btn"${viewPage >= viewTotalPages - 1 ? " disabled" : ""}>Next →</button>` +
-    `<button class="page-btn" id="last-btn" title="Last page"${viewPage >= viewTotalPages - 1 ? " disabled" : ""}>⟫</button>` +
+    pageIndicatorHtml +
+    `<button class="page-btn" id="next-btn"${nextDisabled ? " disabled" : ""}>Next →</button>` +
+    `<button class="page-btn" id="last-btn" title="${lastTitle}"${lastDisabled ? " disabled" : ""}>⟫</button>` +
     `</div>`;
 
   const requestPage = (targetPage: number, targetSize = viewPageSize) => {
@@ -1199,10 +1286,10 @@ function renderPagination(): void {
     if (viewPage > 0) requestPage(viewPage - 1);
   });
   $("next-btn")?.addEventListener("click", () => {
-    if (viewPage < viewTotalPages - 1) requestPage(viewPage + 1);
+    if (!nextDisabled) requestPage(viewPage + 1);
   });
   $("last-btn")?.addEventListener("click", () => {
-    if (viewPage < viewTotalPages - 1) requestPage(viewTotalPages - 1);
+    if (!lastDisabled && viewPage < viewTotalPages - 1) requestPage(viewTotalPages - 1);
   });
 
   const pageSizeSelect = $("page-size-select") as HTMLSelectElement | null;
@@ -1228,7 +1315,9 @@ function renderPagination(): void {
       jumpInput.value = String(viewPage + 1);
       return;
     }
-    const targetPage = Math.max(0, Math.min(viewTotalPages - 1, raw - 1));
+    const targetPage = unknownTotal
+      ? Math.max(0, raw - 1)
+      : Math.max(0, Math.min(viewTotalPages - 1, raw - 1));
     if (targetPage !== viewPage) {
       requestPage(targetPage);
     } else {

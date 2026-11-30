@@ -26,6 +26,8 @@ export interface QueryResult {
   columns: ColumnInfo[];
   rows: unknown[][];
   totalRows: number;
+  totalRowsEstimated?: boolean;
+  hasMore?: boolean;
   timeMs: number;
   truncated?: boolean;
 }
@@ -255,6 +257,10 @@ export class DuckDBProvider implements IDataProvider {
     string,
     { catalog?: string; schema: string; table: string }
   >();
+  private readonly tableRowCountCache = new Map<
+    string,
+    { count: number; estimated: boolean }
+  >();
   private attachedSources: AttachedSource[] = [];
   private sqliteTempDir: string | null = null;
   private sqliteAttachMode: "direct" | "immutable" | "snapshot" | null = null;
@@ -303,8 +309,80 @@ export class DuckDBProvider implements IDataProvider {
 
   async reconnect(): Promise<void> {
     this.sqliteAttachMode = null;
+    this.tableRowCountCache.clear();
     this.closeHandles();
     await this.connect();
+  }
+
+  setRemoteRowEstimates(estimates: ReadonlyMap<string, number>): void {
+    for (const [tableName, count] of estimates) {
+      const existing = this.tableRowCountCache.get(tableName);
+      if (existing && !existing.estimated) continue;
+      this.tableRowCountCache.set(tableName, { count, estimated: true });
+    }
+  }
+
+  setExactRowCount(table: string, count: number): void {
+    this.tableRowCountCache.set(table, { count, estimated: false });
+  }
+
+  async countTableRows(table: string): Promise<number> {
+    return this.withConnection(async (conn) => {
+      if (this.isXlsxMode && this.xlsxSheets.includes(table)) {
+        await this.ensureXlsxSheetLoaded(conn, table);
+      }
+      const reader = await conn.runAndReadAll(
+        `SELECT COUNT(*)::BIGINT FROM ${this.quoteTableRef(table)}`
+      );
+      const count = Number(reader.getRows()[0][0]);
+      this.tableRowCountCache.set(table, { count, estimated: false });
+      return count;
+    });
+  }
+
+  private isRemoteTable(table: string): boolean {
+    const entry = this.tableCatalog.get(table);
+    if (entry?.catalog) {
+      const src = this.attachedSources.find((s) => s.alias === entry.catalog);
+      if (src) {
+        return src.kind === "mysql" || src.kind === "postgres";
+      }
+      if (entry.catalog === "memory" || entry.catalog === "temp") {
+        return false;
+      }
+      return Boolean(this.remoteParams);
+    }
+    return Boolean(this.remoteParams);
+  }
+
+  private async fetchDuckDbTableEstimates(conn: DuckDBConnection): Promise<{
+    currentDb: string;
+    estimates: Map<string, number>;
+  }> {
+    const estimates = new Map<string, number>();
+    let currentDb = "memory";
+    try {
+      const dbReader = await conn.runAndReadAll("SELECT current_database()");
+      const dbVal = dbReader.getRows()[0]?.[0];
+      if (typeof dbVal === "string" && dbVal) {
+        currentDb = dbVal;
+      }
+      const estReader = await conn.runAndReadAll(
+        "SELECT database_name, schema_name, table_name, estimated_size FROM duckdb_tables()"
+      );
+      for (const row of estReader.getRows()) {
+        const db = String(row[0] ?? "");
+        const schema = String(row[1] ?? "");
+        const tbl = String(row[2] ?? "");
+        const size = Number(row[3] ?? 0);
+        if (db && schema && tbl && Number.isFinite(size)) {
+          estimates.set(`${db}\0${schema}\0${tbl}`, size);
+        }
+      }
+    } catch {
+      // Ignore if catalog introspection is unavailable
+    }
+    return { currentDb, estimates };
   }
 
   private clearIdleTimer(): void {
@@ -639,7 +717,11 @@ export class DuckDBProvider implements IDataProvider {
     return quoteIdent(table);
   }
 
-  private async querySchemaTables(conn: DuckDBConnection): Promise<SchemaTable[]> {
+  private async querySchemaTables(
+    conn: DuckDBConnection,
+    lazyCounts: boolean,
+    estLookup?: { currentDb: string; estimates: Map<string, number> }
+  ): Promise<SchemaTable[]> {
     const colReader = await conn.runAndReadAll(`
       SELECT table_schema, table_name, column_name, data_type
       FROM information_schema.columns
@@ -677,22 +759,59 @@ export class DuckDBProvider implements IDataProvider {
       tableMap.get(displayName)!.columns.push({ name: colName, type: colType });
     }
 
+    const duckDbInfo = lazyCounts
+      ? estLookup ?? (await this.fetchDuckDbTableEstimates(conn))
+      : undefined;
+
     const tables: SchemaTable[] = [];
     for (const [displayName, info] of tableMap) {
       let rowCount = -1;
-      try {
-        const countReader = await conn.runAndReadAll(
-          `SELECT COUNT(*)::BIGINT FROM ${this.quoteTableRef(displayName)}`
+      let rowCountEstimated: boolean | undefined;
+      const cached = this.tableRowCountCache.get(displayName);
+      if (cached) {
+        rowCount = cached.count;
+        if (cached.estimated) rowCountEstimated = true;
+      } else if (duckDbInfo) {
+        const est = duckDbInfo.estimates.get(
+          `${duckDbInfo.currentDb}\0${info.schema}\0${info.tableName}`
         );
-        rowCount = Number(countReader.getRows()[0][0]);
-      } catch {
-        // ignore
+        if (est !== undefined) {
+          rowCount = est;
+          rowCountEstimated = true;
+        } else if (tableMap.size === 1) {
+          try {
+            const countReader = await conn.runAndReadAll(
+              `SELECT COUNT(*)::BIGINT FROM ${this.quoteTableRef(displayName)}`
+            );
+            rowCount = Number(countReader.getRows()[0][0]);
+            this.tableRowCountCache.set(displayName, {
+              count: rowCount,
+              estimated: false,
+            });
+          } catch {
+            // ignore
+          }
+        }
+      } else {
+        try {
+          const countReader = await conn.runAndReadAll(
+            `SELECT COUNT(*)::BIGINT FROM ${this.quoteTableRef(displayName)}`
+          );
+          rowCount = Number(countReader.getRows()[0][0]);
+          this.tableRowCountCache.set(displayName, {
+            count: rowCount,
+            estimated: false,
+          });
+        } catch {
+          // ignore
+        }
       }
       tables.push({
         name: displayName,
         schema: info.schema,
         tableName: info.tableName,
         rowCount,
+        ...(rowCountEstimated ? { rowCountEstimated: true } : {}),
         columns: info.columns,
       });
     }
@@ -701,9 +820,14 @@ export class DuckDBProvider implements IDataProvider {
   }
 
   private async queryAttachedTables(
-    conn: DuckDBConnection
+    conn: DuckDBConnection,
+    lazyCounts: boolean,
+    estLookup?: { currentDb: string; estimates: Map<string, number> }
   ): Promise<SchemaTable[]> {
     const tables: SchemaTable[] = [];
+    const duckDbInfo = lazyCounts
+      ? estLookup ?? (await this.fetchDuckDbTableEstimates(conn))
+      : undefined;
 
     const hasTempViews = this.attachedSources.some(
       (s) => s.kind === "file" && s.useTempView
@@ -733,13 +857,24 @@ export class DuckDBProvider implements IDataProvider {
           table: tableName,
         });
         let rowCount = -1;
-        try {
-          const countReader = await conn.runAndReadAll(
-            `SELECT COUNT(*)::BIGINT FROM ${this.quoteTableRef(tableName)}`
-          );
-          rowCount = Number(countReader.getRows()[0][0]);
-        } catch {
-          // ignore
+        let rowCountEstimated: boolean | undefined;
+        const cached = this.tableRowCountCache.get(tableName);
+        if (cached) {
+          rowCount = cached.count;
+          if (cached.estimated) rowCountEstimated = true;
+        } else if (!lazyCounts || tempMap.size === 1) {
+          try {
+            const countReader = await conn.runAndReadAll(
+              `SELECT COUNT(*)::BIGINT FROM ${this.quoteTableRef(tableName)}`
+            );
+            rowCount = Number(countReader.getRows()[0][0]);
+            this.tableRowCountCache.set(tableName, {
+              count: rowCount,
+              estimated: false,
+            });
+          } catch {
+            // ignore
+          }
         }
         tables.push({
           name: tableName,
@@ -747,6 +882,7 @@ export class DuckDBProvider implements IDataProvider {
           schema: "main",
           tableName,
           rowCount,
+          ...(rowCountEstimated ? { rowCountEstimated: true } : {}),
           columns,
         });
       }
@@ -800,12 +936,44 @@ export class DuckDBProvider implements IDataProvider {
       }
       for (const [displayName, info] of colMap) {
         let rowCount = -1;
-        if (!isRemote) {
+        let rowCountEstimated: boolean | undefined;
+        const cached = this.tableRowCountCache.get(displayName);
+        if (cached) {
+          rowCount = cached.count;
+          if (cached.estimated) rowCountEstimated = true;
+        } else if (isRemote) {
+          rowCountEstimated = true;
+        } else if (duckDbInfo) {
+          const est = duckDbInfo.estimates.get(
+            `${src.alias}\0${info.schema}\0${info.tableName}`
+          );
+          if (est !== undefined) {
+            rowCount = est;
+            rowCountEstimated = true;
+          } else if (colMap.size === 1) {
+            try {
+              const countReader = await conn.runAndReadAll(
+                `SELECT COUNT(*)::BIGINT FROM ${this.quoteTableRef(displayName)}`
+              );
+              rowCount = Number(countReader.getRows()[0][0]);
+              this.tableRowCountCache.set(displayName, {
+                count: rowCount,
+                estimated: false,
+              });
+            } catch {
+              // ignore
+            }
+          }
+        } else {
           try {
             const countReader = await conn.runAndReadAll(
               `SELECT COUNT(*)::BIGINT FROM ${this.quoteTableRef(displayName)}`
             );
             rowCount = Number(countReader.getRows()[0][0]);
+            this.tableRowCountCache.set(displayName, {
+              count: rowCount,
+              estimated: false,
+            });
           } catch {
             // ignore
           }
@@ -816,6 +984,7 @@ export class DuckDBProvider implements IDataProvider {
           schema: info.schema,
           tableName: info.tableName,
           rowCount,
+          ...(rowCountEstimated ? { rowCountEstimated: true } : {}),
           columns: info.columns,
         });
       }
@@ -824,9 +993,13 @@ export class DuckDBProvider implements IDataProvider {
     return tables;
   }
 
-  async getSchema(): Promise<SchemaInfo> {
+  async getSchema(opts?: { lazyCounts?: boolean }): Promise<SchemaInfo> {
+    const lazyCounts = Boolean(opts?.lazyCounts);
     return this.withConnection(async (conn) => {
       this.tableCatalog.clear();
+      const estLookup = lazyCounts
+        ? await this.fetchDuckDbTableEstimates(conn)
+        : undefined;
 
       if (this.remoteParams) {
         const isPg = this.remoteParams.dialect === "postgres";
@@ -876,16 +1049,19 @@ export class DuckDBProvider implements IDataProvider {
         }
         const tables: SchemaTable[] = [];
         for (const [name, info] of tableMap) {
+          const cached = this.tableRowCountCache.get(name);
+          const isMemory = info.catalog === "memory";
           tables.push({
             name,
             catalog: info.catalog,
             schema: info.schema,
             tableName: info.tableName,
-            rowCount: -1,
+            rowCount: cached ? cached.count : -1,
+            rowCountEstimated: cached ? cached.estimated : !isMemory,
             columns: info.columns,
           });
         }
-        const attached = await this.queryAttachedTables(conn);
+        const attached = await this.queryAttachedTables(conn, lazyCounts, estLookup);
         return { tables: [...tables, ...attached] };
       }
 
@@ -893,19 +1069,19 @@ export class DuckDBProvider implements IDataProvider {
         const loadedMap =
           this.loadedXlsxSheets.size > 0
             ? new Map(
-                (await this.querySchemaTables(conn)).map((t) => [t.name, t])
+                (await this.querySchemaTables(conn, lazyCounts, estLookup)).map((t) => [t.name, t])
               )
             : new Map<string, SchemaTable>();
         const tables: SchemaTable[] = this.xlsxSheets.map(
           (sheet) =>
             loadedMap.get(sheet) ?? { name: sheet, rowCount: -1, columns: [] }
         );
-        const attached = await this.queryAttachedTables(conn);
+        const attached = await this.queryAttachedTables(conn, lazyCounts, estLookup);
         return { tables: [...tables, ...attached] };
       }
 
-      const primary = await this.querySchemaTables(conn);
-      const attached = await this.queryAttachedTables(conn);
+      const primary = await this.querySchemaTables(conn, lazyCounts, estLookup);
+      const attached = await this.queryAttachedTables(conn, lazyCounts, estLookup);
       return { tables: [...primary, ...attached] };
     });
   }
@@ -931,18 +1107,48 @@ export class DuckDBProvider implements IDataProvider {
         const dir = sortDirection === "DESC" ? "DESC" : "ASC";
         dataSql += ` ORDER BY ${quoteIdent(sortCol)} ${dir}`;
       }
-      dataSql += ` LIMIT ${limit} OFFSET ${offset}`;
+      dataSql += ` LIMIT ${limit + 1} OFFSET ${offset}`;
       const countSql = `SELECT COUNT(*)::BIGINT FROM ${quotedTable}`;
 
       const start = performance.now();
       const dataReader = await conn.runAndReadAll(dataSql);
-      const rows = sanitizeRows(dataReader.getRowsJS());
-      let totalRows = rows.length;
-      try {
-        const countReader = await conn.runAndReadAll(countSql);
-        totalRows = Number(countReader.getRows()[0][0]);
-      } catch {
-        // Fallback to page length if remote count fails.
+      const rawRows = sanitizeRows(dataReader.getRowsJS());
+      const hasMore = rawRows.length > limit;
+      const rows = hasMore ? rawRows.slice(0, limit) : rawRows;
+
+      let totalRows: number;
+      let totalRowsEstimated: boolean;
+      const cached = this.tableRowCountCache.get(table);
+
+      if (!hasMore) {
+        totalRows = offset + rows.length;
+        totalRowsEstimated = false;
+        this.tableRowCountCache.set(table, {
+          count: totalRows,
+          estimated: false,
+        });
+      } else if (cached && !cached.estimated) {
+        totalRows = cached.count;
+        totalRowsEstimated = false;
+      } else if (this.isRemoteTable(table)) {
+        totalRows = cached
+          ? Math.max(cached.count, offset + rows.length + 1)
+          : -1;
+        totalRowsEstimated = true;
+      } else {
+        totalRows = cached ? cached.count : -1;
+        totalRowsEstimated = true;
+        try {
+          const countReader = await conn.runAndReadAll(countSql);
+          totalRows = Number(countReader.getRows()[0][0]);
+          totalRowsEstimated = false;
+          this.tableRowCountCache.set(table, {
+            count: totalRows,
+            estimated: false,
+          });
+        } catch {
+          if (totalRows < 0) totalRows = rows.length;
+        }
       }
       const timeMs = Math.round(performance.now() - start);
 
@@ -950,6 +1156,8 @@ export class DuckDBProvider implements IDataProvider {
         columns: extractColumns(dataReader),
         rows,
         totalRows,
+        totalRowsEstimated,
+        hasMore,
         timeMs,
       };
     });
@@ -1012,6 +1220,7 @@ export class DuckDBProvider implements IDataProvider {
     this.disposed = true;
     this.attachedSources = [];
     this.tableCatalog.clear();
+    this.tableRowCountCache.clear();
     this.closeHandles();
   }
 

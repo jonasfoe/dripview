@@ -240,6 +240,9 @@ async function main() {
     format: "mysql",
   };
   let dripViewExports = null;
+  let mockLargeRemoteMode = false;
+  let mockRemoteGetTableDataCount = 0;
+  let mockRemoteCountCalls = 0;
   const mockApi = {
     version: 1,
     async listConnections() {
@@ -269,6 +272,21 @@ async function main() {
       return Boolean(dripViewExports.receiveConnectionParams(requestId, mockParams));
     },
     async getSchema() {
+      if (mockLargeRemoteMode) {
+        return {
+          tables: [
+            {
+              name: "huge_events",
+              rowCount: 5_000_000,
+              rowCountEstimated: true,
+              columns: [
+                { name: "id", type: "BIGINT" },
+                { name: "payload", type: "VARCHAR" },
+              ],
+            },
+          ],
+        };
+      }
       return {
         tables: [
           {
@@ -283,6 +301,20 @@ async function main() {
       };
     },
     async getTableData(_uri, table, page, _pageSize, _sortCol, _sortDir, where) {
+      mockRemoteGetTableDataCount++;
+      if (mockLargeRemoteMode) {
+        return {
+          columns: [
+            { name: "id", type: "BIGINT" },
+            { name: "payload", type: "VARCHAR" },
+          ],
+          rows: [[1, `${table}@page${page}`]],
+          totalRows: 5_000_000,
+          totalRowsEstimated: true,
+          hasMore: true,
+          timeMs: 2,
+        };
+      }
       if (where) {
         lastNativeWhereCall = { table, where };
         return {
@@ -321,6 +353,10 @@ async function main() {
         totalRows: 2,
         timeMs: 1,
       };
+    },
+    async countTableRows(_uri, _table) {
+      mockRemoteCountCalls++;
+      return 4_987_654;
     },
     async runReadOnlyQuery() {
       return {
@@ -2302,7 +2338,9 @@ async function main() {
             page: 0,
             pageSize: 100,
           });
-          const tableBrowseMsg = postedMessages[postedMessages.length - 1];
+          const tableBrowseMsg = [...postedMessages]
+            .reverse()
+            .find((m) => m.type === "queryResult");
           assert.equal(tableBrowseMsg.rows.length, 100);
           assert.equal(tableBrowseMsg.totalRows, 250);
           await webviewMessageHandler({
@@ -2379,6 +2417,121 @@ async function main() {
           assert.equal(diffOnlyChanged.rows.length, 7);
 
           console.log("PASS Batch 5 (parseChartNumber, computeTableDiff, host getChartData, untruncated Snapshot/Compare & paginated diff)");
+        }
+
+        // 8l. Lazy local schema counts + safe remote MySQL/Postgres estimated counts & exact count
+        {
+          // Local multi-table + view DuckDB lazy schema uses duckdb_tables() estimates and leaves views at -1 until opened
+          const lazyDbPath = join(aiDir, "lazy_schema.duckdb");
+          {
+            const inst = await DuckDBInstance.create(lazyDbPath);
+            const conn = await inst.connect();
+            await conn.run(
+              "CREATE TABLE t_alpha AS SELECT i AS id FROM range(1, 151) t(i); CREATE TABLE t_beta (x INT); INSERT INTO t_beta VALUES (10), (20); CREATE VIEW v_gamma AS SELECT * FROM t_beta;"
+            );
+            conn.disconnectSync();
+            inst.closeSync();
+          }
+          const lazyProvider = new DuckDBProvider(lazyDbPath);
+          await lazyProvider.connect();
+          const lazySchema = await lazyProvider.getSchema({ lazyCounts: true });
+          const tAlpha = lazySchema.tables.find((t) => t.name === "t_alpha");
+          const tBeta = lazySchema.tables.find((t) => t.name === "t_beta");
+          const vGamma = lazySchema.tables.find((t) => t.name === "v_gamma");
+          assert.equal(tAlpha?.rowCount, 150);
+          assert.equal(tAlpha?.rowCountEstimated, true);
+          assert.equal(tBeta?.rowCount, 2);
+          assert.equal(vGamma?.rowCount, -1, "views in lazy multi-object schema should stay -1 until opened");
+
+          const page0Small = await lazyProvider.getTableData("t_beta", 0, undefined, undefined, undefined, 100);
+          assert.equal(page0Small.hasMore, false);
+          assert.equal(page0Small.totalRows, 2);
+          assert.equal(page0Small.totalRowsEstimated, false);
+
+          const viewPage0 = await lazyProvider.getTableData("v_gamma", 0, undefined, undefined, undefined, 100);
+          assert.equal(viewPage0.hasMore, false);
+          assert.equal(viewPage0.totalRows, 2);
+          const refreshedLazySchema = await lazyProvider.getSchema({ lazyCounts: true });
+          assert.equal(
+            refreshedLazySchema.tables.find((t) => t.name === "v_gamma")?.rowCount,
+            2,
+            "opened view count should be cached in schema"
+          );
+          lazyProvider.dispose();
+
+          // Remote DripDB session must NOT auto-query tables[0] on open, and supports on-demand countTableRows
+          mockRemoteEngine = "native";
+          mockLargeRemoteMode = true;
+          mockRemoteGetTableDataCount = 0;
+          mockRemoteCountCalls = 0;
+          const remotePosted = [];
+          let remoteHandler;
+          const remoteWebview = {
+            html: "",
+            cspSource: "vscode-resource:",
+            asWebviewUri: (u) => u,
+            onDidReceiveMessage(cb) {
+              remoteHandler = cb;
+              return { dispose() {} };
+            },
+            async postMessage(m) {
+              remotePosted.push(m);
+              return true;
+            },
+          };
+          const remoteSession = new DripViewSession(
+            mockContext,
+            remoteWebview,
+            mockVscode.Uri.parse("dripdb://mysql/conn-1")
+          );
+          try {
+            await remoteSession.initialize();
+            await remoteHandler({ type: "ready" });
+            assert.equal(
+              mockRemoteGetTableDataCount,
+              0,
+              "remote DripDB session must NOT auto-run getTableData on tables[0] when opened"
+            );
+            const remoteSchemaMsg = remotePosted.find((m) => m.type === "schemaLoaded");
+            assert.equal(remoteSchemaMsg?.schema.tables[0].rowCount, 5_000_000);
+            assert.equal(remoteSchemaMsg?.schema.tables[0].rowCountEstimated, true);
+            assert.equal(
+              remotePosted.some((m) => m.type === "queryResult"),
+              false,
+              "no automatic queryResult should fire before user picks a table or writes SQL"
+            );
+
+            await remoteHandler({
+              type: "selectTable",
+              table: "huge_events",
+              page: 0,
+              pageSize: 100,
+            });
+            const selMsg = remotePosted[remotePosted.length - 1];
+            assert.equal(selMsg.type, "queryResult");
+            assert.equal(selMsg.totalRows, 5_000_000);
+            assert.equal(selMsg.totalRowsEstimated, true);
+            assert.equal(selMsg.hasMore, true);
+            assert.equal(mockRemoteCountCalls, 0);
+
+            await remoteHandler({
+              type: "countTableRows",
+              table: "huge_events",
+              resultId: selMsg.resultId,
+            });
+            assert.equal(mockRemoteCountCalls, 1);
+            const countMsg = remotePosted[remotePosted.length - 1];
+            assert.equal(countMsg.type, "tableCountUpdated");
+            assert.equal(countMsg.table, "huge_events");
+            assert.equal(countMsg.rowCount, 4_987_654);
+            assert.equal(countMsg.rowCountEstimated, false);
+          } finally {
+            mockLargeRemoteMode = false;
+            mockRemoteEngine = "auto";
+            remoteSession.dispose();
+          }
+
+          console.log("PASS lazy schema counts & large-remote-DB safe estimated counts + exact count");
         }
       } finally {
         aiSessionRegistry.unregister(tracksUri, regEntry);

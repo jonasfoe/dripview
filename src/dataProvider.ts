@@ -52,6 +52,8 @@ export interface DataConnectionProviderApiV1 {
     columns: { name: string; type: string }[];
     rows: unknown[][];
     totalRows: number;
+    totalRowsEstimated?: boolean;
+    hasMore?: boolean;
     timeMs: number;
   }>;
   describeTable?(
@@ -63,6 +65,7 @@ export interface DataConnectionProviderApiV1 {
     totalRows: number;
     timeMs: number;
   }>;
+  countTableRows?(uri: string, table: string): Promise<number>;
   runReadOnlyQuery(
     uri: string,
     sql: string
@@ -78,6 +81,8 @@ export interface IQueryResult {
   columns: { name: string; type: string }[];
   rows: unknown[][];
   totalRows: number;
+  totalRowsEstimated?: boolean;
+  hasMore?: boolean;
   timeMs: number;
   truncated?: boolean;
 }
@@ -90,7 +95,7 @@ export interface IDataProvider {
   readonly canAttachFiles: boolean;
   connect(): Promise<void>;
   reconnect(): Promise<void>;
-  getSchema(): Promise<SchemaInfo>;
+  getSchema(opts?: { lazyCounts?: boolean }): Promise<SchemaInfo>;
   getTableData(
     table: string,
     page: number,
@@ -100,6 +105,7 @@ export interface IDataProvider {
     pageSize?: number
   ): Promise<IQueryResult>;
   describeTable?(table: string): Promise<IQueryResult>;
+  countTableRows?(table: string): Promise<number>;
   runQuery(sql: string, maxRows?: number): Promise<IQueryResult>;
   interrupt?(): void;
   attachFile(filePath: string, alias: string): Promise<string>;

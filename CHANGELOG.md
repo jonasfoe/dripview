@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Lazy local schema counts & large-remote-DB safe row counting:**
+  - Replaced blocking serial `COUNT(*)` loops on local database open with DuckDB `duckdb_tables()` metadata estimates (`~est`) and lazy per-table counting on open (`getSchema({ lazyCounts: true })`), caching exact counts across page flips via `LIMIT + 1` (`hasMore`) probing.
+  - Stopped auto-selecting `tables[0]` when opening remote MySQL/PostgreSQL connections (`dripdb://`) and skipped automatic `COUNT(*)` scans on large remote tables, surfacing estimated counts (`~N`) in the Schema tree, pagination, and status bar alongside an on-demand **Exact count** action (`countTableRows`).
 - **Multi-page charts & full-table Snapshot / Compare (Batch 5):**
   - Charts (`Bar`, `Line`, `Scatter`) now fetch up to `2,000` rows across pages from the extension host, preserve selected chart type and X/Y columns across Table ↔ Chart toggles, skip/break cleanly on `NULL` or non-numeric values (instead of plotting them as `0`), and auto-resize via `ResizeObserver`.
   - **Snapshot** & **Compare** now store untruncated datasets on the extension host across full tables or query results (up to `dripview.maxQueryRows`), distinguish `NULL` vs `""`, render `old → new` in changed cells, paginate large diffs, and include an **Only changes** filter.

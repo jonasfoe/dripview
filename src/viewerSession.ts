@@ -12,6 +12,7 @@ import type {
 } from "./aiTypes";
 import {
   createProviderForUri,
+  getRemoteConnectionSchema,
   listRemoteConnections,
   resolveRemoteConnectionParams,
 } from "./connectionResolver";
@@ -21,7 +22,12 @@ import type {
   IDataProvider,
   IQueryResult,
 } from "./dataProvider";
-import { quoteIdent, quoteTableRef, stripDataExtension } from "./duckdbProvider";
+import {
+  DuckDBProvider,
+  quoteIdent,
+  quoteTableRef,
+  stripDataExtension,
+} from "./duckdbProvider";
 import {
   ATTACHABLE_DATA_EXTENSIONS,
   CHART_MAX_ROWS,
@@ -69,6 +75,8 @@ export class DripViewSession implements vscode.Disposable {
     originalRows: unknown[][];
     hostPaginated: boolean;
     totalRows: number;
+    totalRowsEstimated?: boolean;
+    hasMore?: boolean;
     truncated: boolean;
     timeMs: number;
     page: number;
@@ -144,13 +152,20 @@ export class DripViewSession implements vscode.Disposable {
       this.provider = await createProviderForUri(this.sourceUri);
       await this.provider.connect();
       this.onLabelResolved?.(this.provider.sourceLabel);
-      this.cachedSchema = await this.provider.getSchema();
+      this.cachedSchema = await this.provider.getSchema({ lazyCounts: true });
     } catch (err: unknown) {
       this.initError = err instanceof Error ? err.message : String(err);
     }
     if (this.webviewReady) {
       await this.sendInitialState();
     }
+  }
+
+  private isRemoteSession(): boolean {
+    return (
+      this.sourceUri.scheme === "dripdb" ||
+      Boolean(this.provider?.dialect)
+    );
   }
 
   private async sendInitialState(): Promise<void> {
@@ -169,7 +184,11 @@ export class DripViewSession implements vscode.Disposable {
       this.pendingTarget = undefined;
       this.hasSentInitialTable = true;
       await this.applyTarget(target);
-    } else if (!this.hasSentInitialTable && this.cachedSchema.tables.length > 0) {
+    } else if (
+      !this.hasSentInitialTable &&
+      this.cachedSchema.tables.length > 0 &&
+      !this.isRemoteSession()
+    ) {
       this.hasSentInitialTable = true;
       await this.applyTarget({ table: this.cachedSchema.tables[0].name });
     }
@@ -177,15 +196,31 @@ export class DripViewSession implements vscode.Disposable {
 
   private async maybeUpdateLazySchema(
     table: string,
-    result: { totalRows: number; columns: { name: string; type: string }[] }
+    result: {
+      totalRows: number;
+      totalRowsEstimated?: boolean;
+      columns: { name: string; type: string }[];
+    }
   ): Promise<void> {
     if (!this.cachedSchema) return;
     const entry = this.cachedSchema.tables.find((t) => t.name === table);
-    if (!entry || (entry.rowCount >= 0 && entry.columns.length > 0)) {
+    if (!entry) return;
+    const needsCount =
+      (entry.rowCount < 0 && result.totalRows >= 0) ||
+      (Boolean(entry.rowCountEstimated) &&
+        !result.totalRowsEstimated &&
+        result.totalRows >= 0);
+    const needsCols = entry.columns.length === 0 && result.columns.length > 0;
+    if (!needsCount && !needsCols) {
       return;
     }
-    entry.rowCount = result.totalRows;
-    entry.columns = result.columns.map((c) => ({ name: c.name, type: c.type }));
+    if (result.totalRows >= 0) {
+      entry.rowCount = result.totalRows;
+      entry.rowCountEstimated = Boolean(result.totalRowsEstimated) || undefined;
+    }
+    if (needsCols) {
+      entry.columns = result.columns.map((c) => ({ name: c.name, type: c.type }));
+    }
     await this.webview.postMessage({
       type: "schemaLoaded",
       schema: this.cachedSchema,
@@ -250,6 +285,8 @@ export class DripViewSession implements vscode.Disposable {
       originalRows: storedRows,
       hostPaginated: opts.hostPaginated,
       totalRows,
+      totalRowsEstimated: result.totalRowsEstimated,
+      hasMore: result.hasMore,
       truncated,
       timeMs: result.timeMs,
       page,
@@ -273,6 +310,8 @@ export class DripViewSession implements vscode.Disposable {
       columns: result.columns,
       rows: wireRows,
       totalRows,
+      totalRowsEstimated: result.totalRowsEstimated,
+      hasMore: result.hasMore,
       truncated: truncated || undefined,
       truncatedCells: truncatedCells.length > 0 ? truncatedCells : undefined,
       timeMs: result.timeMs,
@@ -354,7 +393,13 @@ export class DripViewSession implements vscode.Disposable {
       };
     }
 
-    if (active.page === 0 && active.totalRows <= active.rows.length) {
+    if (
+      active.page === 0 &&
+      (active.hasMore === false ||
+        (active.totalRows >= 0 &&
+          !active.totalRowsEstimated &&
+          active.totalRows <= active.rows.length))
+    ) {
       const rows = active.rows.slice(0, limit);
       const truncated = active.rows.length > limit;
       return {
@@ -682,7 +727,7 @@ export class DripViewSession implements vscode.Disposable {
             this.attachedSourceAliases.clear();
             await this.provider.reconnect();
           }
-          const schema = await this.provider.getSchema();
+          const schema = await this.provider.getSchema({ lazyCounts: true });
           this.cachedSchema = schema;
           await this.webview.postMessage({
             type: "schemaLoaded",
@@ -1068,6 +1113,50 @@ export class DripViewSession implements vscode.Disposable {
           await this.webview.postMessage({ type: "copied", message });
           break;
         }
+        case "countTableRows": {
+          if (!this.provider || !msg.table) break;
+          const table = msg.table;
+          let count: number;
+          if (this.provider.countTableRows) {
+            count = await this.provider.countTableRows(table);
+          } else {
+            const quotedTable = quoteTableRef(table, this.cachedSchema?.tables);
+            const res = await this.provider.runQuery(
+              `SELECT COUNT(*)::BIGINT AS cnt FROM ${quotedTable}`,
+              1
+            );
+            count = Number(res.rows[0]?.[0] ?? 0);
+          }
+          if (this.cachedSchema) {
+            const entry = this.cachedSchema.tables.find((t) => t.name === table);
+            if (entry) {
+              entry.rowCount = count;
+              entry.rowCountEstimated = false;
+              await this.webview.postMessage({
+                type: "schemaLoaded",
+                schema: this.cachedSchema,
+              });
+            }
+          }
+          if (
+            this.activeResult &&
+            !this.activeResult.hostPaginated &&
+            this.activeResult.table === table
+          ) {
+            this.activeResult.totalRows = count;
+            this.activeResult.totalRowsEstimated = false;
+            this.activeResult.hasMore =
+              (this.activeResult.page + 1) * this.currentPageSize < count;
+          }
+          await this.webview.postMessage({
+            type: "tableCountUpdated",
+            table,
+            rowCount: count,
+            rowCountEstimated: false,
+            resultId: msg.resultId ?? this.activeResult?.id,
+          });
+          break;
+        }
         case "getChartData": {
           if (!this.activeResult || !this.provider) break;
           if (
@@ -1320,12 +1409,34 @@ export class DripViewSession implements vscode.Disposable {
 
   private async refreshAttachedSchema(): Promise<void> {
     if (!this.provider) return;
-    const updatedSchema = await this.provider.getSchema();
+    const updatedSchema = await this.provider.getSchema({ lazyCounts: true });
     this.cachedSchema = updatedSchema;
     await this.webview.postMessage({
       type: "schemaLoaded",
       schema: updatedSchema,
     });
+  }
+
+  private async seedRemoteEstimatesForAlias(
+    uri: string,
+    alias: string
+  ): Promise<void> {
+    if (!(this.provider instanceof DuckDBProvider)) return;
+    try {
+      const remoteSchema = await getRemoteConnectionSchema(uri);
+      if (!remoteSchema) return;
+      const map = new Map<string, number>();
+      for (const t of remoteSchema.tables) {
+        if (t.rowCount >= 0) {
+          map.set(`${alias}.${t.name}`, t.rowCount);
+        }
+      }
+      if (map.size > 0) {
+        this.provider.setRemoteRowEstimates(map);
+      }
+    } catch {
+      // Best-effort estimate seeding
+    }
   }
 
   private async attachDataFileDialog(): Promise<void> {
@@ -1379,6 +1490,7 @@ export class DripViewSession implements vscode.Disposable {
     const alias = params.database || params.name;
     const actualAlias = await this.provider.attachRemoteDatabase(params, alias);
     this.attachedSourceAliases.set(`remote:${conn.uri}`, actualAlias);
+    await this.seedRemoteEstimatesForAlias(conn.uri, actualAlias);
     await this.refreshAttachedSchema();
   }
 
@@ -1663,6 +1775,7 @@ export class DripViewSession implements vscode.Disposable {
         desiredAlias
       );
       this.attachedSourceAliases.set(sourceKey, attachedAlias);
+      await this.seedRemoteEstimatesForAlias(conn.uri, attachedAlias);
     } else {
       throw new Error(`Unsupported attachment kind: ${String(input.kind)}`);
     }

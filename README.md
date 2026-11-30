@@ -5,36 +5,30 @@
     Fast DuckDB, Parquet, Arrow, SQLite, Excel, and CSV/TSV inspection in VS Code — zero boilerplate, all drip.
   </p>
   <p>
-    <img src="https://img.shields.io/badge/DuckDB-FFF000?style=flat-square" alt="DuckDB" />
-    <img src="https://img.shields.io/badge/Parquet-50ABF1?style=flat-square" alt="Apache Parquet" />
-    <img src="https://img.shields.io/badge/Arrow_%2F_Feather-1E293B?style=flat-square" alt="Apache Arrow / Feather" />
-    <img src="https://img.shields.io/badge/SQLite-003B57?style=flat-square" alt="SQLite" />
-    <img src="https://img.shields.io/badge/Excel_(.xlsx)-217346?style=flat-square" alt="Excel (.xlsx)" />
-    <img src="https://img.shields.io/badge/CSV_%2F_TSV-475569?style=flat-square" alt="CSV / TSV" />
-    <img src="https://img.shields.io/badge/JSONL_%2F_JSON-334155?style=flat-square" alt="JSONL / JSON" />
-    <img src="https://img.shields.io/badge/.gz_Streams-64748B?style=flat-square" alt="Gzip Streams" />
-    <img src="https://img.shields.io/badge/MySQL_(DripDB)-4479A1?style=flat-square" alt="MySQL via DripDB" />
-    <img src="https://img.shields.io/badge/PostgreSQL_(DripDB)-4169E1?style=flat-square" alt="PostgreSQL via DripDB" />
-    <a href="#features">
-      <img src="https://img.shields.io/badge/%2B_more…-8B5CF6?style=flat-square" alt="and many more" />
-    </a>
+    <a href="#features"><img src="https://img.shields.io/badge/DuckDB-FFF000?style=flat-square" alt="DuckDB" /></a>
+    <a href="#features"><img src="https://img.shields.io/badge/Parquet-50ABF1?style=flat-square" alt="Apache Parquet" /></a>
+    <a href="#features"><img src="https://img.shields.io/badge/Arrow_%2F_Feather-1E293B?style=flat-square" alt="Apache Arrow / Feather" /></a>
+    <a href="#features"><img src="https://img.shields.io/badge/SQLite-003B57?style=flat-square" alt="SQLite" /></a>
+    <a href="#features"><img src="https://img.shields.io/badge/Excel_(.xlsx)-217346?style=flat-square" alt="Excel (.xlsx)" /></a>
+    <a href="#features"><img src="https://img.shields.io/badge/CSV_%2F_TSV-475569?style=flat-square" alt="CSV / TSV" /></a>
+    <a href="#features"><img src="https://img.shields.io/badge/JSONL_%2F_JSON-334155?style=flat-square" alt="JSONL / JSON" /></a>
+    <a href="#features"><img src="https://img.shields.io/badge/.gz_Streams-64748B?style=flat-square" alt="Gzip Streams" /></a>
+    <a href="https://marketplace.visualstudio.com/items?itemName=dripgrep.dripdb"><img src="https://img.shields.io/badge/MySQL_(DripDB)-4479A1?style=flat-square" alt="MySQL via DripDB" /></a>
+    <a href="https://marketplace.visualstudio.com/items?itemName=dripgrep.dripdb"><img src="https://img.shields.io/badge/PostgreSQL_(DripDB)-4169E1?style=flat-square" alt="PostgreSQL via DripDB" /></a>
+    <a href="#features"><img src="https://img.shields.io/badge/%2B_more…-8B5CF6?style=flat-square" alt="and many more" /></a>
   </p>
   <p>
-    <a href="#ai-native-development">
-      <img src="https://img.shields.io/badge/development-AI--native-8B5CF6?style=flat-square" alt="AI-Native Development" />
-    </a>
-    <a href="LICENSE">
-      <img src="https://img.shields.io/badge/license-MIT-0F172A?style=flat-square" alt="MIT License" />
-    </a>
+    <a href="#ai-native-development"><img src="https://img.shields.io/badge/development-AI--native-8B5CF6?style=flat-square" alt="AI-Native Development" /></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-0F172A?style=flat-square" alt="MIT License" /></a>
   </p>
 </div>
 
-Forked from [caioricciuti/vs-duckdb-viewer](https://github.com/caioricciuti/vs-duckdb-viewer) (MIT) with cross-platform native VSIX packaging, `.tsv` and Apache Arrow IPC / Feather support, deduplicated webview hosting, and deep-linking (`dripview.openAt`) for integration with **DripGrep**.
+Forked from [caioricciuti/vs-duckdb-viewer](https://github.com/caioricciuti/vs-duckdb-viewer) (MIT) with cross-platform native VSIX packaging, `.tsv` and Apache Arrow IPC / Feather support, deduplicated webview hosting, and deep-linking (`dripview.openAt`) for integration with **[DripGrep](https://github.com/jonasfoe/dripgrep-vscode)**.
 
 <p align="center">
-  <img src="images/screenshot-viewer.png" alt="DripView in VSCodium (placeholder 1280x720)" width="860" />
+  <img src="images/screenshot-viewer.png" alt="DripView and @dripview AI in VS Code" width="860" />
   <br />
-  <sub><em>Placeholder (1280×720, 16:9) — Full VSCodium window with DripView highlighted and companion DripGrep sidebar dimmed.</em></sub>
+  <sub><em>DripView and @dripview AI (violet) inspecting DuckDB, live SQL, and files in VS Code, shown alongside optional companions <a href="https://marketplace.visualstudio.com/items?itemName=dripgrep.dripgrep">DripGrep</a> (cyan) and <a href="https://marketplace.visualstudio.com/items?itemName=dripgrep.dripdb">DripDB</a> (amber).</em></sub>
 </p>
 
 <details>
@@ -73,6 +67,17 @@ Search for **DripView — DuckDB & Data Viewer** (`dripgrep.dripview`) in the VS
 ```bash
 code --install-extension dripgrep.dripview
 ```
+
+## Drip Ecosystem
+
+Each tool works standalone and integrates seamlessly when installed together (`code --install-extension dripgrep.<id>`):
+
+| Project | Role | Links |
+| --- | --- | --- |
+| **DripView** *(this extension)* | DuckDB, Parquet, Arrow, SQLite, Excel & CSV/TSV viewer + `@dripview` AI (`dripgrep.dripview`) | [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=dripgrep.dripview) · [Open VSX](https://open-vsx.org/extension/dripgrep/dripview) · [GitHub](https://github.com/jonasfoe/dripview) |
+| **DripGrep** | `Ctrl+Shift+F`-style Data Search sidebar with jump-to-row deep links (`dripgrep.dripgrep`) | [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=dripgrep.dripgrep) · [Open VSX](https://open-vsx.org/extension/dripgrep/dripgrep) · [GitHub](https://github.com/jonasfoe/dripgrep-vscode) |
+| **DripDB** | Optional MySQL & PostgreSQL connection provider (`dripgrep.dripdb`) | [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=dripgrep.dripdb) · [Open VSX](https://open-vsx.org/extension/dripgrep/dripdb) · [GitHub](https://github.com/jonasfoe/dripgrep-vscode-db) |
+| **`dripgrep` CLI** | Standalone Rust CLI & Python (`uvx dripgrep`) search engine | [GitHub](https://github.com/jonasfoe/dripgrep) |
 
 ## Build locally
 
@@ -124,5 +129,6 @@ If you prefer software developed strictly without AI assistance, this probably i
 - **[vs-duckdb-viewer](https://github.com/caioricciuti/vs-duckdb-viewer)** (Caio Ricciuti) — Upstream MIT project from which DripView was forked.
 - **[DuckDB](https://duckdb.org/)** (`@duckdb/node-api` + `nanoarrow`, `sqlite`, `excel`, `mysql`, `postgres` extensions) — In-process analytical query engine (`MIT`).
 - **[CodeMirror 6](https://codemirror.net/)** (Marijn Haverbeke & contributors) — Webview SQL editor (`MIT`).
+- **[DripGrep](https://github.com/jonasfoe/dripgrep-vscode)** & **[DripDB](https://github.com/jonasfoe/dripgrep-vscode-db)** — Companion data search and MySQL / PostgreSQL connection provider extensions.
 
 MIT — see [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Originally created by Caio Ricciuti; maintained and extended by DripGrep Contributors.

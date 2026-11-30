@@ -6,6 +6,10 @@
   "publisher": "dripgrep",
   "license": "MIT",
   "icon": "images/icon.png",
+  "galleryBanner": {
+    "color": "#0F172A",
+    "theme": "dark"
+  },
   "repository": {
     "type": "git",
     "url": "https://github.com/jonasfoe/dripview"
@@ -33,8 +37,12 @@
     "csv viewer",
     "parquet viewer",
     "sql",
+    "mysql",
+    "postgresql",
     "data explorer",
     "dripgrep",
+    "dripview",
+    "dripdb",
     "analytics",
     "data science",
     "database",

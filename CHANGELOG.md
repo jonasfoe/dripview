@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Spreadsheet cell selection, TSV copy-paste & live selection stats (Batch 3):**
+  - Single-click, drag, `Shift+click`, row-number click, `#` corner select-all, and keyboard navigation (`Arrow` keys, `Shift+Arrow`, `Home`/`End`, `Ctrl/Cmd+A`) select rectangular cell ranges in the grid.
+  - Moved cell value inspection to **double-click** (or `Enter` / `Space` on the active cell).
+  - `Ctrl/Cmd+C` (and cell right-click **Copy selection as TSV** / **Copy selection with headers (TSV)**) copies clean tab-separated values via the extension host using untruncated cell values.
+  - Selecting multiple cells displays live count, `Sum`, and `Avg` (with `Min`/`Max` tooltip) in the status bar.
 - **Universal column header sorting & quick actions (Batch 2):**
   - Click any column header to sort **custom SQL results** across all pages on the extension host (with numeric, boolean, string, and `NULL`-last ordering), plus a one-click **Sort full query in SQL** upgrade link when a result hits the 10,000-row cap.
   - Added a hover `▾` menu trigger and expanded right-click menu on column headers: **Sort ascending / descending / Clear sort**, **Value counts (`GROUP BY`)**, **Filter: Exclude NULLs / Only NULLs / Filter by value…**, and **Copy column values / unique values (page)** (untruncated via extension host clipboard).

@@ -2,8 +2,10 @@ import { createEditor, type EditorController } from "./editor";
 import { getHostBridge } from "./bridge";
 import {
   PAGE_SIZE,
+  computeSelectionStats,
   isNumericColumnType,
   normalizeSqlForCopy,
+  type CellRange,
   type CellValueMsg,
   type ColumnInfo,
   type QueryResultMsg,
@@ -39,6 +41,11 @@ let truncatedCellSet = new Set<string>();
 let editorDirty = false;
 let justResizedColumn = false;
 let statusNoticeTimer: ReturnType<typeof setTimeout> | null = null;
+let selAnchor: { row: number; col: number } | null = null;
+let selFocus: { row: number; col: number } | null = null;
+let isSelectingCells = false;
+let isSelectingRows = false;
+let touchedSelectionEls: HTMLElement[] = [];
 let pendingCellRequest: {
   resultId: number;
   row: number;
@@ -231,11 +238,111 @@ document.addEventListener("keydown", (e) => {
     editor.focus();
   }
   if (e.key === "Escape") {
+    const hadOverlay =
+      cellPreview.style.display !== "none" ||
+      historyDropdown.style.display !== "none" ||
+      actionsDropdown.style.display !== "none" ||
+      document.querySelector(".context-menu") !== null;
     closeCellPreview();
     historyDropdown.style.display = "none";
     actionsDropdown.style.display = "none";
     closeContextMenu();
+    if (!hadOverlay && selAnchor && document.activeElement === gridContainer) {
+      clearCellSelection();
+    }
   }
+});
+
+document.addEventListener("mouseup", () => {
+  isSelectingCells = false;
+  isSelectingRows = false;
+});
+
+gridContainer.addEventListener("keydown", (e) => {
+  if (
+    activeView !== "table" ||
+    cellPreview.style.display !== "none" ||
+    currentRows.length === 0 ||
+    currentColumns.length === 0
+  ) {
+    return;
+  }
+
+  const maxRow = currentRows.length - 1;
+  const maxCol = currentColumns.length - 1;
+  const mod = e.ctrlKey || e.metaKey;
+
+  if (mod && e.key.toLowerCase() === "a") {
+    e.preventDefault();
+    selAnchor = { row: 0, col: 0 };
+    selFocus = { row: maxRow, col: maxCol };
+    applySelectionVisuals();
+    return;
+  }
+
+  if (mod && e.key.toLowerCase() === "c") {
+    if (getSelectionRange()) {
+      e.preventDefault();
+      copySelectedRange(false);
+    }
+    return;
+  }
+
+  if (e.key === "Enter" || e.key === " ") {
+    if (selFocus) {
+      e.preventDefault();
+      openCellPreview(selFocus.row, selFocus.col);
+    }
+    return;
+  }
+
+  let dRow = 0;
+  let dCol = 0;
+  let jumpEdge: "home" | "end" | null = null;
+  switch (e.key) {
+    case "ArrowUp":
+      dRow = -1;
+      break;
+    case "ArrowDown":
+      dRow = 1;
+      break;
+    case "ArrowLeft":
+      dCol = -1;
+      break;
+    case "ArrowRight":
+      dCol = 1;
+      break;
+    case "Home":
+      jumpEdge = "home";
+      break;
+    case "End":
+      jumpEdge = "end";
+      break;
+    default:
+      return;
+  }
+
+  e.preventDefault();
+  if (!selFocus || !selAnchor) {
+    selAnchor = { row: 0, col: 0 };
+    selFocus = { row: 0, col: 0 };
+  } else {
+    const nextRow = Math.max(0, Math.min(maxRow, selFocus.row + dRow));
+    const nextCol =
+      jumpEdge === "home"
+        ? 0
+        : jumpEdge === "end"
+          ? maxCol
+          : Math.max(0, Math.min(maxCol, selFocus.col + dCol));
+    selFocus = { row: nextRow, col: nextCol };
+    if (!e.shiftKey) {
+      selAnchor = { ...selFocus };
+    }
+  }
+  applySelectionVisuals();
+  const tbody = dataGrid.querySelector("tbody");
+  const targetCell = tbody?.rows[selFocus.row]?.cells[selFocus.col + 1];
+  targetCell?.scrollIntoView({ block: "nearest", inline: "nearest" });
 });
 
 document.addEventListener("click", () => {
@@ -577,6 +684,12 @@ function closeContextMenu(): void {
 // ─── Result rendering ───
 
 function renderResult(result: QueryResultMsg): void {
+  selAnchor = null;
+  selFocus = null;
+  isSelectingCells = false;
+  isSelectingRows = false;
+  touchedSelectionEls = [];
+
   currentColumns = result.columns ?? [];
   currentRows = result.rows ?? [];
   totalRows = result.totalRows ?? currentRows.length;
@@ -736,7 +849,7 @@ function renderGrid(): void {
 
   const rowOffset = currentPage * PAGE_SIZE;
   let html = "<thead><tr>";
-  html += '<th class="row-num-header">#</th>';
+  html += '<th class="row-num-header" title="Select all rows on page">#</th>';
 
   const canSort = Boolean(currentTable) || currentResultId !== null;
   currentColumns.forEach((col, i) => {
@@ -760,7 +873,7 @@ function renderGrid(): void {
   currentRows.forEach((row, ri) => {
     const isHighlightedRow = highlightRow !== null && ri === highlightRow;
     html += `<tr${isHighlightedRow ? ' class="row-highlight"' : ""}>`;
-    html += `<td class="row-num">${rowOffset + ri + 1}</td>`;
+    html += `<td class="row-num" data-row="${ri}">${rowOffset + ri + 1}</td>`;
     (row as unknown[]).forEach((cell, ci) => {
       const dataAttrs = `data-row="${ri}" data-col="${ci}"`;
       const isHighlightedCol =
@@ -771,7 +884,7 @@ function renderGrid(): void {
       const truncated = isCellTruncated(ri, ci);
       const truncClass = truncated ? " cell-truncated" : "";
       const truncTitle = truncated
-        ? ' title="Truncated — click to inspect full value"'
+        ? ' title="Truncated — double-click to inspect full value"'
         : "";
       const cellStyle = `style="max-width:var(--col-w-${ci})"`;
       if (cell === null || cell === undefined) {
@@ -789,7 +902,7 @@ function renderGrid(): void {
   initColumnResize();
   initSortHeaders();
   initColumnHeaderContextMenu();
-  initCellClick();
+  initGridSelection();
 
   const highlightedCell = dataGrid.querySelector("td.cell-highlight");
   const highlightedRow = dataGrid.querySelector("tr.row-highlight");
@@ -1246,6 +1359,152 @@ function initColumnHeaderContextMenu(): void {
   });
 }
 
+function getSelectionRange(): CellRange | null {
+  if (!selAnchor || !selFocus) return null;
+  if (currentRows.length === 0 || currentColumns.length === 0) return null;
+  const maxR = currentRows.length - 1;
+  const maxC = currentColumns.length - 1;
+  return {
+    minRow: Math.max(0, Math.min(selAnchor.row, selFocus.row, maxR)),
+    maxRow: Math.max(0, Math.min(Math.max(selAnchor.row, selFocus.row), maxR)),
+    minCol: Math.max(0, Math.min(selAnchor.col, selFocus.col, maxC)),
+    maxCol: Math.max(0, Math.min(Math.max(selAnchor.col, selFocus.col), maxC)),
+  };
+}
+
+function isCellInSelection(ri: number, ci: number): boolean {
+  const range = getSelectionRange();
+  if (!range) return false;
+  return (
+    ri >= range.minRow &&
+    ri <= range.maxRow &&
+    ci >= range.minCol &&
+    ci <= range.maxCol
+  );
+}
+
+function clearCellSelection(): void {
+  selAnchor = null;
+  selFocus = null;
+  isSelectingCells = false;
+  isSelectingRows = false;
+  applySelectionVisuals();
+}
+
+function updateSelectionStatusBar(range: CellRange | null): void {
+  statusBar
+    .querySelectorAll(".status-selection-sep, .status-selection")
+    .forEach((el) => el.remove());
+  if (!range) return;
+
+  const stats = computeSelectionStats(currentRows, currentColumns, range);
+  if (stats.cellCount <= 1) return;
+
+  const fmt = (n: number) =>
+    n.toLocaleString(undefined, { maximumFractionDigits: 4 });
+
+  const noticeSep = statusBar.querySelector(".status-notice-sep");
+  const sep = document.createElement("span");
+  sep.className = "status-selection-sep";
+  sep.style.opacity = "0.3";
+  sep.textContent = "|";
+
+  const item = document.createElement("span");
+  item.className = "status-item status-selection";
+  if (stats.numericCount > 0) {
+    item.textContent = `Selected: ${stats.cellCount.toLocaleString()} cells · Sum: ${fmt(stats.sum)} · Avg: ${fmt(stats.avg)}`;
+    item.title = `Non-null: ${stats.nonNullCount.toLocaleString()} | Numeric: ${stats.numericCount.toLocaleString()} | Min: ${fmt(stats.min)} | Max: ${fmt(stats.max)}`;
+  } else {
+    item.textContent =
+      stats.nonNullCount !== stats.cellCount
+        ? `Selected: ${stats.cellCount.toLocaleString()} cells (${stats.nonNullCount.toLocaleString()} non-null)`
+        : `Selected: ${stats.cellCount.toLocaleString()} cells`;
+  }
+
+  if (noticeSep) {
+    statusBar.insertBefore(sep, noticeSep);
+    statusBar.insertBefore(item, noticeSep);
+  } else {
+    statusBar.appendChild(sep);
+    statusBar.appendChild(item);
+  }
+}
+
+function applySelectionVisuals(): void {
+  for (const el of touchedSelectionEls) {
+    el.classList.remove(
+      "cell-selected",
+      "cell-active",
+      "cell-sel-top",
+      "cell-sel-bottom",
+      "cell-sel-left",
+      "cell-sel-right",
+      "row-num-selected",
+      "col-header-selected"
+    );
+  }
+  touchedSelectionEls = [];
+
+  const range = getSelectionRange();
+  if (!range) {
+    updateSelectionStatusBar(null);
+    return;
+  }
+
+  const tbody = dataGrid.querySelector("tbody");
+  const theadRow = dataGrid.querySelector("thead tr") as HTMLTableRowElement | null;
+  if (!tbody) {
+    updateSelectionStatusBar(null);
+    return;
+  }
+
+  for (let r = range.minRow; r <= range.maxRow; r++) {
+    const tr = tbody.rows[r];
+    if (!tr) continue;
+    const rowNumTd = tr.cells[0];
+    if (rowNumTd) {
+      rowNumTd.classList.add("row-num-selected");
+      touchedSelectionEls.push(rowNumTd);
+    }
+    for (let c = range.minCol; c <= range.maxCol; c++) {
+      const td = tr.cells[c + 1];
+      if (!td) continue;
+      td.classList.add("cell-selected");
+      if (r === range.minRow) td.classList.add("cell-sel-top");
+      if (r === range.maxRow) td.classList.add("cell-sel-bottom");
+      if (c === range.minCol) td.classList.add("cell-sel-left");
+      if (c === range.maxCol) td.classList.add("cell-sel-right");
+      if (selFocus && r === selFocus.row && c === selFocus.col) {
+        td.classList.add("cell-active");
+      }
+      touchedSelectionEls.push(td);
+    }
+  }
+
+  if (theadRow) {
+    for (let c = range.minCol; c <= range.maxCol; c++) {
+      const th = theadRow.cells[c + 1];
+      if (th) {
+        th.classList.add("col-header-selected");
+        touchedSelectionEls.push(th);
+      }
+    }
+  }
+
+  updateSelectionStatusBar(range);
+}
+
+function copySelectedRange(includeHeaders = false): void {
+  const range = getSelectionRange();
+  if (!range) return;
+  bridge.postMessage({
+    type: "copyRange",
+    resultId: currentResultId ?? undefined,
+    range,
+    includeHeaders,
+  });
+}
+
 function showCellContextMenu(e: MouseEvent, ri: number, ci: number): void {
   closeContextMenu();
   const value = currentRows[ri]?.[ci];
@@ -1256,8 +1515,22 @@ function showCellContextMenu(e: MouseEvent, ri: number, ci: number): void {
 
   const menu = document.createElement("div");
   menu.className = "context-menu";
-  menu.style.left = Math.max(4, Math.min(e.clientX, window.innerWidth - 250)) + "px";
-  menu.style.top = Math.max(4, Math.min(e.clientY, window.innerHeight - 150)) + "px";
+
+  const range = getSelectionRange();
+  const hasMultiSelection = Boolean(
+    range &&
+      (range.maxRow > range.minRow || range.maxCol > range.minCol) &&
+      isCellInSelection(ri, ci)
+  );
+  if (hasMultiSelection) {
+    addContextMenuItem(menu, "Copy selection as TSV", () => {
+      copySelectedRange(false);
+    });
+    addContextMenuItem(menu, "Copy selection with headers (TSV)", () => {
+      copySelectedRange(true);
+    });
+    addContextMenuSeparator(menu);
+  }
 
   const copyValItem = document.createElement("button");
   copyValItem.className = "dropdown-item";
@@ -1380,7 +1653,14 @@ function showCellContextMenu(e: MouseEvent, ri: number, ci: number): void {
     menu.appendChild(schemaItem);
   }
 
+  menu.style.left = "0px";
+  menu.style.top = "0px";
   document.body.appendChild(menu);
+  const rect = menu.getBoundingClientRect();
+  menu.style.left =
+    Math.max(4, Math.min(e.clientX, window.innerWidth - rect.width - 8)) + "px";
+  menu.style.top =
+    Math.max(4, Math.min(e.clientY, window.innerHeight - rect.height - 8)) + "px";
 
   setTimeout(() => {
     const close = () => {
@@ -1391,27 +1671,128 @@ function showCellContextMenu(e: MouseEvent, ri: number, ci: number): void {
   }, 0);
 }
 
-function initCellClick(): void {
+function initGridSelection(): void {
   const tbody = dataGrid.querySelector("tbody");
   if (!tbody) return;
 
-  tbody.addEventListener("click", (e) => {
-    if ((window.getSelection()?.toString() ?? "").length > 0) return;
-    const td = (e.target as HTMLElement).closest(".cell-clickable") as HTMLElement | null;
+  const cornerHeader = dataGrid.querySelector("th.row-num-header");
+  cornerHeader?.addEventListener("click", () => {
+    if (currentRows.length === 0 || currentColumns.length === 0) return;
+    closeContextMenu();
+    historyDropdown.style.display = "none";
+    actionsDropdown.style.display = "none";
+    gridContainer.focus({ preventScroll: true });
+    selAnchor = { row: 0, col: 0 };
+    selFocus = {
+      row: currentRows.length - 1,
+      col: currentColumns.length - 1,
+    };
+    applySelectionVisuals();
+  });
+
+  tbody.addEventListener("mousedown", (e) => {
+    const me = e as MouseEvent;
+    if (me.button !== 0) return;
+    closeContextMenu();
+    historyDropdown.style.display = "none";
+    actionsDropdown.style.display = "none";
+
+    const td = (me.target as HTMLElement).closest(
+      ".cell-clickable"
+    ) as HTMLElement | null;
+    if (td) {
+      me.preventDefault();
+      gridContainer.focus({ preventScroll: true });
+      const ri = parseInt(td.getAttribute("data-row") ?? "0", 10);
+      const ci = parseInt(td.getAttribute("data-col") ?? "0", 10);
+      if (me.shiftKey && selAnchor) {
+        selFocus = { row: ri, col: ci };
+      } else {
+        selAnchor = { row: ri, col: ci };
+        selFocus = { row: ri, col: ci };
+      }
+      isSelectingCells = true;
+      isSelectingRows = false;
+      applySelectionVisuals();
+      return;
+    }
+
+    const rowNumTd = (me.target as HTMLElement).closest(
+      "td.row-num"
+    ) as HTMLElement | null;
+    if (rowNumTd && currentColumns.length > 0) {
+      me.preventDefault();
+      gridContainer.focus({ preventScroll: true });
+      const ri = parseInt(rowNumTd.getAttribute("data-row") ?? "0", 10);
+      const maxCol = currentColumns.length - 1;
+      if (me.shiftKey && selAnchor) {
+        selAnchor = { row: selAnchor.row, col: 0 };
+        selFocus = { row: ri, col: maxCol };
+      } else {
+        selAnchor = { row: ri, col: 0 };
+        selFocus = { row: ri, col: maxCol };
+      }
+      isSelectingRows = true;
+      isSelectingCells = false;
+      applySelectionVisuals();
+    }
+  });
+
+  tbody.addEventListener("mouseover", (e) => {
+    if (!isSelectingCells && !isSelectingRows) return;
+    if (isSelectingCells) {
+      const td = (e.target as HTMLElement).closest(
+        ".cell-clickable"
+      ) as HTMLElement | null;
+      if (!td) return;
+      const ri = parseInt(td.getAttribute("data-row") ?? "0", 10);
+      const ci = parseInt(td.getAttribute("data-col") ?? "0", 10);
+      if (!selFocus || selFocus.row !== ri || selFocus.col !== ci) {
+        selFocus = { row: ri, col: ci };
+        applySelectionVisuals();
+      }
+      return;
+    }
+
+    if (isSelectingRows && currentColumns.length > 0) {
+      const target = (e.target as HTMLElement).closest(
+        "td.row-num, td.cell-clickable"
+      ) as HTMLElement | null;
+      if (!target) return;
+      const ri = parseInt(target.getAttribute("data-row") ?? "0", 10);
+      const maxCol = currentColumns.length - 1;
+      if (!selFocus || selFocus.row !== ri || selFocus.col !== maxCol) {
+        selFocus = { row: ri, col: maxCol };
+        applySelectionVisuals();
+      }
+    }
+  });
+
+  tbody.addEventListener("dblclick", (e) => {
+    const td = (e.target as HTMLElement).closest(
+      ".cell-clickable"
+    ) as HTMLElement | null;
     if (!td) return;
-    const ri = parseInt(td.getAttribute("data-row") ?? "0");
-    const ci = parseInt(td.getAttribute("data-col") ?? "0");
+    const ri = parseInt(td.getAttribute("data-row") ?? "0", 10);
+    const ci = parseInt(td.getAttribute("data-col") ?? "0", 10);
     openCellPreview(ri, ci);
   });
 
   tbody.addEventListener("contextmenu", (e) => {
     const me = e as MouseEvent;
-    const td = (me.target as HTMLElement).closest(".cell-clickable") as HTMLElement | null;
+    const td = (me.target as HTMLElement).closest(
+      ".cell-clickable"
+    ) as HTMLElement | null;
     if (!td) return;
     me.preventDefault();
     me.stopPropagation();
-    const ri = parseInt(td.getAttribute("data-row") ?? "0");
-    const ci = parseInt(td.getAttribute("data-col") ?? "0");
+    const ri = parseInt(td.getAttribute("data-row") ?? "0", 10);
+    const ci = parseInt(td.getAttribute("data-col") ?? "0", 10);
+    if (!isCellInSelection(ri, ci)) {
+      selAnchor = { row: ri, col: ci };
+      selFocus = { row: ri, col: ci };
+      applySelectionVisuals();
+    }
     showCellContextMenu(me, ri, ci);
   });
 }

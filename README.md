@@ -53,8 +53,8 @@ Forked from [caioricciuti/vs-duckdb-viewer](https://github.com/caioricciuti/vs-d
 - **Auto-open tabular data files** — `.parquet`, `.duckdb`, `.ddb`, `.sqlite`, `.sqlite3`, `.xlsx`, `.arrow`, `.arrows`, `.ipc`, `.feather`, and gzipped data files (`.csv.gz`, `.tsv.gz`, `.jsonl.gz`, `.ndjson.gz`, `.json.gz`) open directly in DripView on click/double-click
 - **Right-click & optional plain-text opener** — Right-click any supported file → **Open with DripView**; plain-text data files (`.csv`, `.tsv`, `.jsonl`, `.ndjson`, `.json`) register DripView in **Open With…** / **Reopen Editor With…** without overriding your default text editor
 - **Schema tree** — Expandable sidebar grouped by schema (beyond `main`) showing tables, columns, types, and row counts
-- **Large-result & cell safety** — Custom SQL queries stream with a 10,000-row safety cap and paginate one page at a time from the extension host; oversized cells are truncated in the grid and loaded on demand on click/copy, while nested `Struct`/`List`/`Map`/`VARIANT` values render as BigInt-safe JSON
-- **Export & copy** — Save query results to CSV, Parquet, or JSON on disk, or copy as CSV/JSON
+- **Large-result & cell safety** — Custom SQL queries stream with a 10,000-row safety cap and paginate one page at a time from the extension host; oversized cells are truncated in the grid and loaded on demand on double-click/copy, while nested `Struct`/`List`/`Map`/`VARIANT` values render as BigInt-safe JSON
+- **Export & copy** — Save query results to CSV, Parquet, or JSON on disk, copy the current page as CSV/JSON, or select any rectangular cell range (click+drag, `Shift+Arrow`, row numbers, `Ctrl/Cmd+A`) and press `Ctrl/Cmd+C` for spreadsheet-ready TSV copy-paste with live selection `Sum` / `Avg` stats
 - **Universal column sorting & header quick actions** — Click any column header (both raw tables and custom SQL results) to sort, or use the hover `▾` / right-click header menu for one-click **Value counts (`GROUP BY`)**, **Filter / Exclude NULLs / Only NULLs**, and untruncated column value copying
 - **SQL editor** — CodeMirror 6 SQL editor with syntax highlighting, bracket matching, search, and DuckDB autocomplete
 - **Data profiling, charts & diff** — One-click `SUMMARIZE` and `DESCRIBE`, bar/line/scatter SVG charts, and snapshot comparison
@@ -99,12 +99,17 @@ Platform-specific `.vsix` targets are built in CI via `.github/workflows/release
 
 ## Keyboard shortcuts
 
-| Action        | Shortcut                               |
-| ------------- | -------------------------------------- |
-| Run query     | `Ctrl+Enter` / `Cmd+Enter`             |
-| Explain query | `Ctrl+Shift+Enter` / `Cmd+Shift+Enter` |
-| Focus editor  | `Ctrl+L` / `Cmd+L`                     |
-| Close modal   | `Escape`                               |
+| Action                | Shortcut                               |
+| --------------------- | -------------------------------------- |
+| Run query             | `Ctrl+Enter` / `Cmd+Enter`             |
+| Explain query         | `Ctrl+Shift+Enter` / `Cmd+Shift+Enter` |
+| Focus editor          | `Ctrl+L` / `Cmd+L`                     |
+| Navigate grid         | `Arrow` keys / `Home` / `End`          |
+| Extend selection      | `Shift+Arrow` / `Shift+Click`          |
+| Select page in grid   | `Ctrl+A` / `Cmd+A`                     |
+| Copy selection as TSV | `Ctrl+C` / `Cmd+C`                     |
+| Inspect active cell   | Double-click / `Enter` / `Space`       |
+| Close modal / clear   | `Escape`                               |
 
 ## AI-Native Development
 

@@ -27,6 +27,7 @@ import {
   DATABASE_FILE_EXTENSIONS,
   MAX_QUERY_ROWS,
   PAGE_SIZE,
+  formatRangeAsTsv,
   normalizeSqlForCopy,
   resolveSchemaTargetMode,
   sortRowsByColumn,
@@ -764,6 +765,65 @@ export class DripViewSession implements vscode.Disposable {
           });
           break;
         }
+        case "copyRange": {
+          if (!this.activeResult || !msg.range) break;
+          if (
+            msg.resultId !== undefined &&
+            this.activeResult.id !== msg.resultId
+          ) {
+            break;
+          }
+          const pageRows = this.activeResult.hostPaginated
+            ? this.activeResult.rows.slice(
+                this.activeResult.page * PAGE_SIZE,
+                (this.activeResult.page + 1) * PAGE_SIZE
+              )
+            : this.activeResult.rows;
+          const colCountTotal = this.activeResult.columns.length;
+          if (pageRows.length === 0 || colCountTotal === 0) break;
+
+          const minRow = Math.max(
+            0,
+            Math.min(msg.range.minRow, msg.range.maxRow, pageRows.length - 1)
+          );
+          const maxRow = Math.max(
+            0,
+            Math.min(
+              Math.max(msg.range.minRow, msg.range.maxRow),
+              pageRows.length - 1
+            )
+          );
+          const minCol = Math.max(
+            0,
+            Math.min(msg.range.minCol, msg.range.maxCol, colCountTotal - 1)
+          );
+          const maxCol = Math.max(
+            0,
+            Math.min(
+              Math.max(msg.range.minCol, msg.range.maxCol),
+              colCountTotal - 1
+            )
+          );
+          const clamped = { minRow, maxRow, minCol, maxCol };
+          const includeHeaders = Boolean(msg.includeHeaders);
+          const tsv = formatRangeAsTsv(
+            pageRows,
+            this.activeResult.columns,
+            clamped,
+            { includeHeaders }
+          );
+          await vscode.env.clipboard.writeText(tsv);
+          const rowCount = maxRow - minRow + 1;
+          const colCount = maxCol - minCol + 1;
+          const message =
+            rowCount === 1 && colCount === 1 && !includeHeaders
+              ? "Copied cell"
+              : includeHeaders
+                ? `Copied ${rowCount}×${colCount} cells + headers as TSV`
+                : `Copied ${rowCount}×${colCount} cells as TSV`;
+          await this.webview.postMessage({ type: "copied", message });
+          break;
+        }
         case "summarize": {
           if (!this.provider) break;
           if (this.provider.engineKind === "native") {
@@ -1481,7 +1541,7 @@ export function getViewerHtml(
           <p>Select a table or run a query</p>
         </div>
         <div class="grid-wrapper" id="grid-wrapper" style="display:none">
-          <div class="grid-container" id="grid-container">
+          <div class="grid-container" id="grid-container" tabindex="0">
             <table class="data-grid" id="data-grid"></table>
           </div>
         </div>

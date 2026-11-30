@@ -520,6 +520,8 @@ async function main() {
     buildSqliteImmutableUri,
     quoteTableRef,
     MAX_GRID_CELL_CHARS,
+    computeSelectionStats,
+    formatRangeAsTsv,
     isNumericColumnType,
     normalizeSqlForCopy,
     resolveSchemaTargetMode,
@@ -2017,6 +2019,113 @@ async function main() {
           assert.equal(postedMessages[postedMessages.length - 1].type, "copied");
 
           console.log("PASS Batch 2 (sortRowsByColumn, custom-SQL host sorting + wrapInSql, copyColumn all/unique)");
+        }
+
+        // 8i. Batch 3: formatRangeAsTsv, computeSelectionStats, and session copyRange (untruncated + paged)
+        {
+          const cols = [
+            { name: "id", type: "INTEGER" },
+            { name: "note", type: "VARCHAR" },
+            { name: "amt", type: "DOUBLE" },
+          ];
+          const sampleRows = [
+            [1, "plain", 10.5],
+            [2, "has\ttab\nand\n\"quote\"", null],
+            [3, null, 20],
+          ];
+
+          // Single cell (raw value and null -> "")
+          assert.equal(
+            formatRangeAsTsv(sampleRows, cols, { minRow: 0, maxRow: 0, minCol: 1, maxCol: 1 }),
+            "plain"
+          );
+          assert.equal(
+            formatRangeAsTsv(sampleRows, cols, { minRow: 2, maxRow: 2, minCol: 1, maxCol: 1 }),
+            ""
+          );
+
+          // Multi-cell TSV escaping + headers
+          assert.equal(
+            formatRangeAsTsv(sampleRows, cols, { minRow: 0, maxRow: 2, minCol: 0, maxCol: 2 }),
+            '1\tplain\t10.5\n2\t"has\ttab\nand\n""quote"""\t\n3\t\t20'
+          );
+          assert.equal(
+            formatRangeAsTsv(
+              sampleRows,
+              cols,
+              { minRow: 0, maxRow: 1, minCol: 0, maxCol: 1 },
+              { includeHeaders: true }
+            ),
+            'id\tnote\n1\tplain\n2\t"has\ttab\nand\n""quote"""'
+          );
+
+          // computeSelectionStats ignores NULLs and non-numeric columns
+          const mixedStats = computeSelectionStats(sampleRows, cols, {
+            minRow: 0,
+            maxRow: 2,
+            minCol: 0,
+            maxCol: 2,
+          });
+          assert.equal(mixedStats.cellCount, 9);
+          assert.equal(mixedStats.nonNullCount, 7);
+          assert.equal(mixedStats.numericCount, 5);
+          assert.equal(mixedStats.sum, 1 + 10.5 + 2 + 3 + 20);
+          assert.equal(mixedStats.min, 1);
+          assert.equal(mixedStats.max, 20);
+
+          const textStats = computeSelectionStats(sampleRows, cols, {
+            minRow: 0,
+            maxRow: 2,
+            minCol: 1,
+            maxCol: 1,
+          });
+          assert.equal(textStats.cellCount, 3);
+          assert.equal(textStats.nonNullCount, 2);
+          assert.equal(textStats.numericCount, 0);
+
+          // Session copyRange: multi-page untruncated TSV on page 1
+          const bigPrefix = "X".repeat(MAX_GRID_CELL_CHARS + 30);
+          await webviewMessageHandler({
+            type: "runQuery",
+            sql: `SELECT i AS id, '${bigPrefix}_' || i AS label FROM range(1, 151) t(i)`,
+          });
+          const pagedMsg = postedMessages[postedMessages.length - 1];
+          await webviewMessageHandler({
+            type: "getQueryPage",
+            resultId: pagedMsg.resultId,
+            page: 1,
+          });
+          const page1Msg = postedMessages[postedMessages.length - 1];
+          assert.equal(page1Msg.page, 1);
+          assert.ok(page1Msg.rows[0][1].endsWith("…"), "wire page 1 cell should be truncated");
+
+          await webviewMessageHandler({
+            type: "copyRange",
+            resultId: pagedMsg.resultId,
+            range: { minRow: 0, maxRow: 1, minCol: 0, maxCol: 1 },
+            includeHeaders: true,
+          });
+          assert.equal(
+            lastClipboardText,
+            `id\tlabel\n101\t${bigPrefix}_101\n102\t${bigPrefix}_102`
+          );
+          assert.equal(postedMessages[postedMessages.length - 1].type, "copied");
+          assert.equal(
+            postedMessages[postedMessages.length - 1].message,
+            "Copied 2×2 cells + headers as TSV"
+          );
+
+          // Single cell copyRange without headers
+          await webviewMessageHandler({
+            type: "copyRange",
+            resultId: pagedMsg.resultId,
+            range: { minRow: 0, maxRow: 0, minCol: 1, maxCol: 1 },
+            includeHeaders: false,
+          });
+          assert.equal(lastClipboardText, `${bigPrefix}_101`);
+          assert.equal(postedMessages[postedMessages.length - 1].message, "Copied cell");
+
+          console.log("PASS Batch 3 (formatRangeAsTsv, computeSelectionStats, session copyRange untruncated TSV)");
         }
       } finally {
         aiSessionRegistry.unregister(tracksUri, regEntry);

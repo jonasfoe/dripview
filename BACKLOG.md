@@ -27,14 +27,14 @@ Tracked improvements and architectural follow-ups for **DripView** (`dripgrep.dr
   - **Filter by value… / Exclude NULLs / Only NULLs** (updates the SQL editor and runs, or positions cursor for value entry).
   - Copy column values (current page or unique values).
 
-## Batch 3 — Spreadsheet-Style Multi-Cell Selection & TSV Copy-Paste
+## Batch 3 — Spreadsheet-Style Multi-Cell Selection & TSV Copy-Paste (Done)
 
-- [ ] **Rectangular cell selection:**
+- [x] **Rectangular cell selection:**
   - Single-click selects a cell; drag / `Shift+click` / `Shift+Arrow` selects a rectangular range `(r1..r2, c1..c2)`.
-  - Clicking a row number selects the row; `Ctrl/Cmd+A` inside the grid selects the current page.
-- [ ] **Inspect modal trigger:** Move cell inspect modal to **double-click** (or `Enter` / `Space`), preserving normal character-level text selection inside the modal.
-- [ ] **TSV Copy-Paste (`Ctrl/Cmd+C`):** Serialize the selected rectangle as `\t`-separated, `\n`-delimited TSV (resolving truncated >1,000-char cells from `activeResult` on the host, clean `NULL` handling) for direct paste into Excel, Google Sheets, Notion, and pandas.
-- [ ] **Live selection stats:** Show `Selected: N cells | Sum | Avg` in the status bar when a range is selected.
+  - Clicking a row number selects the row; corner `#` or `Ctrl/Cmd+A` inside the grid selects the current page.
+- [x] **Inspect modal trigger:** Moved cell inspect modal to **double-click** (or `Enter` / `Space`), preserving normal character-level text selection inside the modal.
+- [x] **TSV Copy-Paste (`Ctrl/Cmd+C`):** Serializes the selected rectangle as `\t`-separated, `\n`-delimited TSV (resolving truncated >1,000-char cells from `activeResult` on the host, clean `NULL` handling, optional headers via context menu) for direct paste into Excel, Google Sheets, Notion, and pandas.
+- [x] **Live selection stats:** Shows `Selected: N cells · Sum · Avg` in the status bar when a multi-cell range is selected.
 
 ## Batch 4 — Layout, Resizing & Workflow Polish
 

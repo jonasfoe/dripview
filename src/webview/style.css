@@ -502,6 +502,11 @@ body.vscode-high-contrast-light .btn-ai {
   font-weight: 500;
 }
 
+.status-selection {
+  color: var(--vscode-editor-foreground);
+  font-weight: 500;
+}
+
 /* ─── Result area ─── */
 
 .result-area {
@@ -537,6 +542,10 @@ body.vscode-high-contrast-light .btn-ai {
 .grid-container {
   flex: 1;
   overflow: auto;
+}
+
+.grid-container:focus {
+  outline: none;
 }
 
 .data-grid {
@@ -685,10 +694,16 @@ body.vscode-high-contrast-light .btn-ai {
   white-space: nowrap;
   user-select: none;
   font-variant-numeric: tabular-nums;
+  cursor: pointer;
 }
 
 .row-num-header {
   font-weight: 400;
+}
+
+.data-grid td.row-num.row-num-selected,
+.data-grid th.col-header-selected {
+  background: color-mix(in srgb, var(--vscode-focusBorder, #007fd4) 14%, var(--vscode-editorGroupHeader-tabsBackground, var(--vscode-editor-background)));
 }
 
 /* Cells */
@@ -718,7 +733,38 @@ body.vscode-high-contrast-light .btn-ai {
 }
 
 .cell-clickable {
-  cursor: pointer;
+  cursor: default;
+  user-select: none;
+}
+
+.data-grid td.cell-selected {
+  --sel-top: 0 0 0 transparent;
+  --sel-bottom: 0 0 0 transparent;
+  --sel-left: 0 0 0 transparent;
+  --sel-right: 0 0 0 transparent;
+  background: color-mix(in srgb, var(--vscode-focusBorder, #007fd4) 18%, transparent) !important;
+  box-shadow: var(--sel-top), var(--sel-bottom), var(--sel-left), var(--sel-right);
+}
+
+.data-grid td.cell-sel-top {
+  --sel-top: inset 0 1px 0 var(--vscode-focusBorder, #007fd4);
+}
+
+.data-grid td.cell-sel-bottom {
+  --sel-bottom: inset 0 -1px 0 var(--vscode-focusBorder, #007fd4);
+}
+
+.data-grid td.cell-sel-left {
+  --sel-left: inset 1px 0 0 var(--vscode-focusBorder, #007fd4);
+}
+
+.data-grid td.cell-sel-right {
+  --sel-right: inset -1px 0 0 var(--vscode-focusBorder, #007fd4);
+}
+
+.data-grid td.cell-active {
+  outline: 2px solid var(--vscode-focusBorder, #007fd4);
+  outline-offset: -2px;
 }
 
 .cell-null {

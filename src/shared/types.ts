@@ -355,6 +355,146 @@ export function sortRowsByColumn(
   });
 }
 
+export interface CellRange {
+  minRow: number;
+  maxRow: number;
+  minCol: number;
+  maxCol: number;
+}
+
+export interface SelectionStats {
+  cellCount: number;
+  nonNullCount: number;
+  numericCount: number;
+  sum: number;
+  avg: number;
+  min: number;
+  max: number;
+}
+
+function clampCellRange(
+  range: CellRange,
+  rowCount: number,
+  colCount: number
+): CellRange | null {
+  if (rowCount <= 0 || colCount <= 0) return null;
+  const r1 = Math.max(0, Math.min(range.minRow, range.maxRow, rowCount - 1));
+  const r2 = Math.max(0, Math.min(Math.max(range.minRow, range.maxRow), rowCount - 1));
+  const c1 = Math.max(0, Math.min(range.minCol, range.maxCol, colCount - 1));
+  const c2 = Math.max(0, Math.min(Math.max(range.minCol, range.maxCol), colCount - 1));
+  if (r1 > r2 || c1 > c2) return null;
+  return { minRow: r1, maxRow: r2, minCol: c1, maxCol: c2 };
+}
+
+function tsvEscCell(value: unknown): string {
+  if (value === null || value === undefined) return "";
+  const str = String(value);
+  if (
+    str.includes("\t") ||
+    str.includes("\n") ||
+    str.includes("\r") ||
+    str.startsWith('"') ||
+    str.endsWith('"')
+  ) {
+    return '"' + str.replace(/"/g, '""') + '"';
+  }
+  return str;
+}
+
+export function formatRangeAsTsv(
+  rows: readonly unknown[][],
+  columns: readonly ColumnInfo[],
+  range: CellRange,
+  opts?: { includeHeaders?: boolean }
+): string {
+  const clamped = clampCellRange(range, rows.length, columns.length);
+  if (!clamped) return "";
+  const includeHeaders = Boolean(opts?.includeHeaders);
+  if (
+    !includeHeaders &&
+    clamped.minRow === clamped.maxRow &&
+    clamped.minCol === clamped.maxCol
+  ) {
+    const val = rows[clamped.minRow]?.[clamped.minCol];
+    return val === null || val === undefined ? "" : String(val);
+  }
+  const lines: string[] = [];
+  if (includeHeaders) {
+    const hdr: string[] = [];
+    for (let c = clamped.minCol; c <= clamped.maxCol; c++) {
+      hdr.push(tsvEscCell(columns[c]?.name ?? ""));
+    }
+    lines.push(hdr.join("\t"));
+  }
+  for (let r = clamped.minRow; r <= clamped.maxRow; r++) {
+    const row = rows[r] ?? [];
+    const cells: string[] = [];
+    for (let c = clamped.minCol; c <= clamped.maxCol; c++) {
+      cells.push(tsvEscCell(row[c]));
+    }
+    lines.push(cells.join("\t"));
+  }
+  return lines.join("\n");
+}
+
+export function computeSelectionStats(
+  rows: readonly unknown[][],
+  columns: readonly ColumnInfo[],
+  range: CellRange
+): SelectionStats {
+  const clamped = clampCellRange(range, rows.length, columns.length);
+  if (!clamped) {
+    return {
+      cellCount: 0,
+      nonNullCount: 0,
+      numericCount: 0,
+      sum: 0,
+      avg: 0,
+      min: 0,
+      max: 0,
+    };
+  }
+  const numericCols: boolean[] = [];
+  for (let c = clamped.minCol; c <= clamped.maxCol; c++) {
+    numericCols[c] = isNumericColumnType(columns[c]?.type ?? "");
+  }
+  let cellCount = 0;
+  let nonNullCount = 0;
+  let numericCount = 0;
+  let sum = 0;
+  let min = Infinity;
+  let max = -Infinity;
+
+  for (let r = clamped.minRow; r <= clamped.maxRow; r++) {
+    const row = rows[r] ?? [];
+    for (let c = clamped.minCol; c <= clamped.maxCol; c++) {
+      cellCount++;
+      const val = row[c];
+      if (val === null || val === undefined) continue;
+      nonNullCount++;
+      if (numericCols[c]) {
+        const n = tryParseFiniteNumber(val);
+        if (n !== null) {
+          numericCount++;
+          sum += n;
+          if (n < min) min = n;
+          if (n > max) max = n;
+        }
+      }
+    }
+  }
+
+  return {
+    cellCount,
+    nonNullCount,
+    numericCount,
+    sum,
+    avg: numericCount > 0 ? sum / numericCount : 0,
+    min: numericCount > 0 ? min : 0,
+    max: numericCount > 0 ? max : 0,
+  };
+}
+
 export interface ExtensionMessage {
   type: string;
   table?: string;
@@ -370,6 +510,8 @@ export interface ExtensionMessage {
   resultId?: number;
   row?: number;
   col?: number;
+  range?: CellRange;
+  includeHeaders?: boolean;
 }
 
 export interface QueryResultMsg {

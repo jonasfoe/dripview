@@ -79,17 +79,79 @@ jobs:
           name: dripview-${{ matrix.target }}
           path: "*.vsix"
 
-      - name: Publish to VS Code Marketplace
-        if: startsWith(github.ref, 'refs/tags/v') && env.VSCE_PAT != ''
-        env:
-          VSCE_PAT: ${{ secrets.VSCE_PAT }}
-        run: npx vsce publish --target ${{ matrix.target }} --packagePath *.vsix -p "$VSCE_PAT"
+  publish-marketplace:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [package]
+    runs-on: ubuntu-latest
+    environment: marketplace
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+
+      - uses: actions/download-artifact@v6
+        with:
+          pattern: dripview-*
+          merge-multiple: true
+          path: release-assets
+
+      - name: Publish to VS Code Marketplace (OIDC)
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          vsixs=(release-assets/*.vsix)
+          if [ ${#vsixs[@]} -eq 0 ]; then
+            echo "No .vsix files found in release-assets/"
+            exit 1
+          fi
+          npm install -g @vscode/vsce@latest
+          for vsix in "${vsixs[@]}"; do
+            echo "Publishing $vsix to VS Code Marketplace..."
+            vsce publish --oidc --packagePath "$vsix"
+          done
+
+  publish-openvsx:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [package]
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+
+      - uses: actions/download-artifact@v6
+        with:
+          pattern: dripview-*
+          merge-multiple: true
+          path: release-assets
 
       - name: Publish to Open VSX
-        if: startsWith(github.ref, 'refs/tags/v') && env.OVSX_PAT != ''
+        shell: bash
         env:
           OVSX_PAT: ${{ secrets.OVSX_PAT }}
-        run: npx ovsx publish *.vsix -p "$OVSX_PAT"
+        run: |
+          set -euo pipefail
+          if [ -z "$OVSX_PAT" ]; then
+            echo "OVSX_PAT is not set; skipping Open VSX publish."
+            exit 0
+          fi
+          shopt -s nullglob
+          vsixs=(release-assets/*.vsix)
+          if [ ${#vsixs[@]} -eq 0 ]; then
+            echo "No .vsix files found in release-assets/"
+            exit 1
+          fi
+          npm install -g ovsx
+          for vsix in "${vsixs[@]}"; do
+            echo "Publishing $vsix to Open VSX..."
+            ovsx publish "$vsix" -p "$OVSX_PAT"
+          done
 
   github-release:
     if: startsWith(github.ref, 'refs/tags/v')

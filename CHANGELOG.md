@@ -33,6 +33,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Multi-sheet Excel (`.xlsx`) attachments:** Attaching a secondary `.xlsx` workbook mounts every sheet as a separate view inside a dedicated catalog (`"<alias>"."<sheet>"`) instead of loading only the first sheet.
 - **DripGrep column schema search:** Right-clicking a cell, grid column header, or Schema sidebar column offers **Search column `<column>` in DripGrep** (`dripgrep.searchSchema`) alongside cell `column:value` tracing.
 
+### Fixed
+- **Catalog alias collision on attach:** Attaching a PostgreSQL, MySQL, DuckDB, SQLite, or multi-sheet `.xlsx` database whose name matches the already-open primary DuckDB catalog (e.g. attaching a Postgres database named `chinook` while `chinook.duckdb` is open) now automatically disambiguates the alias (`chinook_2`) instead of failing with `Binder Error: database with name "..." already exists`.
+
 ### Changed
 - **Batch 1 UX & reliability fixes:**
   - Removed the Visual Query Builder in favor of `@dripview` AI Chat and upcoming header quick actions (tracked in `BACKLOG.md`).

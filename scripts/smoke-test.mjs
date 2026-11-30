@@ -1115,6 +1115,13 @@ async function main() {
       await attachProvider.connect();
       await attachProvider.attachDatabase(secondaryDb, "two");
       await attachProvider.attachFile(extraCsv, "extra");
+      // Attaching another database whose alias matches the already-open primary catalog ("primary") must suffix cleanly
+      const collidingAlias = await attachProvider.attachDatabase(secondaryDb, "primary");
+      assert.equal(
+        collidingAlias,
+        "primary_2",
+        "attachDatabase must avoid colliding with the open primary DuckDB catalog name"
+      );
 
       const attachedSchema = await attachProvider.getSchema();
       assert.ok(attachedSchema.tables.some((t) => t.name === "t1"));

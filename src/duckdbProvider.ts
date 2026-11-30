@@ -1228,7 +1228,26 @@ export class DuckDBProvider implements IDataProvider {
     return true;
   }
 
-  private allocateAlias(raw: string): string {
+  private async listExistingDatabaseNames(
+    conn: DuckDBConnection
+  ): Promise<string[]> {
+    try {
+      const reader = await conn.runAndReadAll(
+        "SELECT database_name FROM duckdb_databases()"
+      );
+      return reader
+        .getRows()
+        .map((row) => row[0])
+        .filter((name): name is string => typeof name === "string" && name.length > 0);
+    } catch {
+      return [];
+    }
+  }
+
+  private allocateAlias(
+    raw: string,
+    existingDbs: readonly string[] = []
+  ): string {
     const base =
       raw
         .replace(/[^a-zA-Z0-9_]+/g, "_")
@@ -1236,6 +1255,11 @@ export class DuckDBProvider implements IDataProvider {
     const used = new Set(RESERVED_CATALOG_ALIASES);
     if (this.isDataFileMode) {
       used.add("data");
+    } else if (!this.isSqliteMode && !this.remoteParams) {
+      used.add(stripDataExtension(path.basename(this.filePath)).toLowerCase());
+    }
+    for (const dbName of existingDbs) {
+      used.add(dbName.toLowerCase());
     }
     for (const src of this.attachedSources) {
       used.add(src.alias.toLowerCase());
@@ -1387,7 +1411,8 @@ export class DuckDBProvider implements IDataProvider {
 
   async attachFile(filePath: string, alias: string): Promise<string> {
     return this.withConnection(async (conn) => {
-      const safeAlias = this.allocateAlias(alias);
+      const existingDbs = await this.listExistingDatabaseNames(conn);
+      const safeAlias = this.allocateAlias(alias, existingDbs);
       const xlsxSheets = isXlsxFile(filePath)
         ? readXlsxSheetNames(filePath)
         : [];
@@ -1413,7 +1438,8 @@ export class DuckDBProvider implements IDataProvider {
 
   async attachDatabase(filePath: string, alias: string): Promise<string> {
     return this.withConnection(async (conn) => {
-      const safeAlias = this.allocateAlias(alias);
+      const existingDbs = await this.listExistingDatabaseNames(conn);
+      const safeAlias = this.allocateAlias(alias, existingDbs);
       const src: AttachedSource = isSqliteFile(filePath)
         ? { kind: "sqlite", filePath, alias: safeAlias }
         : { kind: "duckdb", filePath, alias: safeAlias };
@@ -1428,7 +1454,8 @@ export class DuckDBProvider implements IDataProvider {
     alias: string
   ): Promise<string> {
     return this.withConnection(async (conn) => {
-      const safeAlias = this.allocateAlias(alias);
+      const existingDbs = await this.listExistingDatabaseNames(conn);
+      const safeAlias = this.allocateAlias(alias, existingDbs);
       const src: AttachedSource = {
         kind: params.dialect,
         params,

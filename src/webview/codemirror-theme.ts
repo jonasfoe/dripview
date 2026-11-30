@@ -82,7 +82,6 @@ export const vscodeTheme = EditorView.theme(
     },
     ".cm-scroller": {
       overflow: "auto",
-      maxHeight: "160px",
     },
   },
   { dark: false }

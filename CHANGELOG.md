@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Layout, resizing, pagination & query control upgrades (Batch 4):**
+  - Added a drag handle under the SQL editor (double-click to reset), a collapsible & resizable Schema sidebar with a live table/column quick filter, and a single merged workspace/status/view bar.
+  - Added horizontal sticky `#` row numbers, persistent manual column widths across paging/sorting, and double-click column resize handle to auto-fit width.
+  - `Run` (`Ctrl/Cmd+Enter`) and `Explain` now execute only the selected SQL text when a selection is active.
+  - Added a **Cancel** button on the loading overlay wired to DuckDB `conn.interrupt()`.
+  - Upgraded pagination with `50 / 100 / 500` page-size selector, First/Last page buttons, and jump-to-page input, plus the `dripview.maxQueryRows` setting (default `10000`) to configure custom SQL row buffering.
 - **Spreadsheet cell selection, TSV copy-paste & live selection stats (Batch 3):**
   - Single-click, drag, `Shift+click`, row-number click, `#` corner select-all, and keyboard navigation (`Arrow` keys, `Shift+Arrow`, `Home`/`End`, `Ctrl/Cmd+A`) select rectangular cell ranges in the grid.
   - Moved cell value inspection to **double-click** (or `Enter` / `Space` on the active cell).

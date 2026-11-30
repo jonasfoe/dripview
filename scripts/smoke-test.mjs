@@ -215,6 +215,7 @@ async function loadTestExports(mockVscode) {
 
 async function main() {
   let mockRemoteEngine = "auto";
+  let mockMaxQueryRows = undefined;
   let mockAllowCredentialDelivery = true;
   let deliverCredentialsCallCount = 0;
   let lastNativeWhereCall = null;
@@ -504,8 +505,10 @@ async function main() {
       },
       getConfiguration() {
         return {
-          get(_key, fallback) {
-            return mockRemoteEngine ?? fallback;
+          get(key, fallback) {
+            if (key === "remoteEngine") return mockRemoteEngine ?? fallback;
+            if (key === "maxQueryRows") return mockMaxQueryRows ?? fallback;
+            return fallback;
           },
         };
       },
@@ -523,6 +526,7 @@ async function main() {
     computeSelectionStats,
     formatRangeAsTsv,
     isNumericColumnType,
+    normalizePageSize,
     normalizeSqlForCopy,
     resolveSchemaTargetMode,
     sortRowsByColumn,
@@ -2126,6 +2130,77 @@ async function main() {
           assert.equal(postedMessages[postedMessages.length - 1].message, "Copied cell");
 
           console.log("PASS Batch 3 (formatRangeAsTsv, computeSelectionStats, session copyRange untruncated TSV)");
+        }
+
+        // 8j. Batch 4: normalizePageSize, dynamic pageSize, dripview.maxQueryRows, and cancelQuery
+        {
+          assert.equal(normalizePageSize(undefined), 100);
+          assert.equal(normalizePageSize(50), 50);
+          assert.equal(normalizePageSize(500), 500);
+          assert.equal(normalizePageSize(5), 10);
+          assert.equal(normalizePageSize(5000), 1000);
+
+          // Dynamic pageSize on hostPaginated getQueryPage + copyRange
+          await webviewMessageHandler({
+            type: "runQuery",
+            sql: "SELECT i AS id FROM range(1, 151) t(i)",
+          });
+          const qMsg = postedMessages[postedMessages.length - 1];
+          await webviewMessageHandler({
+            type: "getQueryPage",
+            resultId: qMsg.resultId,
+            page: 2,
+            pageSize: 50,
+          });
+          const p2Msg = postedMessages[postedMessages.length - 1];
+          assert.equal(p2Msg.page, 2);
+          assert.equal(p2Msg.pageSize, 50);
+          assert.equal(p2Msg.rows.length, 50);
+          assert.equal(p2Msg.rows[0][0], 101);
+
+          await webviewMessageHandler({
+            type: "copyRange",
+            resultId: qMsg.resultId,
+            range: { minRow: 0, maxRow: 1, minCol: 0, maxCol: 0 },
+            includeHeaders: false,
+          });
+          assert.equal(lastClipboardText, "101\n102");
+
+          // Dynamic pageSize on selectTable
+          await webviewMessageHandler({
+            type: "selectTable",
+            table: "data",
+            page: 0,
+            pageSize: 2,
+          });
+          const selMsg = postedMessages[postedMessages.length - 1];
+          assert.equal(selMsg.pageSize, 10); // clamped min 10
+          // Reset pageSize back to 100
+          await webviewMessageHandler({
+            type: "selectTable",
+            table: "data",
+            page: 0,
+            pageSize: 100,
+          });
+
+          // dripview.maxQueryRows honored by DripViewSession
+          mockMaxQueryRows = 120;
+          await webviewMessageHandler({
+            type: "runQuery",
+            sql: "SELECT i AS id FROM range(1, 201) t(i)",
+          });
+          const cappedMsg = postedMessages[postedMessages.length - 1];
+          assert.equal(cappedMsg.totalRows, 120);
+          assert.equal(cappedMsg.truncated, true);
+          mockMaxQueryRows = undefined;
+
+          // cancelQuery invokes interrupt cleanly and leaves session usable
+          await webviewMessageHandler({ type: "cancelQuery" });
+          await webviewMessageHandler({ type: "runQuery", sql: "SELECT 42 AS ok" });
+          const afterCancelMsg = postedMessages[postedMessages.length - 1];
+          assert.equal(afterCancelMsg.rows[0][0], 42);
+
+          console.log("PASS Batch 4 (normalizePageSize, dynamic pageSize, maxQueryRows setting, cancelQuery)");
         }
       } finally {
         aiSessionRegistry.unregister(tracksUri, regEntry);

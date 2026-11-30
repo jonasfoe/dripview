@@ -24,8 +24,16 @@ export interface ColumnInfo {
 export type SortDir = "ASC" | "DESC";
 
 export const PAGE_SIZE = 100;
+export const PAGE_SIZE_OPTIONS = [50, 100, 500] as const;
 export const MAX_QUERY_ROWS = 10_000;
 export const MAX_GRID_CELL_CHARS = 1_000;
+
+export function normalizePageSize(n?: number): number {
+  if (typeof n !== "number" || !Number.isFinite(n) || n <= 0) {
+    return PAGE_SIZE;
+  }
+  return Math.max(10, Math.min(1000, Math.floor(n)));
+}
 
 export function truncatePageRows(
   rows: unknown[][],
@@ -499,6 +507,7 @@ export interface ExtensionMessage {
   type: string;
   table?: string;
   page?: number;
+  pageSize?: number;
   sql?: string;
   sortColumn?: string | null;
   sortDir?: SortDir;
@@ -526,6 +535,7 @@ export interface QueryResultMsg {
   table?: string;
   contextTable?: string;
   page?: number;
+  pageSize?: number;
   sortColumn?: string;
   sortDir?: string;
   highlightRow?: number;
@@ -567,6 +577,10 @@ export interface ExportCancelledMsg {
   type: "exportCancelled";
 }
 
+export interface QueryCancelledMsg {
+  type: "queryCancelled";
+}
+
 export interface CopiedMsg {
   type: "copied";
   message: string;
@@ -586,5 +600,6 @@ export type WebviewIncomingMessage =
   | ErrorMsg
   | ExportCompleteMsg
   | ExportCancelledMsg
+  | QueryCancelledMsg
   | CopiedMsg
   | CapabilitiesMsg;

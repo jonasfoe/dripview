@@ -26,6 +26,7 @@ import type { SchemaTable } from "../shared/types";
 
 export interface EditorController {
   getValue(): string;
+  getSelectedText(): string;
   setValue(text: string, cursorPos?: number): void;
   focus(): void;
   updateSchema(tables: SchemaTable[]): void;
@@ -104,6 +105,10 @@ export function createEditor(
   return {
     getValue(): string {
       return view.state.doc.toString();
+    },
+    getSelectedText(): string {
+      const { from, to } = view.state.selection.main;
+      return from === to ? "" : view.state.sliceDoc(from, to);
     },
     setValue(text: string, cursorPos?: number): void {
       suppressUserEdit = true;

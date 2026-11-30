@@ -96,10 +96,12 @@ export interface IDataProvider {
     page: number,
     sortCol?: string,
     sortDirection?: SortDir,
-    where?: RemoteWhereFilter
+    where?: RemoteWhereFilter,
+    pageSize?: number
   ): Promise<IQueryResult>;
   describeTable?(table: string): Promise<IQueryResult>;
   runQuery(sql: string, maxRows?: number): Promise<IQueryResult>;
+  interrupt?(): void;
   attachFile(filePath: string, alias: string): Promise<string>;
   attachDatabase(filePath: string, alias: string): Promise<string>;
   attachRemoteDatabase(params: RemoteConnectionParams, alias: string): Promise<string>;

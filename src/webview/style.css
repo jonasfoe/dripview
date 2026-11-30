@@ -27,19 +27,53 @@ body {
 
 .sidebar {
   width: 240px;
-  min-width: 160px;
+  min-width: 150px;
+  max-width: 480px;
   background: var(--vscode-sideBar-background);
   border-right: 1px solid var(--vscode-sideBar-border, var(--vscode-panel-border, transparent));
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  flex-shrink: 0;
+}
+
+.sidebar-resizer {
+  width: 4px;
+  cursor: col-resize;
+  background: transparent;
+  flex-shrink: 0;
+  transition: background 0.12s;
+}
+
+.sidebar-resizer:hover,
+.sidebar-resizer.active {
+  background: var(--vscode-focusBorder, #007acc);
 }
 
 .sidebar-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 10px 14px 8px;
+  padding: 10px 10px 6px 14px;
+}
+
+.sidebar-filter {
+  padding: 0 10px 6px;
+}
+
+.sidebar-filter-input {
+  width: 100%;
+  background: var(--vscode-input-background);
+  color: var(--vscode-input-foreground);
+  border: 1px solid var(--vscode-input-border, var(--vscode-panel-border, transparent));
+  border-radius: 3px;
+  padding: 3px 7px;
+  font-size: 11px;
+  font-family: inherit;
+}
+
+.sidebar-filter-input:focus {
+  outline: 1px solid var(--vscode-focusBorder);
 }
 
 .sidebar-title {
@@ -233,16 +267,47 @@ body {
 /* Query bar */
 
 .query-bar {
-  padding: 10px 14px;
-  border-bottom: 1px solid var(--vscode-panel-border, transparent);
+  padding: 10px 14px 6px;
   display: flex;
   gap: 8px;
   align-items: flex-start;
+  flex-shrink: 0;
+}
+
+.sidebar-expand-btn {
+  margin-top: 2px;
+  flex-shrink: 0;
 }
 
 .query-editor-wrapper {
   flex: 1;
   min-width: 0;
+  min-height: 36px;
+}
+
+.query-editor-wrapper:not(.resized) .cm-scroller {
+  max-height: 160px;
+}
+
+.query-editor-wrapper.resized #query-editor,
+.query-editor-wrapper.resized .cm-editor,
+.query-editor-wrapper.resized .cm-scroller {
+  height: 100%;
+  max-height: none;
+}
+
+.query-resizer {
+  height: 5px;
+  cursor: row-resize;
+  background: transparent;
+  border-bottom: 1px solid var(--vscode-panel-border, transparent);
+  flex-shrink: 0;
+  transition: background 0.12s;
+}
+
+.query-resizer:hover,
+.query-resizer.active {
+  background: var(--vscode-focusBorder, #007acc);
 }
 
 .query-actions {
@@ -452,18 +517,29 @@ body.vscode-high-contrast-light .btn-ai {
   font-size: 12px;
 }
 
-/* Status bar */
+/* Merged Workspace & Status bar */
 
-.status-bar {
-  padding: 3px 14px;
-  font-size: 11px;
-  color: var(--vscode-descriptionForeground);
-  border-bottom: 1px solid var(--vscode-panel-border, transparent);
+.workspace-bar {
   display: flex;
   align-items: center;
-  gap: 14px;
-  min-height: 22px;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 3px 14px;
+  border-bottom: 1px solid var(--vscode-panel-border, transparent);
+  min-height: 26px;
   flex-shrink: 0;
+}
+
+.status-bar {
+  flex: 1;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--vscode-descriptionForeground);
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  min-height: 20px;
 }
 
 .status-item {
@@ -701,9 +777,45 @@ body.vscode-high-contrast-light .btn-ai {
   font-weight: 400;
 }
 
+.data-grid th.row-num-header {
+  position: sticky;
+  left: 0;
+  top: 0;
+  z-index: 4;
+  border-right: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.2));
+}
+
+.data-grid td.row-num {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  background-color: var(--vscode-editor-background);
+  border-right: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.2));
+}
+
+.data-grid tbody tr:nth-child(even) td.row-num {
+  background-color: var(--vscode-editor-background);
+  background-image: linear-gradient(
+    var(--vscode-list-hoverBackground, rgba(128, 128, 128, 0.04)),
+    var(--vscode-list-hoverBackground, rgba(128, 128, 128, 0.04))
+  );
+}
+
+.data-grid tbody tr:hover td.row-num {
+  background-color: var(--vscode-editor-background) !important;
+  background-image: linear-gradient(
+    var(--vscode-list-hoverBackground, rgba(128, 128, 128, 0.1)),
+    var(--vscode-list-hoverBackground, rgba(128, 128, 128, 0.1))
+  );
+}
+
 .data-grid td.row-num.row-num-selected,
 .data-grid th.col-header-selected {
-  background: color-mix(in srgb, var(--vscode-focusBorder, #007fd4) 14%, var(--vscode-editorGroupHeader-tabsBackground, var(--vscode-editor-background)));
+  background-color: var(--vscode-editor-background);
+  background-image: linear-gradient(
+    color-mix(in srgb, var(--vscode-focusBorder, #007fd4) 16%, transparent),
+    color-mix(in srgb, var(--vscode-focusBorder, #007fd4) 16%, transparent)
+  );
 }
 
 /* Cells */
@@ -918,9 +1030,39 @@ body.vscode-high-contrast-light .btn-ai {
 }
 
 .page-indicator {
-  padding: 0 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 6px;
   font-variant-numeric: tabular-nums;
   font-size: 11px;
+}
+
+.page-size-select,
+.page-jump-input {
+  background: var(--vscode-input-background);
+  color: var(--vscode-input-foreground);
+  border: 1px solid var(--vscode-input-border, var(--vscode-panel-border, rgba(128, 128, 128, 0.25)));
+  border-radius: 3px;
+  font-size: 11px;
+  font-family: inherit;
+  padding: 2px 5px;
+}
+
+.page-size-select {
+  margin-right: 4px;
+  cursor: pointer;
+}
+
+.page-jump-input {
+  width: 52px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.page-size-select:focus,
+.page-jump-input:focus {
+  outline: 1px solid var(--vscode-focusBorder);
 }
 
 /* ─── Loading ─── */
@@ -931,9 +1073,15 @@ body.vscode-high-contrast-light .btn-ai {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: var(--vscode-editor-background);
-  opacity: 0.6;
+  background: color-mix(in srgb, var(--vscode-editor-background) 70%, transparent);
   z-index: 100;
+}
+
+.loading-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
 }
 
 .spinner {
@@ -1002,20 +1150,12 @@ body.vscode-high-contrast-light .btn-ai {
 
 /* ─── View Toggle ─── */
 
-.view-toggle {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 3px 14px;
-  border-bottom: 1px solid var(--vscode-panel-border, transparent);
-  flex-shrink: 0;
-}
-
 .view-toggle-left,
 .view-toggle-right {
   display: flex;
   align-items: center;
   gap: 4px;
+  flex-shrink: 0;
 }
 
 .view-btn {

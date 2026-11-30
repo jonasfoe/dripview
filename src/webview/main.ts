@@ -2,6 +2,7 @@ import { createEditor, type EditorController } from "./editor";
 import { getHostBridge } from "./bridge";
 import {
   PAGE_SIZE,
+  PAGE_SIZE_OPTIONS,
   computeSelectionStats,
   isNumericColumnType,
   normalizeSqlForCopy,
@@ -19,6 +20,7 @@ const bridge = getHostBridge();
 // ─── State ───
 let currentTable: string | null = null;
 let currentPage = 0;
+let currentPageSize = PAGE_SIZE;
 let totalRows = 0;
 let totalPages = 0;
 let currentColumns: ColumnInfo[] = [];
@@ -27,6 +29,8 @@ let sortColumn: string | null = null;
 let sortDir: SortDir = "ASC";
 let expandedTables = new Set<string>();
 let schemaTables: SchemaTable[] = [];
+let schemaFilterText = "";
+let sidebarCollapsed = false;
 let lastExecutedSql: string | null = null;
 let highlightRow: number | null = null;
 let highlightColumn: string | null = null;
@@ -38,9 +42,11 @@ let currentResultId: number | null = null;
 let currentResultTruncated = false;
 let currentCanExport = false;
 let truncatedCellSet = new Set<string>();
+const manualColWidths = new Map<string, number>();
 let editorDirty = false;
 let justResizedColumn = false;
 let statusNoticeTimer: ReturnType<typeof setTimeout> | null = null;
+let cancelBtnTimer: ReturnType<typeof setTimeout> | null = null;
 let selAnchor: { row: number; col: number } | null = null;
 let selFocus: { row: number; col: number } | null = null;
 let isSelectingCells = false;
@@ -90,6 +96,7 @@ const errorBannerText = $("error-banner-text");
 const errorBannerClose = $("error-banner-close");
 const pagination = $("pagination");
 const loading = $("loading");
+const cancelQueryBtn = $("cancel-query-btn") as HTMLButtonElement;
 const cellPreview = $("cell-preview");
 const cellPreviewTitle = $("cell-preview-title");
 const cellPreviewBody = $("cell-preview-body");
@@ -97,8 +104,16 @@ const cellPreviewSearchBtn = $("cell-preview-search") as HTMLButtonElement;
 const historyDropdown = $("history-dropdown");
 
 // New feature elements
+const sidebar = $("sidebar");
+const sidebarResizer = $("sidebar-resizer");
+const sidebarCollapseBtn = $("sidebar-collapse-btn");
+const sidebarExpandBtn = $("sidebar-expand-btn");
+const schemaFilterInput = $("schema-filter") as HTMLInputElement;
+const queryEditorWrapper = $("query-editor-wrapper");
+const queryResizer = $("query-resizer");
 const attachFileBtn = $("attach-file-btn");
-const viewToggle = $("view-toggle");
+const viewToggleLeft = $("view-toggle-left");
+const viewToggleRight = $("view-toggle-right");
 const tableViewBtn = $("table-view-btn");
 const chartViewBtn = $("chart-view-btn");
 const snapshotBtn = $("snapshot-btn");
@@ -155,6 +170,10 @@ bridge.onMessage((msg: WebviewIncomingMessage) => {
     case "exportCancelled":
       hideLoading();
       break;
+    case "queryCancelled":
+      hideLoading();
+      showStatusNotice("Query cancelled");
+      break;
     case "copied":
       showStatusNotice(msg.message);
       break;
@@ -210,7 +229,7 @@ exportCsvBtn.addEventListener("click", (e) => {
   e.stopPropagation();
   actionsDropdown.style.display = "none";
   if (lastExecutedSql) {
-    showLoading();
+    showLoading(false);
     bridge.postMessage({ type: "exportToFile", format: "csv", sql: lastExecutedSql });
   }
 });
@@ -218,7 +237,7 @@ exportParquetBtn.addEventListener("click", (e) => {
   e.stopPropagation();
   actionsDropdown.style.display = "none";
   if (lastExecutedSql) {
-    showLoading();
+    showLoading(false);
     bridge.postMessage({ type: "exportToFile", format: "parquet", sql: lastExecutedSql });
   }
 });
@@ -226,9 +245,14 @@ exportJsonBtn.addEventListener("click", (e) => {
   e.stopPropagation();
   actionsDropdown.style.display = "none";
   if (lastExecutedSql) {
-    showLoading();
+    showLoading(false);
     bridge.postMessage({ type: "exportToFile", format: "json", sql: lastExecutedSql });
   }
+});
+cancelQueryBtn.addEventListener("click", () => {
+  cancelQueryBtn.disabled = true;
+  cancelQueryBtn.textContent = "Cancelling…";
+  bridge.postMessage({ type: "cancelQuery" });
 });
 
 // Global keyboard shortcuts
@@ -379,12 +403,83 @@ cellPreviewSearchBtn.addEventListener("click", () => {
 
 errorBannerClose.addEventListener("click", clearError);
 
+// ─── Sidebar collapse, resize & filter ───
+function setSidebarCollapsed(collapsed: boolean): void {
+  sidebarCollapsed = collapsed;
+  sidebar.style.display = collapsed ? "none" : "flex";
+  sidebarResizer.style.display = collapsed ? "none" : "block";
+  sidebarExpandBtn.style.display = collapsed ? "flex" : "none";
+}
+
+sidebarCollapseBtn.addEventListener("click", () => setSidebarCollapsed(true));
+sidebarExpandBtn.addEventListener("click", () => setSidebarCollapsed(false));
+
+sidebarResizer.addEventListener("mousedown", (e) => {
+  e.preventDefault();
+  const startX = e.clientX;
+  const startWidth = sidebar.offsetWidth;
+  sidebarResizer.classList.add("active");
+
+  function onMove(ev: MouseEvent): void {
+    const newWidth = Math.max(150, Math.min(480, startWidth + (ev.clientX - startX)));
+    sidebar.style.width = `${newWidth}px`;
+  }
+  function onUp(): void {
+    sidebarResizer.classList.remove("active");
+    document.removeEventListener("mousemove", onMove);
+    document.removeEventListener("mouseup", onUp);
+  }
+  document.addEventListener("mousemove", onMove);
+  document.addEventListener("mouseup", onUp);
+});
+
+sidebarResizer.addEventListener("dblclick", () => {
+  sidebar.style.width = "240px";
+});
+
+schemaFilterInput.addEventListener("input", () => {
+  schemaFilterText = schemaFilterInput.value;
+  renderSchemaTree();
+});
+
+// ─── Query editor vertical resize ───
+queryResizer.addEventListener("mousedown", (e) => {
+  e.preventDefault();
+  const startY = e.clientY;
+  const startHeight = queryEditorWrapper.offsetHeight;
+  queryEditorWrapper.classList.add("resized");
+  queryResizer.classList.add("active");
+
+  function onMove(ev: MouseEvent): void {
+    const maxH = Math.max(180, Math.floor(window.innerHeight * 0.65));
+    const newHeight = Math.max(36, Math.min(maxH, startHeight + (ev.clientY - startY)));
+    queryEditorWrapper.style.height = `${newHeight}px`;
+  }
+  function onUp(): void {
+    queryResizer.classList.remove("active");
+    document.removeEventListener("mousemove", onMove);
+    document.removeEventListener("mouseup", onUp);
+  }
+  document.addEventListener("mousemove", onMove);
+  document.addEventListener("mouseup", onUp);
+});
+
+queryResizer.addEventListener("dblclick", () => {
+  queryEditorWrapper.classList.remove("resized");
+  queryEditorWrapper.style.height = "";
+});
+
 // ─── Attach file ───
 attachFileBtn.addEventListener("click", () => {
   bridge.postMessage({ type: "requestAttachFile" });
 });
 
 // ─── View toggles ───
+function setViewControlsVisible(visible: boolean): void {
+  viewToggleLeft.style.display = visible ? "flex" : "none";
+  viewToggleRight.style.display = visible ? "flex" : "none";
+}
+
 tableViewBtn.addEventListener("click", () => switchView("table"));
 chartViewBtn.addEventListener("click", () => switchView("chart"));
 
@@ -409,7 +504,8 @@ chartYColSelect.addEventListener("change", () => {
 // ─── Core functions ───
 
 function runQuery(): void {
-  const sql = editor.getValue().trim();
+  const selected = editor.getSelectedText().trim();
+  const sql = selected || editor.getValue().trim();
   const nonCommentSql = sql
     .split("\n")
     .filter((line) => !line.trimStart().startsWith("--"))
@@ -436,7 +532,8 @@ function runQuery(): void {
 }
 
 function runExplain(): void {
-  const sql = editor.getValue().trim();
+  const selected = editor.getSelectedText().trim();
+  const sql = selected || editor.getValue().trim();
   if (!sql) return;
   highlightRow = null;
   highlightColumn = null;
@@ -482,7 +579,7 @@ function selectTable(name: string): void {
   const quoted = quoteTableSql(name);
   lastExecutedSql = `SELECT * FROM ${quoted}`;
   if (!editorDirty) {
-    editor.setValue(`SELECT * FROM ${quoted} LIMIT ${PAGE_SIZE}`);
+    editor.setValue(`SELECT * FROM ${quoted} LIMIT ${currentPageSize}`);
   }
   showLoading();
   clearError();
@@ -490,14 +587,20 @@ function selectTable(name: string): void {
     el.classList.remove("context-active");
     el.classList.toggle("active", el.getAttribute("data-table") === name);
   });
-  bridge.postMessage({ type: "selectTable", table: name, page: 0 });
+  bridge.postMessage({
+    type: "selectTable",
+    table: name,
+    page: 0,
+    pageSize: currentPageSize,
+  });
 }
 
 // ─── Schema tree ───
 
 function createSchemaTableItem(
   t: SchemaTable,
-  displayLabel: string
+  displayLabel: string,
+  filterNeedle?: string
 ): HTMLLIElement {
   const li = document.createElement("li");
   li.className = "tree-item";
@@ -513,9 +616,20 @@ function createSchemaTableItem(
     row.title = `Showing query results from ${t.name} — click to browse full table`;
   }
 
+  const matchingCols = filterNeedle
+    ? t.columns.filter((c) => c.name.toLowerCase().includes(filterNeedle))
+    : t.columns;
+  const tableMatches = filterNeedle
+    ? t.name.toLowerCase().includes(filterNeedle) ||
+      (t.catalog?.toLowerCase().includes(filterNeedle) ?? false) ||
+      (t.schema?.toLowerCase().includes(filterNeedle) ?? false)
+    : true;
+  const isExpanded =
+    expandedTables.has(t.name) ||
+    Boolean(filterNeedle && !tableMatches && matchingCols.length > 0);
+
   const toggle = document.createElement("span");
-  toggle.className =
-    "tree-toggle" + (expandedTables.has(t.name) ? " expanded" : "");
+  toggle.className = "tree-toggle" + (isExpanded ? " expanded" : "");
   toggle.textContent = "▶";
   toggle.addEventListener("click", (e) => {
     e.stopPropagation();
@@ -549,10 +663,14 @@ function createSchemaTableItem(
   });
   li.appendChild(row);
 
-  if (expandedTables.has(t.name)) {
+  if (isExpanded) {
+    const colsToShow =
+      filterNeedle && !tableMatches && matchingCols.length > 0
+        ? matchingCols
+        : t.columns;
     const colList = document.createElement("ul");
     colList.className = "tree-columns";
-    t.columns.forEach((col) => {
+    colsToShow.forEach((col) => {
       const colItem = document.createElement("li");
       colItem.className = "tree-column";
 
@@ -596,18 +714,37 @@ function renderSchemaTree(): void {
     return;
   }
 
-  const hasGroups = schemaTables.some((t) =>
+  const needle = schemaFilterText.trim().toLowerCase();
+  const filteredTables = needle
+    ? schemaTables.filter(
+        (t) =>
+          t.name.toLowerCase().includes(needle) ||
+          (t.catalog?.toLowerCase().includes(needle) ?? false) ||
+          (t.schema?.toLowerCase().includes(needle) ?? false) ||
+          t.columns.some((c) => c.name.toLowerCase().includes(needle))
+      )
+    : schemaTables;
+
+  if (filteredTables.length === 0) {
+    const li = document.createElement("li");
+    li.className = "table-empty";
+    li.textContent = "No matching tables or columns";
+    tableList.appendChild(li);
+    return;
+  }
+
+  const hasGroups = filteredTables.some((t) =>
     Boolean(t.catalog || (t.schema && t.schema !== "main"))
   );
   if (!hasGroups) {
-    schemaTables.forEach((t) => {
-      tableList.appendChild(createSchemaTableItem(t, t.name));
+    filteredTables.forEach((t) => {
+      tableList.appendChild(createSchemaTableItem(t, t.name, needle || undefined));
     });
     return;
   }
 
   const groups = new Map<string, SchemaTable[]>();
-  for (const t of schemaTables) {
+  for (const t of filteredTables) {
     const groupName =
       t.catalog === "temp"
         ? "attached"
@@ -627,7 +764,9 @@ function renderSchemaTree(): void {
     header.title = `Schema: ${groupName}`;
     tableList.appendChild(header);
     for (const t of tables) {
-      tableList.appendChild(createSchemaTableItem(t, t.tableName ?? t.name));
+      tableList.appendChild(
+        createSchemaTableItem(t, t.tableName ?? t.name, needle || undefined)
+      );
     }
   }
 }
@@ -692,8 +831,11 @@ function renderResult(result: QueryResultMsg): void {
 
   currentColumns = result.columns ?? [];
   currentRows = result.rows ?? [];
+  if (typeof result.pageSize === "number" && result.pageSize > 0) {
+    currentPageSize = result.pageSize;
+  }
   totalRows = result.totalRows ?? currentRows.length;
-  totalPages = Math.max(1, Math.ceil(totalRows / PAGE_SIZE));
+  totalPages = Math.max(1, Math.ceil(totalRows / currentPageSize));
   currentPage = result.page ?? 0;
   currentResultId = result.resultId ?? null;
   currentResultTruncated = Boolean(result.truncated);
@@ -814,7 +956,7 @@ function renderResult(result: QueryResultMsg): void {
   exportJsonBtn.disabled = !canExport;
 
   // Show view toggle when we have data
-  viewToggle.style.display = currentColumns.length > 0 ? "flex" : "none";
+  setViewControlsVisible(currentColumns.length > 0);
 
   if (activeView === "chart") {
     gridWrapper.style.display = "none";
@@ -840,6 +982,10 @@ function renderResult(result: QueryResultMsg): void {
   renderPagination();
 }
 
+function colWidthKey(colName: string): string {
+  return `${currentTable ?? "__query__"}::${colName}`;
+}
+
 function renderGrid(): void {
   if (currentColumns.length === 0) {
     dataGrid.innerHTML =
@@ -847,13 +993,13 @@ function renderGrid(): void {
     return;
   }
 
-  const rowOffset = currentPage * PAGE_SIZE;
+  const rowOffset = currentPage * currentPageSize;
   let html = "<thead><tr>";
   html += '<th class="row-num-header" title="Select all rows on page">#</th>';
 
   const canSort = Boolean(currentTable) || currentResultId !== null;
   currentColumns.forEach((col, i) => {
-    const w = calcColWidth(col, i);
+    const w = manualColWidths.get(colWidthKey(col.name)) ?? calcColWidth(col, i);
     dataGrid.style.setProperty(`--col-w-${i}`, `${w}px`);
     const isSorted = canSort && sortColumn === col.name;
     const arrow = isSorted
@@ -920,22 +1066,38 @@ function renderGrid(): void {
   }
 }
 
-function renderPagination(): void {
+function shouldShowPagination(): boolean {
   const canPaginate = Boolean(currentTable) || currentResultId !== null;
-  if (!canPaginate || totalPages <= 1 || activeView !== "table") {
+  return (
+    activeView === "table" &&
+    canPaginate &&
+    (totalPages > 1 || totalRows > PAGE_SIZE_OPTIONS[0])
+  );
+}
+
+function renderPagination(): void {
+  if (!shouldShowPagination()) {
     pagination.style.display = "none";
     return;
   }
   pagination.style.display = "flex";
-  const start = currentPage * PAGE_SIZE + 1;
-  const end = Math.min((currentPage + 1) * PAGE_SIZE, totalRows);
+  const start = currentPage * currentPageSize + 1;
+  const end = Math.min((currentPage + 1) * currentPageSize, totalRows);
+
+  const sizeOptions = PAGE_SIZE_OPTIONS.map(
+    (sz) =>
+      `<option value="${sz}"${sz === currentPageSize ? " selected" : ""}>${sz} / page</option>`
+  ).join("");
 
   pagination.innerHTML =
     `<span class="pagination-info">Rows ${start.toLocaleString()} – ${end.toLocaleString()} of ${totalRows.toLocaleString()}</span>` +
     `<div class="pagination-controls">` +
+    `<select class="page-size-select" id="page-size-select" title="Rows per page">${sizeOptions}</select>` +
+    `<button class="page-btn" id="first-btn" title="First page"${currentPage === 0 ? " disabled" : ""}>⟪</button>` +
     `<button class="page-btn" id="prev-btn"${currentPage === 0 ? " disabled" : ""}>← Prev</button>` +
-    `<span class="page-indicator">Page ${currentPage + 1} of ${totalPages}</span>` +
+    `<span class="page-indicator">Page <input type="number" class="page-jump-input" id="page-jump-input" min="1" max="${totalPages}" value="${currentPage + 1}" title="Jump to page"> of ${totalPages.toLocaleString()}</span>` +
     `<button class="page-btn" id="next-btn"${currentPage >= totalPages - 1 ? " disabled" : ""}>Next →</button>` +
+    `<button class="page-btn" id="last-btn" title="Last page"${currentPage >= totalPages - 1 ? " disabled" : ""}>⟫</button>` +
     `</div>`;
 
   const requestPage = () => {
@@ -947,6 +1109,7 @@ function renderPagination(): void {
         type: "selectTable",
         table: currentTable,
         page: currentPage,
+        pageSize: currentPageSize,
         sortColumn,
         sortDir,
       });
@@ -955,10 +1118,17 @@ function renderPagination(): void {
         type: "getQueryPage",
         resultId: currentResultId,
         page: currentPage,
+        pageSize: currentPageSize,
       });
     }
   };
 
+  $("first-btn")?.addEventListener("click", () => {
+    if (currentPage > 0) {
+      currentPage = 0;
+      requestPage();
+    }
+  });
   $("prev-btn")?.addEventListener("click", () => {
     if (currentPage > 0) {
       currentPage--;
@@ -971,6 +1141,52 @@ function renderPagination(): void {
       requestPage();
     }
   });
+  $("last-btn")?.addEventListener("click", () => {
+    if (currentPage < totalPages - 1) {
+      currentPage = totalPages - 1;
+      requestPage();
+    }
+  });
+
+  const pageSizeSelect = $("page-size-select") as HTMLSelectElement | null;
+  pageSizeSelect?.addEventListener("change", () => {
+    const nextSize = parseInt(pageSizeSelect.value, 10);
+    if (!Number.isFinite(nextSize) || nextSize <= 0) return;
+    currentPageSize = nextSize;
+    currentPage = 0;
+    if (currentTable && !editorDirty) {
+      const quoted = quoteTableSql(currentTable);
+      const orderClause = sortColumn
+        ? ` ORDER BY ${quoteIdentSql(sortColumn)} ${sortDir}`
+        : "";
+      editor.setValue(`SELECT * FROM ${quoted}${orderClause} LIMIT ${currentPageSize}`);
+    }
+    requestPage();
+  });
+
+  const jumpInput = $("page-jump-input") as HTMLInputElement | null;
+  const commitJump = () => {
+    if (!jumpInput) return;
+    const raw = parseInt(jumpInput.value, 10);
+    if (!Number.isFinite(raw)) {
+      jumpInput.value = String(currentPage + 1);
+      return;
+    }
+    const targetPage = Math.max(0, Math.min(totalPages - 1, raw - 1));
+    if (targetPage !== currentPage) {
+      currentPage = targetPage;
+      requestPage();
+    } else {
+      jumpInput.value = String(currentPage + 1);
+    }
+  };
+  jumpInput?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      commitJump();
+    }
+  });
+  jumpInput?.addEventListener("blur", commitJump);
 }
 
 // ─── Column sorting ───
@@ -991,12 +1207,13 @@ function applyColumnSort(colName: string, nextDir: SortDir | null): void {
       : "";
     lastExecutedSql = `SELECT * FROM ${quoted}${orderClause}`;
     if (!editorDirty) {
-      editor.setValue(`SELECT * FROM ${quoted}${orderClause} LIMIT ${PAGE_SIZE}`);
+      editor.setValue(`SELECT * FROM ${quoted}${orderClause} LIMIT ${currentPageSize}`);
     }
     bridge.postMessage({
       type: "selectTable",
       table: currentTable,
       page: 0,
+      pageSize: currentPageSize,
       sortColumn,
       sortDir,
     });
@@ -1844,6 +2061,18 @@ function renderHistory(history: string[]): void {
 
 // ─── Column resize ───
 
+function fitColWidth(col: ColumnInfo, colIdx: number): number {
+  const headerLen = Math.max((col.name || "").length + 3, (col.type || "").length);
+  let maxDataLen = 0;
+  for (let i = 0; i < currentRows.length; i++) {
+    const val = currentRows[i]?.[colIdx];
+    const len = val === null || val === undefined ? 4 : String(val).length;
+    if (len > maxDataLen) maxDataLen = len;
+  }
+  const contentLen = Math.max(headerLen, maxDataLen);
+  return Math.min(Math.max(Math.ceil(contentLen * 7.6) + 28, 60), 720);
+}
+
 function initColumnResize(): void {
   dataGrid.querySelectorAll(".col-resizer").forEach((resizer) => {
     resizer.addEventListener("mousedown", (e: Event) => {
@@ -1852,6 +2081,8 @@ function initColumnResize(): void {
       me.stopPropagation();
       const th = (resizer as HTMLElement).parentElement!;
       const colIdx = th.getAttribute("data-col-idx");
+      const parsedIdx = colIdx !== null ? parseInt(colIdx, 10) : -1;
+      const colName = parsedIdx >= 0 ? currentColumns[parsedIdx]?.name : undefined;
       const startX = me.pageX;
       const startWidth = th.offsetWidth;
       justResizedColumn = true;
@@ -1861,6 +2092,9 @@ function initColumnResize(): void {
         const newWidth = Math.max(50, startWidth + (ev.pageX - startX));
         if (colIdx !== null) {
           dataGrid.style.setProperty(`--col-w-${colIdx}`, `${newWidth}px`);
+          if (colName) {
+            manualColWidths.set(colWidthKey(colName), newWidth);
+          }
         } else {
           th.style.width = newWidth + "px";
           th.style.minWidth = newWidth + "px";
@@ -1878,6 +2112,19 @@ function initColumnResize(): void {
       document.addEventListener("mousemove", onMove);
       document.addEventListener("mouseup", onUp);
     });
+
+    resizer.addEventListener("dblclick", (e: Event) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const th = (resizer as HTMLElement).parentElement!;
+      const colIdxAttr = th.getAttribute("data-col-idx");
+      const idx = colIdxAttr !== null ? parseInt(colIdxAttr, 10) : -1;
+      const col = idx >= 0 ? currentColumns[idx] : undefined;
+      if (!col || colIdxAttr === null) return;
+      const fitted = fitColWidth(col, idx);
+      dataGrid.style.setProperty(`--col-w-${colIdxAttr}`, `${fitted}px`);
+      manualColWidths.set(colWidthKey(col.name), fitted);
+    });
   });
 }
 
@@ -1891,12 +2138,7 @@ function switchView(view: "table" | "chart" | "diff"): void {
   gridWrapper.style.display = view === "table" ? "flex" : "none";
   chartPanel.style.display = view === "chart" ? "flex" : "none";
   diffPanel.style.display = view === "diff" ? "flex" : "none";
-  pagination.style.display =
-    view === "table" &&
-    (Boolean(currentTable) || currentResultId !== null) &&
-    totalPages > 1
-      ? "flex"
-      : "none";
+  pagination.style.display = shouldShowPagination() ? "flex" : "none";
 
   if (view === "chart") {
     populateChartControls();
@@ -2216,7 +2458,7 @@ function showDiffView(): void {
   pagination.style.display = "none";
   tableViewBtn.classList.remove("active");
   chartViewBtn.classList.remove("active");
-  viewToggle.style.display = "flex";
+  setViewControlsVisible(true);
 }
 
 // ─── Helpers ───
@@ -2257,11 +2499,33 @@ function showStatusNotice(message: string): void {
   }, 2500);
 }
 
-function showLoading(): void {
+function showLoading(cancellable = true): void {
+  if (cancelBtnTimer !== null) {
+    clearTimeout(cancelBtnTimer);
+    cancelBtnTimer = null;
+  }
+  cancelQueryBtn.disabled = false;
+  cancelQueryBtn.textContent = "Cancel";
+  cancelQueryBtn.style.display = "none";
   loading.style.display = "flex";
+  if (cancellable) {
+    cancelBtnTimer = setTimeout(() => {
+      cancelBtnTimer = null;
+      if (loading.style.display !== "none") {
+        cancelQueryBtn.style.display = "";
+      }
+    }, 250);
+  }
 }
 
 function hideLoading(): void {
+  if (cancelBtnTimer !== null) {
+    clearTimeout(cancelBtnTimer);
+    cancelBtnTimer = null;
+  }
+  cancelQueryBtn.style.display = "none";
+  cancelQueryBtn.disabled = false;
+  cancelQueryBtn.textContent = "Cancel";
   loading.style.display = "none";
 }
 

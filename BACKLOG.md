@@ -36,16 +36,16 @@ Tracked improvements and architectural follow-ups for **DripView** (`dripgrep.dr
 - [x] **TSV Copy-Paste (`Ctrl/Cmd+C`):** Serializes the selected rectangle as `\t`-separated, `\n`-delimited TSV (resolving truncated >1,000-char cells from `activeResult` on the host, clean `NULL` handling, optional headers via context menu) for direct paste into Excel, Google Sheets, Notion, and pandas.
 - [x] **Live selection stats:** Shows `Selected: N cells · Sum · Avg` in the status bar when a multi-cell range is selected.
 
-## Batch 4 — Layout, Resizing & Workflow Polish
+## Batch 4 — Layout, Resizing & Workflow Polish (Done)
 
-- [ ] **Freely resizable SQL query box:** Remove the `160px` `.cm-scroller` height cap and add a bottom drag handle on `.query-bar` (resizable from ~36px up to ~60vh).
-- [ ] **Collapsible & resizable Schema sidebar:** Add a collapse toggle + resize drag handle, plus a quick filter input for schemas/tables/columns.
-- [ ] **Merged status & view bar:** Combine `.status-bar` and `.view-toggle` into a single compact toolbar (keeping `Table | Chart` on the left and `Snapshot / Compare` on the right).
-- [ ] **Grid ergonomics:** Make the `#` row-number column sticky horizontally (`position: sticky; left: 0`), persist manual column widths across paging/sorting, and support double-clicking `.col-resizer` to auto-fit column width.
-- [ ] **Run selected SQL:** `Ctrl+Enter` / `Cmd+Enter` executes the selected SQL text if non-empty, otherwise the full buffer.
-- [ ] **Query cancellation:** Add a Cancel button on the loading overlay wired to DuckDB `conn.interrupt()`.
-- [ ] **Pagination upgrades** (works directly with host-side `activeResult`, no full refactor required): First / Last buttons, jump-to-page input, and configurable page size (`50 / 100 / 500`).
-- [ ] **Configurable custom-SQL row cap (`dripview.maxQueryRows`):** Make the 10,000-row in-memory custom-SQL cap configurable via VS Code settings (note: table-browse pagination and `COPY (...)` file exports are already uncapped).
+- [x] **Freely resizable SQL query box:** Removed the `160px` `.cm-scroller` height cap and added a bottom drag handle on `.query-bar` (resizable from `36px` up to `65vh`, double-click to reset).
+- [x] **Collapsible & resizable Schema sidebar:** Added collapse/expand toggle, drag resize handle (`150px`–`480px`, double-click to reset), and a quick filter input for schemas/tables/columns.
+- [x] **Merged status & view bar:** Combined `.status-bar` and `.view-toggle` into a single compact `.workspace-bar` row (keeping `Table | Chart` on the left and `Snapshot / Compare` on the right).
+- [x] **Grid ergonomics:** Made the `#` row-number column sticky horizontally (`position: sticky; left: 0`), persisted manual column widths across paging/sorting, and added double-click on `.col-resizer` to auto-fit column width.
+- [x] **Run selected SQL:** `Ctrl+Enter` / `Cmd+Enter` (and `Explain`) executes the selected SQL text if non-empty, otherwise the full buffer.
+- [x] **Query cancellation:** Added a Cancel button on the loading overlay wired to DuckDB `conn.interrupt()`.
+- [x] **Pagination upgrades:** Added First / Last buttons, jump-to-page input, and configurable page size (`50 / 100 / 500`).
+- [x] **Configurable custom-SQL row cap (`dripview.maxQueryRows`):** Added VS Code setting (default `10000`, range `100`–`1000000`) for in-memory custom SQL buffering (table browsing and `COPY (...)` exports remain uncapped).
 
 ## Batch 5 — Charts & Full-Table Snapshot / Compare
 

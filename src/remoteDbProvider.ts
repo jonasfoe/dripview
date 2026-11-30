@@ -43,13 +43,14 @@ export class RemoteDbProvider implements IDataProvider {
     page: number,
     sortCol?: string,
     sortDirection?: SortDir,
-    where?: RemoteWhereFilter
+    where?: RemoteWhereFilter,
+    pageSize = PAGE_SIZE
   ): Promise<IQueryResult> {
     return this.api.getTableData(
       this.uri,
       table,
       page,
-      PAGE_SIZE,
+      pageSize,
       sortCol,
       sortDirection,
       where

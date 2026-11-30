@@ -914,21 +914,24 @@ export class DuckDBProvider implements IDataProvider {
     table: string,
     page: number,
     sortCol?: string,
-    sortDirection?: SortDir
+    sortDirection?: SortDir,
+    _where?: unknown,
+    pageSize = PAGE_SIZE
   ): Promise<QueryResult> {
     return this.withConnection(async (conn) => {
       if (this.isXlsxMode && this.xlsxSheets.includes(table)) {
         await this.ensureXlsxSheetLoaded(conn, table);
       }
 
-      const offset = page * PAGE_SIZE;
+      const limit = Math.max(1, Math.floor(pageSize));
+      const offset = page * limit;
       const quotedTable = this.quoteTableRef(table);
       let dataSql = `SELECT * FROM ${quotedTable}`;
       if (sortCol) {
         const dir = sortDirection === "DESC" ? "DESC" : "ASC";
         dataSql += ` ORDER BY ${quoteIdent(sortCol)} ${dir}`;
       }
-      dataSql += ` LIMIT ${PAGE_SIZE} OFFSET ${offset}`;
+      dataSql += ` LIMIT ${limit} OFFSET ${offset}`;
       const countSql = `SELECT COUNT(*)::BIGINT FROM ${quotedTable}`;
 
       const start = performance.now();
@@ -995,6 +998,14 @@ export class DuckDBProvider implements IDataProvider {
         reader.closeSync();
       }
     });
+  }
+
+  interrupt(): void {
+    try {
+      this.connection?.interrupt();
+    } catch {
+      /* ignore if not connected */
+    }
   }
 
   dispose(): void {

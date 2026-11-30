@@ -217,6 +217,7 @@ export function buildSqliteImmutableUri(filePath: string): string {
 
 type AttachedSource =
   | { kind: "file"; filePath: string; alias: string; useTempView: boolean }
+  | { kind: "xlsx"; filePath: string; alias: string; sheets: string[] }
   | { kind: "duckdb"; filePath: string; alias: string }
   | { kind: "sqlite"; filePath: string; alias: string }
   | { kind: "mysql" | "postgres"; params: RemoteConnectionParams; alias: string };
@@ -1051,6 +1052,43 @@ export class DuckDBProvider implements IDataProvider {
         );
         break;
       }
+      case "xlsx": {
+        await this.ensureExcelExtension();
+        const qAlias = quoteIdent(src.alias);
+        const escaped = escapeSqlLiteral(src.filePath);
+        await conn.run(`ATTACH ':memory:' AS ${qAlias}`);
+        let loadedCount = 0;
+        let lastErr: unknown;
+        for (const sheet of src.sheets) {
+          const qView = `${qAlias}.${quoteIdent(sheet)}`;
+          const escSheet = escapeSqlLiteral(sheet);
+          try {
+            try {
+              await conn.run(
+                `CREATE OR REPLACE VIEW ${qView} AS SELECT * FROM read_xlsx('${escaped}', sheet = '${escSheet}', empty_as_varchar = true)`
+              );
+            } catch {
+              await conn.run(
+                `CREATE OR REPLACE VIEW ${qView} AS SELECT * FROM read_xlsx('${escaped}', sheet = '${escSheet}', all_varchar = true)`
+              );
+            }
+            loadedCount++;
+          } catch (err: unknown) {
+            lastErr = err;
+          }
+        }
+        if (loadedCount === 0) {
+          try {
+            await conn.run(`DETACH IF EXISTS ${qAlias}`);
+          } catch {
+            /* ignore cleanup */
+          }
+          throw lastErr instanceof Error
+            ? lastErr
+            : new Error(`Failed to load sheets from '${src.filePath}'.`);
+        }
+        break;
+      }
       case "duckdb": {
         const escaped = escapeSqlLiteral(src.filePath);
         await conn.run(
@@ -1130,12 +1168,23 @@ export class DuckDBProvider implements IDataProvider {
   async attachFile(filePath: string, alias: string): Promise<string> {
     return this.withConnection(async (conn) => {
       const safeAlias = this.allocateAlias(alias);
-      const src: AttachedSource = {
-        kind: "file",
-        filePath,
-        alias: safeAlias,
-        useTempView: !this.isDataFileMode && !this.remoteParams,
-      };
+      const xlsxSheets = isXlsxFile(filePath)
+        ? readXlsxSheetNames(filePath)
+        : [];
+      const src: AttachedSource =
+        xlsxSheets.length > 0
+          ? {
+              kind: "xlsx",
+              filePath,
+              alias: safeAlias,
+              sheets: xlsxSheets,
+            }
+          : {
+              kind: "file",
+              filePath,
+              alias: safeAlias,
+              useTempView: !this.isDataFileMode && !this.remoteParams,
+            };
       await this.applyAttachedSource(conn, src);
       this.attachedSources.push(src);
       return safeAlias;

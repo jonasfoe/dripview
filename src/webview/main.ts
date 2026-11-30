@@ -517,6 +517,12 @@ function createSchemaTableItem(
         editor.insertAtCursor(`"${col.name}"`);
       });
 
+      colItem.addEventListener("contextmenu", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        showColumnContextMenu(e as MouseEvent, col.name);
+      });
+
       const colType = document.createElement("span");
       colType.className = "tree-col-type";
       colType.textContent = col.type.toLowerCase();
@@ -803,6 +809,7 @@ function renderGrid(): void {
   dataGrid.innerHTML = html;
   initColumnResize();
   initSortHeaders();
+  initColumnHeaderContextMenu();
   initCellClick();
 
   const highlightedCell = dataGrid.querySelector("td.cell-highlight");
@@ -1045,6 +1052,81 @@ function openCellPreview(ri: number, ci: number): void {
   }
 }
 
+function showColumnContextMenu(e: MouseEvent, colName: string): void {
+  closeContextMenu();
+  const menu = document.createElement("div");
+  menu.className = "context-menu";
+  menu.style.left = Math.max(4, Math.min(e.clientX, window.innerWidth - 250)) + "px";
+  menu.style.top = Math.max(4, Math.min(e.clientY, window.innerHeight - 150)) + "px";
+
+  const insertItem = document.createElement("button");
+  insertItem.className = "dropdown-item";
+  insertItem.textContent = `Insert "${colName}" in editor`;
+  insertItem.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    closeContextMenu();
+    editor.insertAtCursor(`"${colName}"`);
+  });
+  menu.appendChild(insertItem);
+
+  const copyNameItem = document.createElement("button");
+  copyNameItem.className = "dropdown-item";
+  copyNameItem.textContent = "Copy column name";
+  copyNameItem.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    closeContextMenu();
+    void navigator.clipboard.writeText(colName);
+  });
+  menu.appendChild(copyNameItem);
+
+  if (hasDripGrep) {
+    const sep = document.createElement("div");
+    sep.className = "dropdown-separator";
+    menu.appendChild(sep);
+
+    const preview = colName.length > 28 ? colName.slice(0, 28) + "…" : colName;
+    const schemaSearchItem = document.createElement("button");
+    schemaSearchItem.className = "dropdown-item";
+    schemaSearchItem.textContent = `Search column ${preview} in DripGrep`;
+    schemaSearchItem.title = `Search schema for column "${colName}" across workspace datasets in DripGrep`;
+    schemaSearchItem.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      closeContextMenu();
+      bridge.postMessage({
+        type: "searchColumnInDripGrep",
+        column: colName,
+      });
+    });
+    menu.appendChild(schemaSearchItem);
+  }
+
+  document.body.appendChild(menu);
+
+  setTimeout(() => {
+    const close = () => {
+      closeContextMenu();
+      document.removeEventListener("click", close);
+    };
+    document.addEventListener("click", close);
+  }, 0);
+}
+
+function initColumnHeaderContextMenu(): void {
+  dataGrid.querySelectorAll("th[data-col-idx]").forEach((th) => {
+    th.addEventListener("contextmenu", (e) => {
+      const target = e.target as HTMLElement;
+      if (target.classList.contains("col-resizer")) return;
+      const me = e as MouseEvent;
+      me.preventDefault();
+      me.stopPropagation();
+      const idx = parseInt(th.getAttribute("data-col-idx") ?? "-1", 10);
+      const colName = currentColumns[idx]?.name;
+      if (!colName) return;
+      showColumnContextMenu(me, colName);
+    });
+  });
+}
+
 function showCellContextMenu(e: MouseEvent, ri: number, ci: number): void {
   closeContextMenu();
   const value = currentRows[ri]?.[ci];
@@ -1122,43 +1204,61 @@ function showCellContextMenu(e: MouseEvent, ri: number, ci: number): void {
   });
   menu.appendChild(inspectItem);
 
-  if (canSearchCell(col, value) && col) {
+  if (hasDripGrep && col?.name) {
     const sep = document.createElement("div");
     sep.className = "dropdown-separator";
     menu.appendChild(sep);
 
-    const preview =
-      rawValue.length > 24 ? rawValue.slice(0, 24) + "…" : rawValue;
-    const searchItem = document.createElement("button");
-    searchItem.className = "dropdown-item";
-    searchItem.textContent = `Search ${col.name}:${preview} in DripGrep`;
-    searchItem.title = `Search ${col.name}:${rawValue} across workspace datasets in DripGrep`;
-    searchItem.addEventListener("click", (ev) => {
+    if (canSearchCell(col, value)) {
+      const preview =
+        rawValue.length > 24 ? rawValue.slice(0, 24) + "…" : rawValue;
+      const searchItem = document.createElement("button");
+      searchItem.className = "dropdown-item";
+      searchItem.textContent = `Search ${col.name}:${preview} in DripGrep`;
+      searchItem.title = `Search ${col.name}:${rawValue} across workspace datasets in DripGrep`;
+      searchItem.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        closeContextMenu();
+        if (truncated && currentResultId !== null) {
+          pendingCellRequest = {
+            resultId: currentResultId,
+            row: ri,
+            col: ci,
+            columnName: col.name,
+            action: "search",
+          };
+          bridge.postMessage({
+            type: "getCellValue",
+            resultId: currentResultId,
+            row: ri,
+            col: ci,
+          });
+        } else {
+          bridge.postMessage({
+            type: "searchInDripGrep",
+            column: col.name,
+            value: rawValue,
+          });
+        }
+      });
+      menu.appendChild(searchItem);
+    }
+
+    const colPreview =
+      col.name.length > 24 ? col.name.slice(0, 24) + "…" : col.name;
+    const schemaItem = document.createElement("button");
+    schemaItem.className = "dropdown-item";
+    schemaItem.textContent = `Search column ${colPreview} in DripGrep`;
+    schemaItem.title = `Search schema for column "${col.name}" across workspace datasets in DripGrep`;
+    schemaItem.addEventListener("click", (ev) => {
       ev.stopPropagation();
       closeContextMenu();
-      if (truncated && currentResultId !== null) {
-        pendingCellRequest = {
-          resultId: currentResultId,
-          row: ri,
-          col: ci,
-          columnName: col.name,
-          action: "search",
-        };
-        bridge.postMessage({
-          type: "getCellValue",
-          resultId: currentResultId,
-          row: ri,
-          col: ci,
-        });
-      } else {
-        bridge.postMessage({
-          type: "searchInDripGrep",
-          column: col.name,
-          value: rawValue,
-        });
-      }
+      bridge.postMessage({
+        type: "searchColumnInDripGrep",
+        column: col.name,
+      });
     });
-    menu.appendChild(searchItem);
+    menu.appendChild(schemaItem);
   }
 
   document.body.appendChild(menu);

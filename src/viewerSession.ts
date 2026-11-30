@@ -543,6 +543,20 @@ export class DripViewSession implements vscode.Disposable {
           }
           break;
         }
+        case "searchColumnInDripGrep": {
+          const column = msg.column?.trim();
+          if (!column) break;
+          try {
+            await vscode.commands.executeCommand("dripgrep.searchSchema", {
+              column,
+            });
+          } catch {
+            void vscode.window.showInformationMessage(
+              "Install or update DripGrep (dripgrep.dripgrep) to search column schemas across your workspace datasets."
+            );
+          }
+          break;
+        }
       }
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);

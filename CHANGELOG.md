@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - **Live PostgreSQL connections (`dripdb://postgres/<id>`):** Open and attach PostgreSQL databases via **DripDB** (`dripgrep.dripdb`) using DuckDB `ATTACH ... TYPE POSTGRES, READ_ONLY` or native `pg` fallback (`dripview.remoteEngine`).
+- **Multi-sheet Excel (`.xlsx`) attachments:** Attaching a secondary `.xlsx` workbook mounts every sheet as a separate view inside a dedicated catalog (`"<alias>"."<sheet>"`) instead of loading only the first sheet.
+- **DripGrep column schema search:** Right-clicking a cell, grid column header, or Schema sidebar column offers **Search column `<column>` in DripGrep** (`dripgrep.searchSchema`) alongside cell `column:value` tracing.
 
 ### Changed
 - **Push-only DripDB credential handoff & cleaner native proxy:** Switched `dataConnectionProvider` v1 resolution to push-only `deliverCredentials` → `receiveConnectionParams` (eliminating public password pulls), delegated native `where` / `describeTable` directly to DripDB, and avoided requesting credentials altogether when `dripview.remoteEngine` is `"native"`.

@@ -618,6 +618,8 @@ body.vscode-high-contrast-light .btn-ai {
 .grid-container {
   flex: 1;
   overflow: auto;
+  scroll-padding-top: 44px;
+  scroll-padding-left: var(--row-num-w, 52px);
 }
 
 .grid-container:focus {
@@ -631,19 +633,39 @@ body.vscode-high-contrast-light .btn-ai {
   border-spacing: 0;
 }
 
+.data-grid:not(.diff-grid) {
+  table-layout: fixed;
+  width: max(100%, var(--grid-cols-w, 0px));
+  min-width: 0;
+}
+
 .data-grid th {
   position: sticky;
   top: 0;
-  background: var(--vscode-editorGroupHeader-tabsBackground, var(--vscode-editor-background));
-  z-index: 2;
+  background-color: var(--vscode-editor-background);
+  background-image: linear-gradient(
+    var(--vscode-editorGroupHeader-tabsBackground, transparent),
+    var(--vscode-editorGroupHeader-tabsBackground, transparent)
+  );
+  z-index: 3;
   text-align: left;
-  padding: 5px 12px;
+  padding: 5px 9px;
   border-bottom: 2px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.2));
   white-space: nowrap;
+  overflow: hidden;
   font-weight: 600;
   font-size: 12px;
-  min-width: 80px;
   user-select: none;
+}
+
+.data-grid th.col-spacer,
+.data-grid td.col-spacer {
+  padding: 0;
+  min-width: 0;
+  border-right: none;
+  pointer-events: none;
+  user-select: none;
+  cursor: default;
 }
 
 .data-grid thead tr {
@@ -658,8 +680,17 @@ body.vscode-high-contrast-light .btn-ai {
   cursor: pointer;
 }
 
-.col-sortable:hover {
-  background: var(--vscode-list-hoverBackground);
+.data-grid th.col-sortable:hover {
+  background-color: var(--vscode-editor-background);
+  background-image:
+    linear-gradient(
+      var(--vscode-list-hoverBackground, rgba(128, 128, 128, 0.14)),
+      var(--vscode-list-hoverBackground, rgba(128, 128, 128, 0.14))
+    ),
+    linear-gradient(
+      var(--vscode-editorGroupHeader-tabsBackground, transparent),
+      var(--vscode-editorGroupHeader-tabsBackground, transparent)
+    );
 }
 
 .col-sorted {
@@ -670,7 +701,6 @@ body.vscode-high-contrast-light .btn-ai {
   display: flex;
   align-items: center;
   gap: 4px;
-  padding-right: 4px;
   min-width: 0;
 }
 
@@ -684,6 +714,7 @@ body.vscode-high-contrast-light .btn-ai {
 
 .col-sortable .col-name::after {
   content: "▲";
+  display: none;
   font-size: 9px;
   margin-left: 4px;
   opacity: 0;
@@ -692,6 +723,7 @@ body.vscode-high-contrast-light .btn-ai {
 }
 
 .col-sortable:hover .col-name::after {
+  display: inline;
   opacity: 0.4;
 }
 
@@ -700,34 +732,10 @@ body.vscode-high-contrast-light .btn-ai {
 }
 
 .col-name {
-  flex: 1;
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-
-.col-menu-btn {
-  opacity: 0;
-  background: none;
-  border: none;
-  color: inherit;
-  cursor: pointer;
-  padding: 0 3px;
-  border-radius: 3px;
-  font-size: 11px;
-  line-height: 1;
-  flex-shrink: 0;
-  transition: opacity 0.12s, background 0.12s;
-}
-
-.data-grid th:hover .col-menu-btn,
-.col-menu-btn:focus-visible {
-  opacity: 0.75;
-}
-
-.col-menu-btn:hover {
-  opacity: 1 !important;
-  background: var(--vscode-toolbar-hoverBackground, rgba(128, 128, 128, 0.2));
 }
 
 .col-type {
@@ -738,6 +746,8 @@ body.vscode-high-contrast-light .btn-ai {
   opacity: 0.65;
   margin-top: 1px;
   text-transform: lowercase;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* Column resize handle */
@@ -766,7 +776,7 @@ body.vscode-high-contrast-light .btn-ai {
   text-align: right;
   font-size: 11px;
   padding: 5px 8px 5px 6px;
-  width: 1px;
+  min-width: 0;
   white-space: nowrap;
   user-select: none;
   font-variant-numeric: tabular-nums;
@@ -777,18 +787,25 @@ body.vscode-high-contrast-light .btn-ai {
   font-weight: 400;
 }
 
+.data-grid th.row-num-header,
+.data-grid td.row-num {
+  padding: 5px 8px;
+  text-overflow: clip;
+  overflow: hidden;
+}
+
 .data-grid th.row-num-header {
   position: sticky;
   left: 0;
   top: 0;
-  z-index: 4;
+  z-index: 5;
   border-right: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.2));
 }
 
 .data-grid td.row-num {
   position: sticky;
   left: 0;
-  z-index: 1;
+  z-index: 2;
   background-color: var(--vscode-editor-background);
   border-right: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.2));
 }
@@ -821,7 +838,7 @@ body.vscode-high-contrast-light .btn-ai {
 /* Cells */
 
 .data-grid td {
-  padding: 5px 12px;
+  padding: 5px 9px;
   border-bottom: 1px solid var(--vscode-editorWidget-border, rgba(128, 128, 128, 0.12));
   border-right: 1px solid var(--vscode-editorWidget-border, rgba(128, 128, 128, 0.06));
   white-space: nowrap;
@@ -841,7 +858,6 @@ body.vscode-high-contrast-light .btn-ai {
 
 .data-grid tbody tr:hover td {
   background: var(--vscode-list-hoverBackground) !important;
-  filter: brightness(0.95);
 }
 
 .cell-clickable {
@@ -1366,6 +1382,14 @@ body.vscode-high-contrast-light .btn-ai {
 
 .row-highlight td {
   background: var(--vscode-editor-findMatchHighlightBackground, rgba(234, 92, 0, 0.22)) !important;
+}
+
+.data-grid tbody tr.row-highlight td.row-num {
+  background-color: var(--vscode-editor-background) !important;
+  background-image: linear-gradient(
+    var(--vscode-editor-findMatchHighlightBackground, rgba(234, 92, 0, 0.22)),
+    var(--vscode-editor-findMatchHighlightBackground, rgba(234, 92, 0, 0.22))
+  ) !important;
 }
 
 .cell-highlight {

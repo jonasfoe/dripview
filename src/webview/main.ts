@@ -51,6 +51,8 @@ let currentResultTruncated = false;
 let currentCanExport = false;
 let truncatedCellSet = new Set<string>();
 const manualColWidths = new Map<string, number>();
+let currentColWidths: number[] = [];
+let currentRowNumWidth = 44;
 let editorDirty = false;
 let justResizedColumn = false;
 let statusNoticeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -880,6 +882,28 @@ function closeContextMenu(): void {
   document.querySelectorAll(".context-menu").forEach((el) => el.remove());
 }
 
+function closeTransientPopovers(): void {
+  closeContextMenu();
+  historyDropdown.style.display = "none";
+  actionsDropdown.style.display = "none";
+}
+
+window.addEventListener("blur", closeTransientPopovers);
+window.addEventListener("resize", closeContextMenu);
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) closeTransientPopovers();
+});
+document.addEventListener(
+  "mousedown",
+  (e) => {
+    const target = e.target as HTMLElement | null;
+    if (target?.closest(".context-menu")) return;
+    closeContextMenu();
+  },
+  true
+);
+gridContainer.addEventListener("scroll", closeContextMenu, { passive: true });
+
 // ─── Result rendering ───
 
 function renderResult(result: QueryResultMsg): void {
@@ -1002,21 +1026,51 @@ function colWidthKey(colName: string): string {
   return `${currentTable ?? "__query__"}::${colName}`;
 }
 
+function updateGridTotalWidth(): void {
+  let total = currentRowNumWidth;
+  for (const w of currentColWidths) {
+    total += w;
+  }
+  dataGrid.style.setProperty("--grid-cols-w", `${total}px`);
+}
+
 function renderGrid(): void {
   if (currentColumns.length === 0) {
+    dataGrid.style.removeProperty("--grid-cols-w");
     dataGrid.innerHTML =
       '<tbody><tr><td style="padding:20px;color:var(--vscode-descriptionForeground)">Query returned no columns.</td></tr></tbody>';
     return;
   }
 
   const rowOffset = currentPage * currentPageSize;
-  let html = "<thead><tr>";
+  const maxRowNumDigits = String(
+    rowOffset + Math.max(currentRows.length, 1)
+  ).length;
+  currentRowNumWidth = Math.max(48, maxRowNumDigits * 9 + 26);
+  dataGrid.style.setProperty("--row-num-w", `${currentRowNumWidth}px`);
+  gridContainer.style.setProperty("--row-num-w", `${currentRowNumWidth}px`);
+
+  currentColWidths = currentColumns.map((col, i) => {
+    const w = manualColWidths.get(colWidthKey(col.name)) ?? calcColWidth(col, i);
+    dataGrid.style.setProperty(`--col-w-${i}`, `${w}px`);
+    return w;
+  });
+  updateGridTotalWidth();
+
+  let html = "<colgroup>";
+  html += '<col style="width:var(--row-num-w)" />';
+  currentColumns.forEach((_, i) => {
+    html += `<col style="width:var(--col-w-${i})" />`;
+  });
+  html += '<col class="col-spacer-col" />';
+  html += "</colgroup><thead><tr>";
   html += '<th class="row-num-header" title="Select all rows on page">#</th>';
 
   const canSort = Boolean(currentTable) || currentResultId !== null;
+  const thTitle = canSort
+    ? "Click to sort · Right-click for column actions"
+    : "Right-click for column actions";
   currentColumns.forEach((col, i) => {
-    const w = manualColWidths.get(colWidthKey(col.name)) ?? calcColWidth(col, i);
-    dataGrid.style.setProperty(`--col-w-${i}`, `${w}px`);
     const isSorted = canSort && sortColumn === col.name;
     const arrow = isSorted
       ? `<span class="sort-arrow">${sortDir === "ASC" ? "▲" : "▼"}</span>`
@@ -1024,12 +1078,13 @@ function renderGrid(): void {
     const sortClass = canSort ? " col-sortable" : "";
     const sortedClass = isSorted ? " col-sorted" : "";
 
-    html += `<th style="width:var(--col-w-${i});min-width:var(--col-w-${i});max-width:var(--col-w-${i})" class="${sortClass}${sortedClass}" data-col-idx="${i}">`;
-    html += `<div class="th-top"><span class="col-name">${esc(col.name)}</span>${arrow}<button type="button" class="col-menu-btn" data-col-idx="${i}" title="Column actions" aria-label="Column actions for ${esc(col.name)}">▾</button></div>`;
+    html += `<th class="${sortClass}${sortedClass}" data-col-idx="${i}" title="${thTitle}">`;
+    html += `<div class="th-top"><span class="col-name">${esc(col.name)}</span>${arrow}</div>`;
     html += `<span class="col-type">${esc(col.type)}</span>`;
     html += `<div class="col-resizer" data-col="${i}"></div>`;
     html += "</th>";
   });
+  html += '<th class="col-spacer" aria-hidden="true"></th>';
   html += "</tr></thead><tbody>";
 
   currentRows.forEach((row, ri) => {
@@ -1048,14 +1103,14 @@ function renderGrid(): void {
       const truncTitle = truncated
         ? ' title="Truncated — double-click to inspect full value"'
         : "";
-      const cellStyle = `style="max-width:var(--col-w-${ci})"`;
       if (cell === null || cell === undefined) {
-        html += `<td class="cell-null cell-clickable${hiClass}" ${cellStyle} ${dataAttrs}>NULL</td>`;
+        html += `<td class="cell-null cell-clickable${hiClass}" ${dataAttrs}>NULL</td>`;
       } else {
         const cls = getCellClass(cell, currentColumns[ci]);
-        html += `<td class="${cls} cell-clickable${hiClass}${truncClass}" ${cellStyle} ${dataAttrs}${truncTitle}>${esc(String(cell))}</td>`;
+        html += `<td class="${cls} cell-clickable${hiClass}${truncClass}" ${dataAttrs}${truncTitle}>${esc(String(cell))}</td>`;
       }
     });
+    html += '<td class="col-spacer" aria-hidden="true"></td>';
     html += "</tr>";
   });
   html += "</tbody>";
@@ -1071,9 +1126,19 @@ function renderGrid(): void {
   if (highlightedCell) {
     if (highlightRow === null) {
       gridContainer.scrollTop = 0;
-      highlightedCell.scrollIntoView({ block: "nearest", inline: "center" });
     } else {
-      highlightedCell.scrollIntoView({ block: "center", inline: "center" });
+      highlightedCell.scrollIntoView({ block: "center", inline: "nearest" });
+    }
+    const cellEl = highlightedCell as HTMLElement;
+    const visibleWidth = Math.max(0, gridContainer.clientWidth - currentRowNumWidth);
+    const cellLeft = cellEl.offsetLeft;
+    const cellWidth = cellEl.offsetWidth;
+    if (cellWidth >= visibleWidth) {
+      gridContainer.scrollLeft = Math.max(0, cellLeft - currentRowNumWidth - 8);
+    } else {
+      const centered =
+        cellLeft - currentRowNumWidth - Math.floor((visibleWidth - cellWidth) / 2);
+      gridContainer.scrollLeft = Math.max(0, centered);
     }
   } else if (highlightedRow) {
     highlightedRow.scrollIntoView({ block: "center" });
@@ -1377,10 +1442,7 @@ function initSortHeaders(): void {
     th.addEventListener("click", (e) => {
       if (justResizedColumn) return;
       const target = e.target as HTMLElement;
-      if (
-        target.closest(".col-resizer") ||
-        target.closest(".col-menu-btn")
-      ) {
+      if (target.closest(".col-resizer")) {
         return;
       }
 
@@ -1395,17 +1457,6 @@ function initSortHeaders(): void {
         nextDir = "ASC";
       }
       applyColumnSort(colName, nextDir);
-    });
-  });
-
-  dataGrid.querySelectorAll(".col-menu-btn").forEach((btn) => {
-    btn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      const idx = parseInt(btn.getAttribute("data-col-idx") ?? "-1", 10);
-      const colName = currentColumns[idx]?.name;
-      if (!colName) return;
-      const rect = (btn as HTMLElement).getBoundingClientRect();
-      showColumnContextMenu({ x: rect.left, y: rect.bottom + 2 }, colName, idx);
     });
   });
 }
@@ -2206,15 +2257,7 @@ function renderHistory(history: string[]): void {
 // ─── Column resize ───
 
 function fitColWidth(col: ColumnInfo, colIdx: number): number {
-  const headerLen = Math.max((col.name || "").length + 3, (col.type || "").length);
-  let maxDataLen = 0;
-  for (let i = 0; i < currentRows.length; i++) {
-    const val = currentRows[i]?.[colIdx];
-    const len = val === null || val === undefined ? 4 : String(val).length;
-    if (len > maxDataLen) maxDataLen = len;
-  }
-  const contentLen = Math.max(headerLen, maxDataLen);
-  return Math.min(Math.max(Math.ceil(contentLen * 7.6) + 28, 60), 720);
+  return computeColWidth(col, colIdx, 720);
 }
 
 function initColumnResize(): void {
@@ -2234,8 +2277,10 @@ function initColumnResize(): void {
 
       function onMove(ev: MouseEvent): void {
         const newWidth = Math.max(50, startWidth + (ev.pageX - startX));
-        if (colIdx !== null) {
+        if (colIdx !== null && parsedIdx >= 0) {
           dataGrid.style.setProperty(`--col-w-${colIdx}`, `${newWidth}px`);
+          currentColWidths[parsedIdx] = newWidth;
+          updateGridTotalWidth();
           if (colName) {
             manualColWidths.set(colWidthKey(colName), newWidth);
           }
@@ -2267,6 +2312,8 @@ function initColumnResize(): void {
       if (!col || colIdxAttr === null) return;
       const fitted = fitColWidth(col, idx);
       dataGrid.style.setProperty(`--col-w-${colIdxAttr}`, `${fitted}px`);
+      currentColWidths[idx] = fitted;
+      updateGridTotalWidth();
       manualColWidths.set(colWidthKey(col.name), fitted);
     });
   });
@@ -2852,17 +2899,29 @@ function hideLoading(): void {
   loading.style.display = "none";
 }
 
-function calcColWidth(col: ColumnInfo, colIdx: number): number {
-  const headerLen = Math.max((col.name || "").length, (col.type || "").length);
+function computeColWidth(
+  col: ColumnInfo,
+  colIdx: number,
+  maxWidth: number
+): number {
+  const headerWidth = Math.ceil(
+    Math.max(
+      (col.name || "").length * 7.8 + 32,
+      (col.type || "").length * 6.4 + 22
+    )
+  );
   let maxDataLen = 0;
-  const sampleSize = Math.min(currentRows.length, 20);
-  for (let i = 0; i < sampleSize; i++) {
+  for (let i = 0; i < currentRows.length; i++) {
     const val = currentRows[i]?.[colIdx];
     const len = val === null || val === undefined ? 4 : String(val).length;
     if (len > maxDataLen) maxDataLen = len;
   }
-  const contentLen = Math.max(headerLen, maxDataLen);
-  return Math.min(Math.max(contentLen * 7.5 + 24, 60), 400);
+  const dataWidth = Math.ceil(maxDataLen * 7.4 + 22);
+  return Math.min(Math.max(headerWidth, dataWidth, 56), maxWidth);
+}
+
+function calcColWidth(col: ColumnInfo, colIdx: number): number {
+  return computeColWidth(col, colIdx, 380);
 }
 
 function getCellClass(value: unknown, col: ColumnInfo | undefined): string {

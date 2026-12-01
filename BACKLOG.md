@@ -57,6 +57,13 @@ Tracked improvements and architectural follow-ups for **DripView** (`dripgrep.dr
   - Store snapshots and compute diffs on the extension host across the full table/result (up to `dripview.maxQueryRows` untruncated rows) with pagination and an **Only changes** filter.
   - Strictly distinguish `NULL` vs `""`, and show `old → new` in changed cells.
 
+## Batch 6 — Next Up / Grid Polish
+
+- [x] **Content-fitting default column widths (prevent even pane stretching on 2–3 column tables):**
+  - *Problem:* Narrow tables (e.g. `Artist` with `#`, `ArtistId`, `Name`, or `Value counts` / `GROUP BY` results) stretch columns evenly across the pane width, producing oversized `#` and ID columns.
+  - *Root cause:* `calcColWidth()` (`src/webview/main.ts`) already computes compact `60px`–`400px` widths into `--col-w-<i>`, **but** `.data-grid { width: max-content; min-width: 100%; }` and `.data-grid th { min-width: 80px; }` (`src/webview/style.css`) force the browser table layout to distribute leftover pane width across all columns including `#` and short IDs.
+  - *Fix:* Override `.data-grid th`'s `80px` min-width for `.row-num-header` / `.row-num` (tight `#` column, e.g. `36px`–`64px`), keep data columns locked to `--col-w-<i>`, and absorb remaining horizontal pane width in an inert trailing filler column (`th.col-spacer` / `td.col-spacer`, `width: auto`) explicitly ignored by cell selection, `Ctrl/Cmd+A`, TSV copy, keyboard nav, sorting, and column resizers (preserving full-width header borders and zebra hover bands). Also refine `calcColWidth()` to sample the full current page and leave clean space for the hover `▾` trigger without bloating numeric columns.
+
 ## Longer-Term Refactoring & Future Features
 
 - [x] **Lazy / instant schema row counts & large-remote-DB safety:**
@@ -65,3 +72,5 @@ Tracked improvements and architectural follow-ups for **DripView** (`dripgrep.dr
 - [ ] **Modularize `src/webview/main.ts`:** Split into focused modules (`state.ts`, `grid.ts`, `selection.ts`, `charts.ts`, `sidebar.ts`) backed by an explicit `ViewSource` discriminated union (`table | query | profile`).
 - [ ] **Single source of truth on host:** Consolidate active result SQL, sort state, and export SQL in `viewerSession.ts`.
 - [ ] **Key-column / DuckDB `EXCEPT` Compare:** Optional key-column matching and DuckDB-backed diff for large datasets across files/tables.
+- [ ] **Parquet-in-ZIP containers (e.g., `.mzpeak`) via DuckDB `zipfs`:** Evaluate exposing uncompressed Parquet-in-ZIP archives as multi-table tabs (`archive_contents(...)` + `read_parquet('zip://...')`), validating custom extensions and Windows path handling.
+- [ ] **Deep-nested cell inspection (intentional grid boundary):** Keep deep `Struct`/`List`/`Map`/`VARIANT` columns flat in the main grid (top-level column deep-linking + BigInt-safe JSON) rather than building an inline nested tree-grid; optionally pretty-print JSON and highlight the matched `fieldPath`/`searchTerm` inside the double-click cell inspect modal.

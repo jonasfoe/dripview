@@ -37,6 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Catalog alias collision on attach:** Attaching a PostgreSQL, MySQL, DuckDB, SQLite, or multi-sheet `.xlsx` database whose name matches the already-open primary DuckDB catalog (e.g. attaching a Postgres database named `chinook` while `chinook.duckdb` is open) now automatically disambiguates the alias (`chinook_2`) instead of failing with `Binder Error: database with name "..." already exists`.
 
 ### Changed
+- **Content-fitting default column widths & grid interaction polish (Batch 6):** Switched the data grid to `table-layout: fixed` with a `<colgroup>` and an inert trailing spacer column so narrow tables keep compact `#` row-number and ID column widths instead of stretching columns evenly across the pane; fixed opaque sticky headers/row numbers, unobstructed deep-link horizontal scroll offset, right-click-only column header actions (removing the `▾` button and tightening cell/header padding), and instant context-menu dismissal on webview blur, scroll, and outside clicks.
 - **Batch 1 UX & reliability fixes:**
   - Removed the Visual Query Builder in favor of `@dripview` AI Chat and upcoming header quick actions (tracked in `BACKLOG.md`).
   - Kept the data grid visible below a dismissible error banner when a query fails, protected dirty SQL drafts when browsing sidebar tables, and synced table sorting with the SQL editor and exports.

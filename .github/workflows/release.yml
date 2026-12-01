@@ -74,7 +74,7 @@ jobs:
           echo "Checking $vsix for @duckdb/node-bindings-${{ matrix.target }}/duckdb.node"
           python3 -c "import sys, zipfile; z = zipfile.ZipFile(sys.argv[1]); names = z.namelist(); hits = [n for n in names if 'node-bindings-${{ matrix.target }}/duckdb.node' in n]; print(hits); sys.exit(0 if hits else 1)" "$vsix"
 
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@v7
         with:
           name: dripview-${{ matrix.target }}
           path: "*.vsix"
@@ -93,7 +93,7 @@ jobs:
         with:
           node-version: "22"
 
-      - uses: actions/download-artifact@v6
+      - uses: actions/download-artifact@v8
         with:
           pattern: dripview-*
           merge-multiple: true
@@ -125,7 +125,7 @@ jobs:
         with:
           node-version: "22"
 
-      - uses: actions/download-artifact@v6
+      - uses: actions/download-artifact@v8
         with:
           pattern: dripview-*
           merge-multiple: true
@@ -161,14 +161,14 @@ jobs:
       contents: write
 
     steps:
-      - uses: actions/download-artifact@v6
+      - uses: actions/download-artifact@v8
         with:
           pattern: dripview-*
           merge-multiple: true
           path: release-assets
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           generate_release_notes: true
           files: release-assets/*.vsix

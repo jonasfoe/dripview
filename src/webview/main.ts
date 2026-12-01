@@ -12,6 +12,7 @@ import {
   type ChartDataMsg,
   type ColumnInfo,
   type DiffResultMsg,
+  type HighlightSearch,
   type QueryResultMsg,
   type SchemaTable,
   type SnapshotSavedMsg,
@@ -19,6 +20,7 @@ import {
   type WebviewIncomingMessage,
   type SortDir,
 } from "../shared/types";
+import { renderCellInspectHtml } from "../shared/cellInspect";
 
 const bridge = getHostBridge();
 
@@ -42,7 +44,24 @@ let sidebarCollapsed = false;
 let lastExecutedSql: string | null = null;
 let highlightRow: number | null = null;
 let highlightColumn: string | null = null;
+let highlightFieldPath: string | null = null;
+let highlightSearch: HighlightSearch | null = null;
 let hasDripGrep = false;
+
+function clearHighlightTarget(): void {
+  highlightRow = null;
+  highlightColumn = null;
+  highlightFieldPath = null;
+  highlightSearch = null;
+}
+
+function isHighlightedCell(ri: number, ci: number): boolean {
+  return (
+    highlightColumn !== null &&
+    currentColumns[ci]?.name === highlightColumn &&
+    (highlightRow === null || highlightRow === ri)
+  );
+}
 let previewColumn: string | null = null;
 let previewRawValue: string | null = null;
 let currentContextTable: string | null = null;
@@ -122,6 +141,7 @@ const loading = $("loading");
 const cancelQueryBtn = $("cancel-query-btn") as HTMLButtonElement;
 const cellPreview = $("cell-preview");
 const cellPreviewTitle = $("cell-preview-title");
+const cellPreviewBadge = $("cell-preview-badge");
 const cellPreviewBody = $("cell-preview-body");
 const cellPreviewSearchBtn = $("cell-preview-search") as HTMLButtonElement;
 const historyDropdown = $("history-dropdown");
@@ -255,8 +275,7 @@ profileBtn.addEventListener("click", (e) => {
   actionsDropdown.style.display = "none";
   const targetTable = currentTable ?? currentContextTable;
   if (!targetTable) return;
-  highlightRow = null;
-  highlightColumn = null;
+  clearHighlightTarget();
   showLoading();
   clearError();
   bridge.postMessage({ type: "summarize", table: targetTable });
@@ -569,8 +588,7 @@ function runQuery(): void {
   if (!nonCommentSql) return;
   editorDirty = true;
   lastExecutedSql = sql;
-  highlightRow = null;
-  highlightColumn = null;
+  clearHighlightTarget();
   showLoading();
   clearError();
   currentTable = null;
@@ -590,8 +608,7 @@ function runExplain(): void {
   const selected = editor.getSelectedText().trim();
   const sql = selected || editor.getValue().trim();
   if (!sql) return;
-  highlightRow = null;
-  highlightColumn = null;
+  clearHighlightTarget();
   showLoading();
   clearError();
   currentTable = null;
@@ -629,8 +646,7 @@ function selectTable(name: string): void {
   currentContextTable = name;
   currentPage = 0;
   sortColumn = null;
-  highlightRow = null;
-  highlightColumn = null;
+  clearHighlightTarget();
   const quoted = quoteTableSql(name);
   lastExecutedSql = `SELECT * FROM ${quoted}`;
   if (!editorDirty) {
@@ -848,8 +864,7 @@ function showTableContextMenu(e: MouseEvent, tableName: string): void {
   describeItem.addEventListener("click", (ev) => {
     ev.stopPropagation();
     closeContextMenu();
-    highlightRow = null;
-    highlightColumn = null;
+    clearHighlightTarget();
     showLoading();
     clearError();
     bridge.postMessage({ type: "describeTable", table: tableName });
@@ -861,8 +876,7 @@ function showTableContextMenu(e: MouseEvent, tableName: string): void {
   profileItem.addEventListener("click", (ev) => {
     ev.stopPropagation();
     closeContextMenu();
-    highlightRow = null;
-    highlightColumn = null;
+    clearHighlightTarget();
     showLoading();
     clearError();
     bridge.postMessage({ type: "summarize", table: tableName });
@@ -980,6 +994,8 @@ function renderResult(result: QueryResultMsg): void {
   }
   highlightRow = result.highlightRow ?? null;
   highlightColumn = result.highlightColumn ?? null;
+  highlightFieldPath = result.highlightFieldPath ?? null;
+  highlightSearch = result.highlightSearch ?? null;
 
   const canExport = result.canExport ?? Boolean(lastExecutedSql);
   currentCanExport = canExport;
@@ -1093,10 +1109,7 @@ function renderGrid(): void {
     html += `<td class="row-num" data-row="${ri}">${rowOffset + ri + 1}</td>`;
     (row as unknown[]).forEach((cell, ci) => {
       const dataAttrs = `data-row="${ri}" data-col="${ci}"`;
-      const isHighlightedCol =
-        highlightColumn !== null &&
-        currentColumns[ci]?.name === highlightColumn &&
-        (isHighlightedRow || highlightRow === null);
+      const isHighlightedCol = isHighlightedCell(ri, ci);
       const hiClass = isHighlightedCol ? " cell-highlight" : "";
       const truncated = isCellTruncated(ri, ci);
       const truncClass = truncated ? " cell-truncated" : "";
@@ -1220,8 +1233,7 @@ function renderStatusBar(): void {
     document
       .getElementById("sort-full-sql-btn")
       ?.addEventListener("click", () => {
-        highlightRow = null;
-        highlightColumn = null;
+        clearHighlightTarget();
         showLoading();
         bridge.postMessage({
           type: "sortQueryResult",
@@ -1322,8 +1334,7 @@ function renderPagination(): void {
     }
     currentPage = targetPage;
     currentPageSize = targetSize;
-    highlightRow = null;
-    highlightColumn = null;
+    clearHighlightTarget();
     showLoading();
     if (currentTable) {
       bridge.postMessage({
@@ -1405,8 +1416,7 @@ function applyColumnSort(colName: string, nextDir: SortDir | null): void {
   sortColumn = nextDir ? colName : null;
   sortDir = nextDir ?? "ASC";
   currentPage = 0;
-  highlightRow = null;
-  highlightColumn = null;
+  clearHighlightTarget();
   showLoading();
 
   if (currentTable) {
@@ -1477,16 +1487,46 @@ function isCellTruncated(ri: number, ci: number): boolean {
   return truncatedCellSet.has(`${ri}:${ci}`);
 }
 
-function formatPreviewText(rawValue: string | null): string {
-  let displayValue = rawValue ?? "NULL";
-  if (displayValue.startsWith("{") || displayValue.startsWith("[")) {
-    try {
-      displayValue = JSON.stringify(JSON.parse(displayValue), null, 2);
-    } catch {
-      // not JSON
+function renderCellPreviewContent(
+  rawValue: string | null,
+  useHighlight: boolean
+): void {
+  const rendered = renderCellInspectHtml(
+    rawValue,
+    useHighlight
+      ? {
+          fieldPath: highlightFieldPath ?? undefined,
+          search: highlightSearch ?? undefined,
+        }
+      : undefined
+  );
+  cellPreviewBody.innerHTML = rendered.html;
+
+  const badgeParts: string[] = [];
+  if (useHighlight && highlightFieldPath && rendered.fieldMatchCount > 0) {
+    badgeParts.push(highlightFieldPath);
+  }
+  if (useHighlight && rendered.searchMatchCount > 0) {
+    badgeParts.push(
+      `${rendered.searchMatchCount} match${rendered.searchMatchCount === 1 ? "" : "es"}`
+    );
+  }
+  if (badgeParts.length > 0) {
+    cellPreviewBadge.textContent = badgeParts.join(" · ");
+    cellPreviewBadge.style.display = "";
+  } else {
+    cellPreviewBadge.textContent = "";
+    cellPreviewBadge.style.display = "none";
+  }
+
+  if (useHighlight) {
+    const primaryHit = cellPreviewBody.querySelector(
+      '[data-primary-hit="true"], .inspect-search-hit, .inspect-field-hit'
+    );
+    if (primaryHit instanceof HTMLElement) {
+      primaryHit.scrollIntoView({ block: "center", inline: "nearest" });
     }
   }
-  return displayValue;
 }
 
 function closeCellPreview(): void {
@@ -1521,7 +1561,7 @@ function handleCellValueResponse(msg: CellValueMsg): void {
     } else {
       cellPreviewSearchBtn.style.display = "none";
     }
-    cellPreviewBody.textContent = formatPreviewText(rawValue);
+    renderCellPreviewContent(rawValue, isHighlightedCell(req.row, req.col));
     return;
   }
 
@@ -1571,8 +1611,8 @@ function openCellPreview(ri: number, ci: number): void {
     cellPreviewSearchBtn.style.display = "none";
   }
 
-  cellPreviewBody.textContent = formatPreviewText(rawValue);
   cellPreview.style.display = "flex";
+  renderCellPreviewContent(rawValue, isHighlightedCell(ri, ci));
   ($("cell-preview-close") as HTMLElement).focus();
 
   if (truncated && currentResultId !== null) {

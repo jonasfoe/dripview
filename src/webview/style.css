@@ -938,11 +938,30 @@ body.vscode-high-contrast-light .btn-ai {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
   padding: 10px 14px;
   border-bottom: 1px solid var(--vscode-panel-border);
   font-size: 12px;
   font-weight: 600;
   color: var(--vscode-descriptionForeground);
+}
+
+.cell-preview-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.cell-preview-badge {
+  font-size: 11px;
+  font-weight: 500;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--vscode-badge-background, rgba(139, 92, 246, 0.2));
+  color: var(--vscode-badge-foreground, var(--vscode-foreground));
+  font-family: var(--vscode-editor-font-family, monospace);
 }
 
 .cell-preview-actions {
@@ -961,6 +980,21 @@ body.vscode-high-contrast-light .btn-ai {
   font-size: var(--vscode-editor-font-size, 13px);
   line-height: 1.5;
   max-height: 60vh;
+}
+
+.inspect-field-hit {
+  background: rgba(139, 92, 246, 0.16);
+  border-radius: 3px;
+  box-shadow: inset 2px 0 0 rgba(167, 139, 250, 0.75);
+  padding: 0 2px;
+}
+
+.inspect-search-hit {
+  background: var(--vscode-editor-findMatchHighlightBackground, rgba(234, 179, 8, 0.35));
+  color: inherit;
+  border-radius: 2px;
+  padding: 0 1px;
+  outline: 1px solid var(--vscode-editor-findMatchHighlightBorder, rgba(234, 179, 8, 0.65));
 }
 
 /* ─── Error ─── */

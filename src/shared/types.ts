@@ -98,6 +98,12 @@ export const ATTACHABLE_DATA_EXTENSIONS = [
   "gz",
 ] as const;
 
+export interface HighlightSearch {
+  pattern: string;
+  isRegex?: boolean;
+  caseSensitive?: boolean;
+}
+
 export interface DeepLinkTarget {
   version?: 1;
   kind?: "schema" | "value" | "metadata";
@@ -119,6 +125,33 @@ export interface DeepLinkTarget {
     matchCase?: boolean;
   };
   sql?: string;
+}
+
+export function extractHighlightSearch(
+  target: DeepLinkTarget
+): HighlightSearch | undefined {
+  if (target.query?.pattern) {
+    return {
+      pattern: target.query.pattern,
+      isRegex: Boolean(target.query.isRegex),
+      caseSensitive: Boolean(target.query.caseSensitive),
+    };
+  }
+  if (target.searchTerm) {
+    return {
+      pattern: target.searchTerm,
+      isRegex: false,
+      caseSensitive: false,
+    };
+  }
+  if (target.where?.value) {
+    return {
+      pattern: target.where.value,
+      isRegex: false,
+      caseSensitive: Boolean(target.where.matchCase),
+    };
+  }
+  return undefined;
 }
 
 export function resolveSchemaTargetMode(
@@ -679,6 +712,8 @@ export interface QueryResultMsg {
   sortDir?: string;
   highlightRow?: number;
   highlightColumn?: string;
+  highlightFieldPath?: string;
+  highlightSearch?: HighlightSearch;
   executedSql?: string;
   exportSql?: string;
   canExport?: boolean;

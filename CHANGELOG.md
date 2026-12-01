@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Deep-link cell inspect highlighting:** Double-clicking (or inspecting) a matched cell now pretty-prints nested JSON with `fieldPath` (`.name` / `[]`) and search/`--where` match highlighting, displays a match badge in the modal header, and scrolls the primary hit into view while keeping copied text clean.
+
 ### Changed
 - **Content-fitting column widths & grid polish:** Switched to content-fitting default column widths (keeping `#` row numbers and ID columns compact on narrow tables), opaque sticky headers/row numbers, unobstructed deep-link horizontal scroll, right-click-only column header actions, and instant context-menu dismissal on blur, scroll, and outside clicks.
 

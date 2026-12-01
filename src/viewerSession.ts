@@ -35,6 +35,7 @@ import {
   MAX_QUERY_ROWS,
   PAGE_SIZE,
   computeTableDiff,
+  extractHighlightSearch,
   formatRangeAsTsv,
   normalizePageSize,
   normalizeSqlForCopy,
@@ -49,6 +50,7 @@ import {
   type DiffRow,
   type DiffSummary,
   type ExtensionMessage,
+  type HighlightSearch,
   type QueryResultMsg,
   type SchemaInfo,
   type SnapshotSavedMsg,
@@ -255,6 +257,8 @@ export class DripViewSession implements vscode.Disposable {
       sortDir?: SortDir;
       highlightRow?: number;
       highlightColumn?: string;
+      highlightFieldPath?: string;
+      highlightSearch?: HighlightSearch;
       executedSql?: string;
       querySql?: string;
       exportSql?: string;
@@ -323,6 +327,8 @@ export class DripViewSession implements vscode.Disposable {
       sortDir: opts.sortDir,
       highlightRow: opts.highlightRow,
       highlightColumn: opts.highlightColumn,
+      highlightFieldPath: opts.highlightFieldPath,
+      highlightSearch: opts.highlightSearch,
       executedSql: opts.executedSql,
       exportSql: canExport ? opts.exportSql : undefined,
       canExport,
@@ -516,6 +522,8 @@ export class DripViewSession implements vscode.Disposable {
       const isDuckDb = this.provider.engineKind === "duckdb";
       const pageSize = this.currentPageSize;
       const maxRows = this.getMaxQueryRows();
+      const highlightFieldPath = target.fieldPath || undefined;
+      const highlightSearch = extractHighlightSearch(target);
       if (target.filterSql) {
         this.addToHistory(target.filterSql);
         const result = await this.provider.runQuery(target.filterSql, maxRows);
@@ -529,6 +537,8 @@ export class DripViewSession implements vscode.Disposable {
           querySql: target.filterSql,
           exportSql: isDuckDb ? target.filterSql : undefined,
           highlightColumn: target.column,
+          highlightFieldPath,
+          highlightSearch,
         });
         return;
       }
@@ -551,6 +561,8 @@ export class DripViewSession implements vscode.Disposable {
           hostPaginated: true,
           contextTable: table,
           highlightColumn: target.column,
+          highlightFieldPath,
+          highlightSearch,
         });
         return;
       }
@@ -577,6 +589,8 @@ export class DripViewSession implements vscode.Disposable {
           page,
           highlightRow,
           highlightColumn: target.column,
+          highlightFieldPath,
+          highlightSearch,
           executedSql: `${exportSql} LIMIT ${pageSize}${offsetClause}`,
           exportSql: isDuckDb ? exportSql : undefined,
         });
@@ -605,6 +619,12 @@ export class DripViewSession implements vscode.Disposable {
             table,
             page: 0,
             highlightColumn: schemaMode.highlightColumn,
+            highlightFieldPath: schemaMode.highlightColumn
+              ? highlightFieldPath
+              : undefined,
+            highlightSearch: schemaMode.highlightColumn
+              ? highlightSearch
+              : undefined,
             executedSql: `${exportSql} LIMIT ${pageSize}`,
             exportSql: isDuckDb ? exportSql : undefined,
           });
@@ -626,6 +646,8 @@ export class DripViewSession implements vscode.Disposable {
             querySql: target.sql,
             exportSql: isDuckDb ? target.sql : undefined,
             highlightColumn: target.column,
+            highlightFieldPath,
+            highlightSearch,
           });
           return;
         }
@@ -647,6 +669,8 @@ export class DripViewSession implements vscode.Disposable {
             querySql: rowsSql,
             exportSql: isDuckDb ? rowsSql : undefined,
             highlightColumn: target.column,
+            highlightFieldPath,
+            highlightSearch,
           });
           return;
         }
@@ -669,6 +693,8 @@ export class DripViewSession implements vscode.Disposable {
         table,
         page: 0,
         highlightColumn: target.column,
+        highlightFieldPath,
+        highlightSearch,
         executedSql: `${exportSql} LIMIT ${pageSize}`,
         exportSql: isDuckDb ? exportSql : undefined,
       });
@@ -2075,7 +2101,10 @@ export function getViewerHtml(
   <div class="cell-preview-overlay" id="cell-preview" style="display:none">
     <div class="cell-preview-modal">
       <div class="cell-preview-header">
-        <span id="cell-preview-title"></span>
+        <div class="cell-preview-title-wrap">
+          <span id="cell-preview-title"></span>
+          <span class="cell-preview-badge" id="cell-preview-badge" style="display:none"></span>
+        </div>
         <div class="cell-preview-actions">
           <button class="btn btn-secondary btn-sm" id="cell-preview-search" style="display:none" title="Search column:value across workspace datasets in DripGrep">Search in DripGrep</button>
           <button class="btn btn-secondary btn-sm" id="cell-preview-copy">Copy</button>

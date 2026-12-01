@@ -12,6 +12,7 @@ const Module = require("node:module");
 const workDir = mkdtempSync(join(tmpdir(), "dripview-smoke-"));
 const bundledProviderPath = join(process.cwd(), "dist", ".smoke-provider.cjs");
 const bundledTypesPath = join(process.cwd(), "dist", ".smoke-types.cjs");
+const bundledCellInspectPath = join(process.cwd(), "dist", ".smoke-cell-inspect.cjs");
 const bundledRegistryPath = join(process.cwd(), "dist", ".smoke-registry.cjs");
 const bundledRemotePath = join(process.cwd(), "dist", ".smoke-remote.cjs");
 const bundledResolverPath = join(process.cwd(), "dist", ".smoke-resolver.cjs");
@@ -138,6 +139,14 @@ async function loadTestExports(mockVscode) {
       target: "node20",
     }),
     esbuild.build({
+      entryPoints: [join(process.cwd(), "src", "shared", "cellInspect.ts")],
+      bundle: true,
+      outfile: bundledCellInspectPath,
+      platform: "node",
+      format: "cjs",
+      target: "node20",
+    }),
+    esbuild.build({
       entryPoints: [join(process.cwd(), "src", "sessionRegistry.ts")],
       bundle: true,
       outfile: bundledRegistryPath,
@@ -206,6 +215,7 @@ async function loadTestExports(mockVscode) {
   return {
     ...require(bundledProviderPath),
     ...require(bundledTypesPath),
+    ...require(bundledCellInspectPath),
     ...require(bundledRegistryPath),
     ...require(bundledRemotePath),
     ...resolverExports,
@@ -578,6 +588,9 @@ async function main() {
     createProviderForUri,
     receiveConnectionParams,
     resolveRemoteConnectionParams,
+    extractHighlightSearch,
+    parseFieldPath,
+    renderCellInspectHtml,
     ai,
   } = await loadTestExports(mockVscode);
   dripViewExports = { receiveConnectionParams };
@@ -2539,6 +2552,164 @@ async function main() {
           }
 
           console.log("PASS lazy schema counts & large-remote-DB safe estimated counts + exact count");
+
+          // Cell Inspect Modal: parseFieldPath, extractHighlightSearch & renderCellInspectHtml
+          assert.deepEqual(parseFieldPath(""), []);
+          assert.deepEqual(parseFieldPath("city"), [{ kind: "key", name: "city" }]);
+          assert.deepEqual(parseFieldPath("address.city"), [
+            { kind: "key", name: "address" },
+            { kind: "key", name: "city" },
+          ]);
+          assert.deepEqual(parseFieldPath("[]"), [{ kind: "array" }]);
+          assert.deepEqual(parseFieldPath("[].name"), [
+            { kind: "array" },
+            { kind: "key", name: "name" },
+          ]);
+          assert.deepEqual(parseFieldPath("[][].city"), [
+            { kind: "array" },
+            { kind: "array" },
+            { kind: "key", name: "city" },
+          ]);
+          assert.deepEqual(parseFieldPath("[].value.city"), [
+            { kind: "array" },
+            { kind: "key", name: "value" },
+            { kind: "key", name: "city" },
+          ]);
+          assert.deepEqual(parseFieldPath("[weird].sub"), [
+            { kind: "key", name: "[weird]" },
+            { kind: "key", name: "sub" },
+          ]);
+
+          assert.deepEqual(
+            extractHighlightSearch({
+              query: { pattern: "Ber.*", isRegex: true, caseSensitive: true },
+              searchTerm: "fallback",
+              where: { column: "c", value: "w", matchCase: false },
+            }),
+            { pattern: "Ber.*", isRegex: true, caseSensitive: true }
+          );
+          assert.deepEqual(
+            extractHighlightSearch({
+              searchTerm: "Berlin",
+              where: { column: "c", value: "w", matchCase: true },
+            }),
+            { pattern: "Berlin", isRegex: false, caseSensitive: false }
+          );
+          assert.deepEqual(
+            extractHighlightSearch({
+              where: { column: "c", value: "user_1000", matchCase: true },
+            }),
+            { pattern: "user_1000", isRegex: false, caseSensitive: true }
+          );
+          assert.equal(extractHighlightSearch({}), undefined);
+
+          const stripTags = (html) =>
+            html
+              .replace(/<[^>]+>/g, "")
+              .replace(/&quot;/g, '"')
+              .replace(/&lt;/g, "<")
+              .replace(/&gt;/g, ">")
+              .replace(/&#39;/g, "'")
+              .replace(/&amp;/g, "&");
+
+          const nestedPayload = {
+            city: "Paris <not-target>",
+            address: {
+              city: "New Berlin & Co <script>",
+              zip: "10115",
+            },
+            tags: ["alpha", "Berlin"],
+          };
+          const nestedRes = renderCellInspectHtml(JSON.stringify(nestedPayload), {
+            fieldPath: "address.city",
+            search: { pattern: "Berlin", isRegex: false, caseSensitive: true },
+          });
+          assert.equal(nestedRes.isJson, true);
+          assert.equal(nestedRes.fieldMatchCount, 1);
+          assert.equal(nestedRes.searchMatchCount, 1);
+          assert.equal(
+            stripTags(nestedRes.html),
+            JSON.stringify(nestedPayload, null, 2)
+          );
+          assert.ok(nestedRes.html.includes('class="inspect-field-hit"'));
+          assert.ok(
+            nestedRes.html.includes(
+              '<mark class="inspect-search-hit" data-primary-hit="true">Berlin</mark>'
+            )
+          );
+          assert.equal(nestedRes.html.includes("<script>"), false);
+
+          const mapPayload = [
+            { key: 1, value: { city: "Munich" } },
+            { key: 2, value: { city: "Berlin" } },
+          ];
+          const mapRes = renderCellInspectHtml(JSON.stringify(mapPayload), {
+            fieldPath: "[].value.city",
+            search: { pattern: "Berlin" },
+          });
+          assert.equal(mapRes.fieldMatchCount, 2);
+          assert.equal(mapRes.searchMatchCount, 1);
+          assert.ok(
+            mapRes.html.includes(
+              '<mark class="inspect-search-hit" data-primary-hit="true">Berlin</mark>'
+            )
+          );
+
+          // Invalid regex falls back cleanly to literal without throwing
+          const invalidReRes = renderCellInspectHtml("foo [unclosed bar", {
+            search: { pattern: "[unclosed", isRegex: true, caseSensitive: false },
+          });
+          assert.equal(invalidReRes.isJson, false);
+          assert.equal(invalidReRes.searchMatchCount, 1);
+          assert.ok(invalidReRes.html.includes("[unclosed</mark>"));
+
+          // applyTarget forwards highlightFieldPath and highlightSearch
+          const deepLinkPosted = [];
+          let deepLinkHandler;
+          const deepLinkWebview = {
+            html: "",
+            cspSource: "vscode-resource:",
+            asWebviewUri: (u) => u,
+            onDidReceiveMessage(cb) {
+              deepLinkHandler = cb;
+              return { dispose() {} };
+            },
+            async postMessage(m) {
+              deepLinkPosted.push(m);
+              return true;
+            },
+          };
+          const deepLinkSession = new DripViewSession(
+            mockContext,
+            deepLinkWebview,
+            tracksUri
+          );
+          try {
+            await deepLinkSession.initialize();
+            await deepLinkHandler({ type: "ready" });
+            deepLinkPosted.length = 0;
+            await deepLinkSession.applyTarget({
+              version: 1,
+              kind: "value",
+              table: "data",
+              row: 0,
+              column: "name",
+              fieldPath: "address.city",
+              query: { pattern: "Track", isRegex: false, caseSensitive: false },
+            });
+            const dlMsg = deepLinkPosted.find((m) => m.type === "queryResult");
+            assert.equal(dlMsg?.highlightColumn, "name");
+            assert.equal(dlMsg?.highlightFieldPath, "address.city");
+            assert.deepEqual(dlMsg?.highlightSearch, {
+              pattern: "Track",
+              isRegex: false,
+              caseSensitive: false,
+            });
+          } finally {
+            deepLinkSession.dispose();
+          }
+
+          console.log("PASS cell inspect JSON pretty-print + fieldPath/searchTerm highlight");
         }
       } finally {
         aiSessionRegistry.unregister(tracksUri, regEntry);
@@ -2549,6 +2720,7 @@ async function main() {
     rmSync(workDir, { recursive: true, force: true });
     rmSync(bundledProviderPath, { force: true });
     rmSync(bundledTypesPath, { force: true });
+    rmSync(bundledCellInspectPath, { force: true });
     rmSync(bundledRegistryPath, { force: true });
     rmSync(bundledRemotePath, { force: true });
     rmSync(bundledResolverPath, { force: true });

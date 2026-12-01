@@ -5,6 +5,9 @@
     Fast DuckDB, Parquet, Arrow, SQLite, Excel, and CSV/TSV inspection in VS Code — zero boilerplate, all drip.
   </p>
   <p>
+    <strong>Lightweight by design:</strong> lazy-activated, no Python or Jupyter required, no telemetry, and leaves your default text editor intact for plain CSV/TSV/JSON.
+  </p>
+  <p>
     <a href="#features"><img src="https://img.shields.io/badge/DuckDB-FFF000?style=flat-square" alt="DuckDB" /></a>
     <a href="#features"><img src="https://img.shields.io/badge/Parquet-50ABF1?style=flat-square" alt="Apache Parquet" /></a>
     <a href="#features"><img src="https://img.shields.io/badge/Arrow_%2F_Feather-1E293B?style=flat-square" alt="Apache Arrow / Feather" /></a>
@@ -28,7 +31,7 @@ Forked from [caioricciuti/vs-duckdb-viewer](https://github.com/caioricciuti/vs-d
 <p align="center">
   <img src="images/screenshot-viewer.png" alt="DripView and @dripview AI in VS Code" width="860" />
   <br />
-  <sub><em>DripView and @dripview AI (violet) inspecting DuckDB, live SQL, and files in VS Code, shown alongside optional companions <a href="https://marketplace.visualstudio.com/items?itemName=dripgrep.dripgrep">DripGrep</a> (cyan) and <a href="https://marketplace.visualstudio.com/items?itemName=dripgrep.dripdb">DripDB</a> (amber).</em></sub>
+  <sub><em>DripView and <code>@dripview</code> AI inspecting DuckDB, live SQL, and files in VS Code, shown alongside optional companions <a href="https://marketplace.visualstudio.com/items?itemName=dripgrep.dripgrep">DripGrep</a> and <a href="https://marketplace.visualstudio.com/items?itemName=dripgrep.dripdb">DripDB</a>.</em></sub>
 </p>
 
 <details>
@@ -51,7 +54,7 @@ Forked from [caioricciuti/vs-duckdb-viewer](https://github.com/caioricciuti/vs-d
 - **Schema tree** — Collapsible, resizable sidebar with live table/column filtering, grouped by schema (beyond `main`) showing tables, columns, types, and lazy/estimated row counts (`~N` to avoid scanning large MySQL/PostgreSQL or local multi-table databases, with on-demand **Exact count**)
 - **Large-result & cell safety** — Custom SQL queries stream with a configurable row cap (`dripview.maxQueryRows`, default `10000`; table browsing and file exports are uncapped) and paginate (`50 / 100 / 500` rows/page with First/Last & page jump) from the extension host; oversized cells are truncated in the grid and loaded on demand on double-click/copy, while nested `Struct`/`List`/`Map`/`VARIANT` values render as BigInt-safe JSON
 - **Export & copy** — Save query results to CSV, Parquet, or JSON on disk, copy the current page as CSV/JSON, or select any rectangular cell range (click+drag, `Shift+Arrow`, row numbers, `Ctrl/Cmd+A`) and press `Ctrl/Cmd+C` for spreadsheet-ready TSV copy-paste with live selection `Sum` / `Avg` stats
-- **Universal column sorting & header quick actions** — Click any column header (both raw tables and custom SQL results) to sort, double-click resize handles to auto-fit, or use the hover `▾` / right-click header menu for one-click **Value counts (`GROUP BY`)**, **Filter / Exclude NULLs / Only NULLs**, and untruncated column value copying
+- **Universal column sorting & header quick actions** — Click any column header (both raw tables and custom SQL results) to sort, double-click resize handles to auto-fit, or right-click any column header for one-click **Value counts (`GROUP BY`)**, **Filter / Exclude NULLs / Only NULLs**, and untruncated column value copying
 - **SQL editor** — Freely resizable CodeMirror 6 SQL editor with syntax highlighting, bracket matching, search, DuckDB autocomplete, run-selection support (`Ctrl/Cmd+Enter`), and query cancellation (`Cancel`)
 - **Data profiling, charts & diff** — One-click `SUMMARIZE` and `DESCRIBE`, resize-aware bar/line/scatter SVG charts (up to `2,000` rows across pages with `NULL`-safe gaps and preserved axis selections), and full-table **Snapshot** / **Compare** diffing (`old → new`, `NULL` vs `""`, paginated with **Only changes** filter)
 - **Open & attach databases (`DripView: Open Database` / `DripView: Attach Database`)** — Open local `.duckdb`/`.sqlite` files or saved **DripDB** (`dripgrep.dripdb`) MySQL & PostgreSQL connections straight from the Command Palette, or attach additional data files, local databases, and DripDB connections into the active viewer via the Schema pane **`+`** button or **`DripView: Attach Database`** to query and join across sources in SQL

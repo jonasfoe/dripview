@@ -183,8 +183,10 @@ jobs:
       )
     needs: [package]
     runs-on: ubuntu-latest
+    environment: marketplace
     permissions:
       contents: read
+      id-token: write
 
     steps:
       - uses: actions/setup-node@v6
@@ -215,21 +217,25 @@ jobs:
           OVSX_PAT: ${{ secrets.OVSX_PAT }}
         run: |
           set -euo pipefail
-          if [ -z "$OVSX_PAT" ]; then
-            echo "OVSX_PAT is not set; skipping Open VSX publish."
-            exit 0
-          fi
           shopt -s nullglob
           vsixs=(release-assets/*.vsix)
           if [ ${#vsixs[@]} -eq 0 ]; then
             echo "No .vsix files found in release-assets/"
             exit 1
           fi
-          npm install -g ovsx
-          for vsix in "${vsixs[@]}"; do
-            echo "Publishing $vsix to Open VSX..."
-            ovsx publish "$vsix" -p "$OVSX_PAT"
-          done
+          npm install -g ovsx@latest
+          if [ -n "$OVSX_PAT" ]; then
+            for vsix in "${vsixs[@]}"; do
+              echo "Publishing $vsix to Open VSX (PAT)..."
+              ovsx publish "$vsix" -p "$OVSX_PAT"
+            done
+          else
+            unset OVSX_PAT
+            for vsix in "${vsixs[@]}"; do
+              echo "Publishing $vsix to Open VSX (OIDC Trusted Publishing)..."
+              ovsx publish --trusted-publishing "$vsix"
+            done
+          fi
 
   github-release:
     if: startsWith(github.ref, 'refs/tags/v')

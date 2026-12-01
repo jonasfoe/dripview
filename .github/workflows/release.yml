@@ -17,9 +17,15 @@ on:
           - linux-arm64
           - darwin-arm64
           - darwin-x64
+      republish_tag:
+        description: "Existing release tag (e.g. v0.1.0) to re-publish VSIX assets from GitHub Releases without rebuilding"
+        required: false
+        type: string
+        default: ""
 
 jobs:
   prepare:
+    if: github.event_name != 'workflow_dispatch' || inputs.republish_tag == ''
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.set-matrix.outputs.matrix }}
@@ -80,7 +86,11 @@ jobs:
           path: "*.vsix"
 
   publish-marketplace:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: |
+      always() && !cancelled() && (
+        (startsWith(github.ref, 'refs/tags/v') && needs.package.result == 'success') ||
+        (github.event_name == 'workflow_dispatch' && inputs.republish_tag != '' && needs.package.result == 'skipped')
+      )
     needs: [package]
     runs-on: ubuntu-latest
     environment: marketplace
@@ -94,10 +104,22 @@ jobs:
           node-version: "22"
 
       - uses: actions/download-artifact@v8
+        if: github.event_name != 'workflow_dispatch' || inputs.republish_tag == ''
         with:
           pattern: dripview-*
           merge-multiple: true
           path: release-assets
+
+      - name: Download VSIX assets from GitHub Release
+        if: github.event_name == 'workflow_dispatch' && inputs.republish_tag != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.republish_tag }}
+        run: |
+          mkdir -p release-assets
+          gh release download "$RELEASE_TAG" --repo "${{ github.repository }}" --pattern "*.vsix" --dir release-assets
+          ls -lh release-assets/
 
       - name: Publish to VS Code Marketplace (OIDC)
         shell: bash
@@ -112,13 +134,19 @@ jobs:
           npm install -g @vscode/vsce@latest
           for vsix in "${vsixs[@]}"; do
             echo "Publishing $vsix to VS Code Marketplace..."
-            vsce publish --oidc --packagePath "$vsix"
+            vsce publish --oidc --skip-duplicate --packagePath "$vsix"
           done
 
   publish-openvsx:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: |
+      always() && !cancelled() && (
+        (startsWith(github.ref, 'refs/tags/v') && needs.package.result == 'success') ||
+        (github.event_name == 'workflow_dispatch' && inputs.republish_tag != '' && needs.package.result == 'skipped')
+      )
     needs: [package]
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
 
     steps:
       - uses: actions/setup-node@v6
@@ -126,10 +154,22 @@ jobs:
           node-version: "22"
 
       - uses: actions/download-artifact@v8
+        if: github.event_name != 'workflow_dispatch' || inputs.republish_tag == ''
         with:
           pattern: dripview-*
           merge-multiple: true
           path: release-assets
+
+      - name: Download VSIX assets from GitHub Release
+        if: github.event_name == 'workflow_dispatch' && inputs.republish_tag != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.republish_tag }}
+        run: |
+          mkdir -p release-assets
+          gh release download "$RELEASE_TAG" --repo "${{ github.repository }}" --pattern "*.vsix" --dir release-assets
+          ls -lh release-assets/
 
       - name: Publish to Open VSX
         shell: bash

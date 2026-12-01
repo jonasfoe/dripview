@@ -30,3 +30,4 @@ npm run smoke-test
 1. Ensure `npm run typecheck`, `npm run build`, and `npm run smoke-test` all pass.
 2. Preserve the MIT license and original `caioricciuti/vs-duckdb-viewer` copyright attribution.
 3. Keep UI/host communication routed through `HostBridge` so host-agnostic rendering stays intact.
+4. Add a brief user-facing bullet under `## [Unreleased]` in `CHANGELOG.md` for features or bug fixes (skip for CI/docs/test-only changes); PRs are typically squash-merged.

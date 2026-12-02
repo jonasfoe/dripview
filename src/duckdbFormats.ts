@@ -39,11 +39,11 @@ const RESERVED_CATALOG_ALIASES = new Set([
 
 export function getLogicalExtension(filePath: string): string {
   const lower = filePath.toLowerCase();
-  const gzCompound = lower.match(
-    /(\.(?:csv|tsv|json|jsonl|ndjson))\.gz$/
+  const compressedCompound = lower.match(
+    /(\.(?:csv|tsv|json|jsonl|ndjson))\.(?:gz|zst)$/
   );
-  if (gzCompound && GZIPPABLE_DATA_EXTS.has(gzCompound[1])) {
-    return gzCompound[1];
+  if (compressedCompound && GZIPPABLE_DATA_EXTS.has(compressedCompound[1])) {
+    return compressedCompound[1];
   }
   const match = lower.match(/(\.[^./\\]+)$/);
   return match ? match[1] : "";
@@ -51,7 +51,7 @@ export function getLogicalExtension(filePath: string): string {
 
 export function stripDataExtension(fileName: string): string {
   return fileName
-    .replace(/\.(?:csv|tsv|json|jsonl|ndjson)\.gz$/i, "")
+    .replace(/\.(?:csv|tsv|json|jsonl|ndjson)\.(?:gz|zst)$/i, "")
     .replace(/\.[^.]+$/, "");
 }
 

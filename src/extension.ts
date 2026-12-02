@@ -186,7 +186,16 @@ export function activate(context: vscode.ExtensionContext): DripViewApi {
       await openFile();
       return;
     }
-    await DripViewPanel.createOrShow(context, normalizeUri(uri), target);
+    const normalized = normalizeUri(uri);
+    if (target?.archivePath && target.archivePath.length > 0) {
+      const archiveName = path.basename(normalized.fsPath || normalized.path);
+      const memberLabel = target.archivePath.join("!/");
+      void vscode.window.showInformationMessage(
+        `DripView cannot open archive member "${archiveName}!/${memberLabel}" directly.`
+      );
+      return;
+    }
+    await DripViewPanel.createOrShow(context, normalized, target);
   };
 
   const openFileCmd = vscode.commands.registerCommand(

@@ -98,6 +98,7 @@ export const SUPPORTED_DATA_EXTENSIONS = [
   "jsonl",
   "ndjson",
   "gz",
+  "zst",
 ] as const;
 
 export const DATABASE_FILE_EXTENSIONS = [
@@ -121,6 +122,7 @@ export const ATTACHABLE_DATA_EXTENSIONS = [
   "jsonl",
   "ndjson",
   "gz",
+  "zst",
 ] as const;
 
 export interface HighlightSearch {

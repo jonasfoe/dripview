@@ -224,7 +224,9 @@ describe("DripView pure unit tests", () => {
     );
 
     assert.equal(stripDataExtension("events.csv.gz"), "events");
+    assert.equal(stripDataExtension("events.csv.zst"), "events");
     assert.equal(stripDataExtension("metrics.jsonl.gz"), "metrics");
+    assert.equal(stripDataExtension("metrics.jsonl.zst"), "metrics");
     assert.equal(stripDataExtension("archive.parquet"), "archive");
 
     assert.equal(

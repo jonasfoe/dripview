@@ -26,7 +26,7 @@
   </p>
 </div>
 
-Forked from [caioricciuti/vs-duckdb-viewer](https://github.com/caioricciuti/vs-duckdb-viewer) (MIT) with cross-platform native VSIX packaging, `.tsv` and Apache Arrow IPC / Feather support, deduplicated webview hosting, and deep-linking (`dripview.openAt`) for integration with **[DripGrep](https://github.com/jonasfoe/dripgrep-vscode)**.
+Forked from [caioricciuti/vs-duckdb-viewer](https://github.com/caioricciuti/vs-duckdb-viewer) (MIT) for cross-platform native VSIX packaging and integration with **[DripGrep](https://github.com/jonasfoe/dripgrep-vscode)**.
 
 <p align="center">
   <img src="images/screenshot-viewer.png" alt="DripView and @dripview AI in VS Code" width="860" />

@@ -2856,6 +2856,10 @@ async function main() {
             deriveActiveResultSql({ kind: "query" }, sampleSchema, "duckdb"),
             { activeSql: undefined, exportSql: undefined, canExport: false, canWrapSortInSql: false }
           );
+          assert.equal(normalizeSqlForCopy("   ;  "), "");
+          assert.equal(normalizeSqlForCopy(";;"), "");
+          assert.equal(normalizeSqlForCopy("-- only comment\n;"), "");
+          assert.equal(buildWrappedSortedSql("   ;  ", "a", "ASC"), undefined);
           assert.equal(buildWrappedSortedSql("   ", "a", "ASC"), undefined);
 
           // 2) Webview ViewSource + applyQueryResultToState + buildQueryFromClause unit tests

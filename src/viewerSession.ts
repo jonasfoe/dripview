@@ -872,9 +872,9 @@ export class DripViewSession implements vscode.Disposable {
             this.currentPageSize = normalizePageSize(msg.pageSize);
           }
           const sortColumn = msg.sortColumn || undefined;
-          const sortDir = msg.sortDir as SortDir | undefined;
+          const sortDir = msg.sortDir;
           const result = await this.provider.getTableData(
-            msg.table!,
+            msg.table,
             msg.page ?? 0,
             sortColumn,
             sortDir,
@@ -884,7 +884,7 @@ export class DripViewSession implements vscode.Disposable {
           await this.postQueryResult(result, {
             source: {
               kind: "table",
-              table: msg.table!,
+              table: msg.table,
               sortColumn,
               sortDir,
             },
@@ -897,13 +897,13 @@ export class DripViewSession implements vscode.Disposable {
         }
         case "runQuery": {
           if (!this.provider) break;
-          this.addToHistory(msg.sql!);
+          this.addToHistory(msg.sql);
           const result = await this.provider.runQuery(
-            msg.sql!,
+            msg.sql,
             this.getMaxQueryRows()
           );
           await this.postQueryResult(result, {
-            source: { kind: "query", baseSql: msg.sql! },
+            source: { kind: "query", baseSql: msg.sql },
           });
           break;
         }
@@ -1327,7 +1327,7 @@ export class DripViewSession implements vscode.Disposable {
           if (this.provider.engineKind === "native") {
             throw new Error("SUMMARIZE requires DuckDB engine mode.");
           }
-          const sql = `SUMMARIZE ${quoteTableRef(msg.table!, this.cachedSchema?.tables)}`;
+          const sql = `SUMMARIZE ${quoteTableRef(msg.table, this.cachedSchema?.tables)}`;
           const result = await this.provider.runQuery(sql, this.getMaxQueryRows());
           await this.postQueryResult(result, {
             source: {
@@ -1344,9 +1344,9 @@ export class DripViewSession implements vscode.Disposable {
             this.provider.engineKind === "native" && this.provider.describeTable;
           const sql = isNative
             ? undefined
-            : `DESCRIBE ${quoteTableRef(msg.table!, this.cachedSchema?.tables)}`;
+            : `DESCRIBE ${quoteTableRef(msg.table, this.cachedSchema?.tables)}`;
           const result = isNative
-            ? await this.provider.describeTable!(msg.table!)
+            ? await this.provider.describeTable!(msg.table)
             : await this.provider.runQuery(sql!, this.getMaxQueryRows());
           await this.postQueryResult(result, {
             source: {
@@ -1374,7 +1374,7 @@ export class DripViewSession implements vscode.Disposable {
           if (!cleanSql) {
             throw new Error("No exportable query is currently active.");
           }
-          const format = msg.format as "csv" | "parquet" | "json";
+          const format = msg.format;
           const filterMap: Record<string, Record<string, string[]>> = {
             csv: { "CSV Files": ["csv"] },
             parquet: { "Parquet Files": ["parquet"] },

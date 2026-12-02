@@ -1,12 +1,15 @@
-import type { WebviewIncomingMessage } from "../shared/types";
+import type {
+  ExtensionMessage,
+  WebviewIncomingMessage,
+} from "../shared/types";
 
 export interface HostBridge {
-  postMessage(msg: Record<string, unknown>): void;
+  postMessage(msg: ExtensionMessage): void;
   onMessage(handler: (msg: WebviewIncomingMessage) => void): () => void;
 }
 
 declare function acquireVsCodeApi(): {
-  postMessage(msg: Record<string, unknown>): void;
+  postMessage(msg: ExtensionMessage): void;
   getState(): Record<string, unknown> | undefined;
   setState(state: Record<string, unknown>): void;
 };
@@ -29,7 +32,7 @@ export function getHostBridge(): HostBridge {
 
   const vscode = acquireVsCodeApi();
   cachedBridge = {
-    postMessage(msg: Record<string, unknown>): void {
+    postMessage(msg: ExtensionMessage): void {
       vscode.postMessage(msg);
     },
     onMessage(handler: (msg: WebviewIncomingMessage) => void): () => void {

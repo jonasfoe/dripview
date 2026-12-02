@@ -284,6 +284,9 @@ export function normalizeSqlForCopy(sql: string): string {
     i++;
   }
 
+  if (!hasCode) {
+    return "";
+  }
   if (trailingSemis.length === 0) {
     return sql.trim();
   }
@@ -672,26 +675,83 @@ export function computeTableDiff(
   };
 }
 
-export interface ExtensionMessage {
-  type: string;
-  table?: string;
-  page?: number;
-  pageSize?: number;
-  sql?: string;
-  sortColumn?: string | null;
-  sortDir?: SortDir;
-  wrapInSql?: boolean;
-  unique?: boolean;
-  format?: string;
-  column?: string;
-  value?: string;
-  resultId?: number;
-  row?: number;
-  col?: number;
-  range?: CellRange;
-  includeHeaders?: boolean;
-  onlyChanges?: boolean;
-}
+export type ExtensionMessage =
+  | { type: "ready" }
+  | { type: "getSchema" }
+  | { type: "refresh" }
+  | {
+      type: "selectTable";
+      table: string;
+      page?: number;
+      pageSize?: number;
+      sortColumn?: string | null;
+      sortDir?: SortDir;
+    }
+  | { type: "runQuery"; sql: string }
+  | { type: "cancelQuery" }
+  | {
+      type: "getQueryPage";
+      resultId: number;
+      page?: number;
+      pageSize?: number;
+    }
+  | {
+      type: "sortQueryResult";
+      resultId: number;
+      sortColumn: string | null;
+      sortDir?: SortDir;
+      wrapInSql?: boolean;
+    }
+  | {
+      type: "copyColumn";
+      resultId?: number;
+      col: number;
+      unique?: boolean;
+    }
+  | {
+      type: "getCellValue";
+      resultId: number;
+      row: number;
+      col: number;
+    }
+  | {
+      type: "copyPage";
+      resultId?: number;
+      format: "csv" | "json";
+    }
+  | {
+      type: "copyRange";
+      resultId?: number;
+      range: CellRange;
+      includeHeaders?: boolean;
+    }
+  | {
+      type: "countTableRows";
+      table: string;
+      resultId?: number;
+    }
+  | { type: "getChartData"; resultId?: number }
+  | { type: "takeSnapshot"; resultId?: number }
+  | { type: "compareSnapshot"; resultId?: number; onlyChanges?: boolean }
+  | {
+      type: "getDiffPage";
+      page?: number;
+      pageSize?: number;
+      onlyChanges?: boolean;
+    }
+  | { type: "summarize"; table: string }
+  | { type: "describeTable"; table: string }
+  | {
+      type: "exportToFile";
+      format: "csv" | "parquet" | "json";
+      resultId?: number;
+      sql?: string;
+    }
+  | { type: "getHistory" }
+  | { type: "requestAttachFile" }
+  | { type: "openAiChat" }
+  | { type: "searchInDripGrep"; column: string; value?: string }
+  | { type: "searchColumnInDripGrep"; column: string };
 
 export interface QueryResultMsg {
   type: "queryResult";

@@ -305,6 +305,7 @@ bridge.onMessage((msg: WebviewIncomingMessage) => {
       ui.hideLoading();
       break;
     case "queryCancelled":
+      sidebar.syncSidebarActiveState();
       ui.hideLoading();
       ui.showStatusNotice("Query cancelled");
       break;
@@ -312,6 +313,7 @@ bridge.onMessage((msg: WebviewIncomingMessage) => {
       ui.showStatusNotice(msg.message);
       break;
     case "error":
+      sidebar.syncSidebarActiveState();
       ui.showError(msg.message);
       ui.hideLoading();
       break;

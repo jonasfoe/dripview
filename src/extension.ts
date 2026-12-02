@@ -1,3 +1,4 @@
+import * as path from "path";
 import * as vscode from "vscode";
 import { registerDripViewChatParticipant } from "./aiChatParticipant";
 import { ensureAiNoticeAcknowledged } from "./aiNotice";
@@ -31,7 +32,7 @@ function normalizeUri(uri: vscode.Uri | string): vscode.Uri {
   if (/^[a-z][a-z0-9+.-]+:\/\//i.test(uri)) {
     return vscode.Uri.parse(uri);
   }
-  return vscode.Uri.file(uri);
+  return vscode.Uri.file(path.resolve(uri));
 }
 
 export function activate(context: vscode.ExtensionContext): DripViewApi {

@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Clean recovery after an initial tab open failure:** Re-opening a file via deep-link (`dripview.openAt`) now re-initializes the session instead of reusing a failed panel state, and string URIs are resolved to absolute paths defensively.
+
 ## [0.2.0] - 2026-12-01
 
 ### Added

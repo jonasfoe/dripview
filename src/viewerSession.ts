@@ -513,7 +513,15 @@ export class DripViewSession implements vscode.Disposable {
   }
 
   async applyTarget(target: DeepLinkTarget): Promise<void> {
-    if (!this.provider || !this.webviewReady) {
+    if (!this.webviewReady) {
+      this.pendingTarget = target;
+      return;
+    }
+    if (this.initError) {
+      await this.initialize(target);
+      return;
+    }
+    if (!this.provider) {
       this.pendingTarget = target;
       return;
     }

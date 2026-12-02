@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
+import { DuckDBInstance } from "@duckdb/node-api";
 import {
   createMockContext,
   createMockWebview,
@@ -655,6 +656,52 @@ describe("DripViewSession host behavior and single-source-of-truth", () => {
     } finally {
       env.mockState.saveDialogUri = undefined;
       ssotSession.dispose();
+    }
+  });
+
+  it("recovers via applyTarget after an initial open failure", async () => {
+    const { DripViewSession } = env.exports.ai;
+    const delayedParquet = join(sessionDir, "delayed-open.parquet");
+    const mockContext = createMockContext(env.mockVscode);
+    const { webview, postedMessages, dispatch } = createMockWebview();
+    const retrySession = new DripViewSession(
+      mockContext,
+      webview,
+      env.mockVscode.Uri.file(delayedParquet)
+    );
+
+    try {
+      await retrySession.initialize();
+      await dispatch({ type: "ready" });
+
+      const firstErr = postedMessages.find((m) => m.type === "error");
+      assert.ok(firstErr, "Expected initial open error for missing parquet");
+
+      const inst = await DuckDBInstance.create();
+      const conn = await inst.connect();
+      try {
+        await conn.run(
+          `COPY (SELECT 42 AS id, 'ok' AS label) TO '${delayedParquet.replace(/'/g, "''")}' (FORMAT PARQUET)`
+        );
+      } finally {
+        conn.disconnectSync();
+        inst.closeSync();
+      }
+
+      const beforeRetryIdx = postedMessages.length;
+      await retrySession.applyTarget({ row: 0 });
+      const retryMessages = postedMessages.slice(beforeRetryIdx);
+      const recoveredSchema = retryMessages.find(
+        (m) => m.type === "schemaLoaded"
+      );
+      const recoveredResult = retryMessages.find(
+        (m) => m.type === "queryResult"
+      );
+      assert.ok(recoveredSchema, "Expected schemaLoaded after recovery");
+      assert.ok(recoveredResult, "Expected queryResult after recovery");
+      assert.deepEqual(recoveredResult.rows, [[42, "ok"]]);
+    } finally {
+      retrySession.dispose();
     }
   });
 });

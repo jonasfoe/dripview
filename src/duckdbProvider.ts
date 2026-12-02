@@ -530,9 +530,18 @@ export class DuckDBProvider implements IDataProvider {
     sortCol?: string,
     sortDirection?: SortDir,
     _where?: unknown,
-    pageSize = PAGE_SIZE
+    pageSize = PAGE_SIZE,
+    isStale?: () => boolean
   ): Promise<QueryResult> {
     return this.withConnection(async (conn) => {
+      if (isStale?.()) {
+        return {
+          columns: [],
+          rows: [],
+          totalRows: 0,
+          timeMs: 0,
+        };
+      }
       if (this.isXlsxMode && this.xlsxSheets.includes(table)) {
         await this.ensureXlsxSheetLoaded(conn, table);
       }

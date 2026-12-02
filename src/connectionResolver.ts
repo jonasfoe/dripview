@@ -293,7 +293,8 @@ class AutoRemoteProvider implements IDataProvider {
     sortCol?: string,
     sortDirection?: SortDir,
     where?: RemoteWhereFilter,
-    pageSize?: number
+    pageSize?: number,
+    isStale?: () => boolean
   ): Promise<IQueryResult> {
     return this.active.getTableData(
       table,
@@ -301,7 +302,8 @@ class AutoRemoteProvider implements IDataProvider {
       sortCol,
       sortDirection,
       where,
-      pageSize
+      pageSize,
+      isStale
     );
   }
 

@@ -82,6 +82,7 @@ export class DripViewSession implements vscode.Disposable {
   private initError: string | null = null;
   private hasSentInitialTable = false;
   private disposed = false;
+  private navGen = 0;
   private readonly attachedSourceAliases = new Map<string, string>();
   private activeResult: {
     id: number;
@@ -186,6 +187,7 @@ export class DripViewSession implements vscode.Disposable {
   }
 
   async initialize(initialTarget?: DeepLinkTarget): Promise<void> {
+    const initGen = ++this.navGen;
     this.pendingTarget = initialTarget;
     this.initError = null;
     this.activeResult = null;
@@ -201,6 +203,7 @@ export class DripViewSession implements vscode.Disposable {
     } catch (err: unknown) {
       this.initError = err instanceof Error ? err.message : String(err);
     }
+    if (this.disposed || this.navGen !== initGen) return;
     if (this.webviewReady) {
       await this.sendInitialState();
     }
@@ -566,6 +569,8 @@ export class DripViewSession implements vscode.Disposable {
       this.pendingTarget = target;
       return;
     }
+    const myGen = ++this.navGen;
+    const isStale = () => this.disposed || this.navGen !== myGen;
     try {
       const isDuckDb = this.provider.engineKind === "duckdb";
       const pageSize = this.currentPageSize;
@@ -575,6 +580,7 @@ export class DripViewSession implements vscode.Disposable {
       if (target.filterSql) {
         this.addToHistory(target.filterSql);
         const result = await this.provider.runQuery(target.filterSql, maxRows);
+        if (isStale()) return;
         const ctxTable = target.table
           ? this.resolveTargetTable(target.table)
           : undefined;
@@ -594,6 +600,7 @@ export class DripViewSession implements vscode.Disposable {
 
       if (!this.cachedSchema) {
         this.cachedSchema = await this.provider.getSchema();
+        if (isStale()) return;
       }
       const table = this.resolveTargetTable(target.table);
 
@@ -604,8 +611,10 @@ export class DripViewSession implements vscode.Disposable {
           undefined,
           undefined,
           target.where,
-          pageSize
+          pageSize,
+          isStale
         );
+        if (isStale()) return;
         await this.postQueryResult(result, {
           source: { kind: "query", contextTable: table },
           highlightColumn: target.column,
@@ -627,8 +636,10 @@ export class DripViewSession implements vscode.Disposable {
           undefined,
           undefined,
           undefined,
-          pageSize
+          pageSize,
+          isStale
         );
+        if (isStale()) return;
         const source: ActiveResultSource = { kind: "table", table };
         const derived = deriveActiveResultSql(
           source,
@@ -644,6 +655,7 @@ export class DripViewSession implements vscode.Disposable {
           highlightSearch,
           executedSql: `${derived.activeSql} LIMIT ${pageSize}${offsetClause}`,
         });
+        if (isStale()) return;
         await this.maybeUpdateLazySchema(table, result);
         return;
       }
@@ -660,8 +672,10 @@ export class DripViewSession implements vscode.Disposable {
             undefined,
             undefined,
             undefined,
-            pageSize
+            pageSize,
+            isStale
           );
+          if (isStale()) return;
           const source: ActiveResultSource = { kind: "table", table };
           const derived = deriveActiveResultSql(
             source,
@@ -680,6 +694,7 @@ export class DripViewSession implements vscode.Disposable {
               : undefined,
             executedSql: `${derived.activeSql} LIMIT ${pageSize}`,
           });
+          if (isStale()) return;
           await this.maybeUpdateLazySchema(table, result);
           return;
         }
@@ -691,6 +706,7 @@ export class DripViewSession implements vscode.Disposable {
         if (isDuckDb || !isDuckDbOnlySql) {
           this.addToHistory(target.sql);
           const result = await this.provider.runQuery(target.sql, maxRows);
+          if (isStale()) return;
           await this.postQueryResult(result, {
             source: {
               kind: "query",
@@ -715,6 +731,7 @@ export class DripViewSession implements vscode.Disposable {
           const rowsSql = `SELECT row_number() OVER () - 1 AS _row, * FROM ${quotedTable} QUALIFY _row IN (${rowList})`;
           this.addToHistory(rowsSql);
           const result = await this.provider.runQuery(rowsSql, maxRows);
+          if (isStale()) return;
           await this.postQueryResult(result, {
             source: {
               kind: "query",
@@ -738,8 +755,10 @@ export class DripViewSession implements vscode.Disposable {
         undefined,
         undefined,
         undefined,
-        pageSize
+        pageSize,
+        isStale
       );
+      if (isStale()) return;
       const source: ActiveResultSource = { kind: "table", table };
       const derived = deriveActiveResultSql(
         source,
@@ -754,8 +773,10 @@ export class DripViewSession implements vscode.Disposable {
         highlightSearch,
         executedSql: `${derived.activeSql} LIMIT ${pageSize}`,
       });
+      if (isStale()) return;
       await this.maybeUpdateLazySchema(table, result);
     } catch (err: unknown) {
+      if (isStale()) return;
       const message = err instanceof Error ? err.message : String(err);
       if (/interrupt/i.test(message)) {
         await this.webview.postMessage({ type: "queryCancelled" });
@@ -766,6 +787,7 @@ export class DripViewSession implements vscode.Disposable {
   }
 
   private async handleMessage(msg: ExtensionMessage): Promise<void> {
+    let opGen: number | undefined;
     try {
       switch (msg.type) {
         case "ready": {
@@ -797,26 +819,35 @@ export class DripViewSession implements vscode.Disposable {
         case "getSchema":
         case "refresh": {
           if (!this.provider) break;
+          const isRefresh = msg.type === "refresh";
+          if (isRefresh) {
+            opGen = ++this.navGen;
+          }
+          const isStale = () =>
+            this.disposed || (isRefresh && this.navGen !== opGen);
           const prev =
-            msg.type === "refresh" && this.activeResult
+            isRefresh && this.activeResult
               ? {
                   source: { ...this.activeResult.source },
                   page: this.activeResult.page,
                 }
               : null;
-          if (msg.type === "refresh") {
+          if (isRefresh) {
             this.activeResult = null;
             this.activeDiff = null;
             this.attachedSourceAliases.clear();
             await this.provider.reconnect();
+            if (isStale()) break;
           }
           const schema = await this.provider.getSchema({ lazyCounts: true });
+          if (isStale()) break;
           this.cachedSchema = schema;
           await this.webview.postMessage({
             type: "schemaLoaded",
             schema,
           });
-          if (msg.type === "refresh") {
+          if (isRefresh) {
+            if (isStale()) break;
             const prevSource = prev?.source;
             if (
               prevSource?.kind === "table" &&
@@ -829,8 +860,10 @@ export class DripViewSession implements vscode.Disposable {
                 prevSource.sortColumn,
                 prevSource.sortDir,
                 undefined,
-                this.currentPageSize
+                this.currentPageSize,
+                isStale
               );
+              if (isStale()) break;
               if (page > 0 && result.rows.length === 0 && result.totalRows > 0) {
                 page = Math.max(
                   0,
@@ -842,13 +875,16 @@ export class DripViewSession implements vscode.Disposable {
                   prevSource.sortColumn,
                   prevSource.sortDir,
                   undefined,
-                  this.currentPageSize
+                  this.currentPageSize,
+                  isStale
                 );
+                if (isStale()) break;
               }
               await this.postQueryResult(result, {
                 source: prevSource,
                 page,
               });
+              if (isStale()) break;
               await this.maybeUpdateLazySchema(prevSource.table, result);
             } else if (prevSource?.kind === "query" && prevSource.baseSql) {
               const baseSql = prevSource.baseSql;
@@ -856,6 +892,7 @@ export class DripViewSession implements vscode.Disposable {
                 baseSql,
                 this.getMaxQueryRows()
               );
+              if (isStale()) break;
               const ctxTable =
                 prevSource.contextTable &&
                 schema.tables.some((t) => t.name === prevSource.contextTable)
@@ -916,6 +953,8 @@ export class DripViewSession implements vscode.Disposable {
         }
         case "selectTable": {
           if (!this.provider) break;
+          opGen = ++this.navGen;
+          const isStale = () => this.disposed || this.navGen !== opGen;
           if (typeof msg.pageSize === "number") {
             this.currentPageSize = normalizePageSize(msg.pageSize);
           }
@@ -927,8 +966,10 @@ export class DripViewSession implements vscode.Disposable {
             sortColumn,
             sortDir,
             undefined,
-            this.currentPageSize
+            this.currentPageSize,
+            isStale
           );
+          if (isStale()) break;
           await this.postQueryResult(result, {
             source: {
               kind: "table",
@@ -938,6 +979,7 @@ export class DripViewSession implements vscode.Disposable {
             },
             page: msg.page ?? 0,
           });
+          if (isStale()) break;
           if (msg.table) {
             await this.maybeUpdateLazySchema(msg.table, result);
           }
@@ -945,11 +987,14 @@ export class DripViewSession implements vscode.Disposable {
         }
         case "runQuery": {
           if (!this.provider) break;
+          opGen = ++this.navGen;
+          const isStale = () => this.disposed || this.navGen !== opGen;
           this.addToHistory(msg.sql);
           const result = await this.provider.runQuery(
             msg.sql,
             this.getMaxQueryRows()
           );
+          if (isStale()) break;
           await this.postQueryResult(result, {
             source: { kind: "query", baseSql: msg.sql },
           });
@@ -1303,11 +1348,14 @@ export class DripViewSession implements vscode.Disposable {
         }
         case "summarize": {
           if (!this.provider) break;
+          opGen = ++this.navGen;
+          const isStale = () => this.disposed || this.navGen !== opGen;
           if (this.provider.engineKind === "native") {
             throw new Error("SUMMARIZE requires DuckDB engine mode.");
           }
           const sql = `SUMMARIZE ${quoteTableRef(msg.table, this.cachedSchema?.tables)}`;
           const result = await this.provider.runQuery(sql, this.getMaxQueryRows());
+          if (isStale()) break;
           await this.postQueryResult(result, {
             source: {
               kind: "query",
@@ -1319,6 +1367,8 @@ export class DripViewSession implements vscode.Disposable {
         }
         case "describeTable": {
           if (!this.provider) break;
+          opGen = ++this.navGen;
+          const isStale = () => this.disposed || this.navGen !== opGen;
           const isNative =
             this.provider.engineKind === "native" && this.provider.describeTable;
           const sql = isNative
@@ -1327,6 +1377,7 @@ export class DripViewSession implements vscode.Disposable {
           const result = isNative
             ? await this.provider.describeTable!(msg.table)
             : await this.provider.runQuery(sql!, this.getMaxQueryRows());
+          if (isStale()) break;
           await this.postQueryResult(result, {
             source: {
               kind: "query",
@@ -1418,6 +1469,9 @@ export class DripViewSession implements vscode.Disposable {
         }
       }
     } catch (err: unknown) {
+      if (this.disposed || (opGen !== undefined && this.navGen !== opGen)) {
+        return;
+      }
       const message = err instanceof Error ? err.message : String(err);
       if (/interrupt/i.test(message)) {
         await this.webview.postMessage({ type: "queryCancelled" });
@@ -1583,6 +1637,7 @@ export class DripViewSession implements vscode.Disposable {
 
   dispose(): void {
     this.disposed = true;
+    this.navGen++;
     this.activeResult = null;
     this.snapshot = null;
     this.activeDiff = null;

@@ -52,6 +52,8 @@ export function createSidebarController(deps: {
     menu.className = "context-menu";
 
     ui.addContextMenuItem(menu, "Describe", () => {
+      state.pendingTable = null;
+      state.isLoadingResult = true;
       clearHighlightTarget(state);
       ui.showLoading();
       ui.clearError();
@@ -59,6 +61,8 @@ export function createSidebarController(deps: {
     });
 
     ui.addContextMenuItem(menu, "Profile", () => {
+      state.pendingTable = null;
+      state.isLoadingResult = true;
       clearHighlightTarget(state);
       ui.showLoading();
       ui.clearError();
@@ -76,8 +80,10 @@ export function createSidebarController(deps: {
     const li = document.createElement("li");
     li.className = "tree-item";
 
-    const activeTable = getActiveTable(state.source);
-    const contextTable = getContextTable(state.source);
+    const activeTable = state.pendingTable ?? getActiveTable(state.source);
+    const contextTable = state.pendingTable
+      ? null
+      : getContextTable(state.source);
     const isActive = activeTable === t.name;
     const isContextActive = !activeTable && contextTable === t.name;
 
@@ -255,8 +261,10 @@ export function createSidebarController(deps: {
   }
 
   function syncSidebarActiveState(): void {
-    const activeTable = getActiveTable(state.source);
-    const contextTable = getContextTable(state.source);
+    const activeTable = state.pendingTable ?? getActiveTable(state.source);
+    const contextTable = state.pendingTable
+      ? null
+      : getContextTable(state.source);
     let sidebarTargetEl: Element | null = null;
     document.querySelectorAll(".tree-table").forEach((el) => {
       const tName = el.getAttribute("data-table");

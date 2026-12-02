@@ -102,7 +102,8 @@ export interface IDataProvider {
     sortCol?: string,
     sortDirection?: SortDir,
     where?: RemoteWhereFilter,
-    pageSize?: number
+    pageSize?: number,
+    isStale?: () => boolean
   ): Promise<IQueryResult>;
   describeTable?(table: string): Promise<IQueryResult>;
   countTableRows?(table: string): Promise<number>;

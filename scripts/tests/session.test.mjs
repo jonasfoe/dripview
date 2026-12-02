@@ -798,4 +798,71 @@ describe("DripViewSession host behavior and single-source-of-truth", () => {
       env.mockState.maxAutoColumnWidth = undefined;
     }
   });
+
+  it("drops superseded queryResult messages during rapid table switches", async () => {
+    const { DripViewSession } = env.exports.ai;
+    const multiDbPath = join(sessionDir, "rapid-switch.duckdb");
+    const inst = await DuckDBInstance.create(multiDbPath);
+    const conn = await inst.connect();
+    try {
+      await conn.run(
+        "CREATE TABLE sheet_a (id INTEGER, label VARCHAR); INSERT INTO sheet_a VALUES (1, 'alpha');"
+      );
+      await conn.run(
+        "CREATE TABLE sheet_b (id INTEGER, label VARCHAR); INSERT INTO sheet_b VALUES (2, 'beta');"
+      );
+      await conn.run(
+        "CREATE TABLE sheet_c (id INTEGER, label VARCHAR); INSERT INTO sheet_c VALUES (3, 'gamma');"
+      );
+    } finally {
+      conn.disconnectSync();
+      inst.closeSync();
+    }
+
+    const mockContext = createMockContext(env.mockVscode);
+    const { webview, postedMessages, dispatch } = createMockWebview();
+    const rapidSession = new DripViewSession(
+      mockContext,
+      webview,
+      env.mockVscode.Uri.file(multiDbPath)
+    );
+
+    try {
+      await rapidSession.initialize();
+      await dispatch({ type: "ready" });
+
+      const beforeRapidIdx = postedMessages.length;
+      await Promise.all([
+        dispatch({ type: "selectTable", table: "sheet_b", page: 0 }),
+        dispatch({ type: "selectTable", table: "sheet_a", page: 0 }),
+        dispatch({ type: "selectTable", table: "sheet_c", page: 0 }),
+      ]);
+      const rapidResults = postedMessages
+        .slice(beforeRapidIdx)
+        .filter((m) => m.type === "queryResult");
+      assert.equal(
+        rapidResults.length,
+        1,
+        "Only the final rapid selectTable should post a queryResult"
+      );
+      assert.equal(rapidResults[0].table, "sheet_c");
+
+      const beforeOverlapIdx = postedMessages.length;
+      await Promise.all([
+        rapidSession.applyTarget({ table: "sheet_a" }),
+        dispatch({ type: "selectTable", table: "sheet_b", page: 0 }),
+      ]);
+      const overlapResults = postedMessages
+        .slice(beforeOverlapIdx)
+        .filter((m) => m.type === "queryResult");
+      assert.equal(
+        overlapResults.length,
+        1,
+        "Superseded applyTarget should not post after a newer selectTable"
+      );
+      assert.equal(overlapResults[0].table, "sheet_b");
+    } finally {
+      rapidSession.dispose();
+    }
+  });
 });

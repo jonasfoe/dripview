@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - **Clean recovery after an initial tab open failure:** Re-opening a file via deep-link (`dripview.openAt`) now re-initializes the session instead of reusing a failed panel state, and string URIs are resolved to absolute paths defensively.
+- **Rapid sheet/table switching race:** Quickly clicking between `.xlsx` sheets or tables while another load is in flight no longer lets earlier loads or background `schemaLoaded` refreshes overwrite the active sheet or highlight.
 
 ## [0.2.0] - 2026-12-01
 

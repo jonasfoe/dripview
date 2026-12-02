@@ -95,6 +95,8 @@ export interface PreviewState {
 
 export interface ViewerState {
   source: ViewSource;
+  pendingTable: string | null;
+  isLoadingResult: boolean;
   activeView: "table" | "chart" | "diff";
   page: number;
   pageSize: number;
@@ -127,6 +129,8 @@ export interface ViewerState {
 export function createInitialState(): ViewerState {
   return {
     source: { kind: "empty" },
+    pendingTable: null,
+    isLoadingResult: false,
     activeView: "table",
     page: 0,
     pageSize: PAGE_SIZE,

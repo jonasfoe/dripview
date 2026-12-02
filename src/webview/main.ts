@@ -97,6 +97,8 @@ function runQuery(): void {
     .trim();
   if (!nonCommentSql) return;
   state.editorDirty = true;
+  state.pendingTable = null;
+  state.isLoadingResult = true;
   clearHighlightTarget(state);
   ui.showLoading();
   ui.clearError();
@@ -114,6 +116,8 @@ function runExplain(): void {
   const selected = editor.getSelectedText().trim();
   const sql = selected || editor.getValue().trim();
   if (!sql) return;
+  state.pendingTable = null;
+  state.isLoadingResult = true;
   clearHighlightTarget(state);
   ui.showLoading();
   ui.clearError();
@@ -125,6 +129,8 @@ function runExplain(): void {
 
 function selectTable(name: string): void {
   state.page = 0;
+  state.pendingTable = name;
+  state.isLoadingResult = true;
   clearHighlightTarget(state);
   const quoted = quoteTableSql(name, state.schemaTables);
   if (!state.editorDirty) {
@@ -132,10 +138,7 @@ function selectTable(name: string): void {
   }
   ui.showLoading();
   ui.clearError();
-  document.querySelectorAll(".tree-table").forEach((el) => {
-    el.classList.remove("context-active");
-    el.classList.toggle("active", el.getAttribute("data-table") === name);
-  });
+  sidebar.syncSidebarActiveState();
   bridge.postMessage({
     type: "selectTable",
     table: name,
@@ -145,6 +148,8 @@ function selectTable(name: string): void {
 }
 
 function renderResult(result: QueryResultMsg): void {
+  state.pendingTable = null;
+  state.isLoadingResult = false;
   applyQueryResultToState(state, result);
   sidebar.syncSidebarActiveState();
 
@@ -275,7 +280,9 @@ bridge.onMessage((msg: WebviewIncomingMessage) => {
       state.schemaTables = msg.schema.tables;
       sidebar.renderSchemaTree();
       editor.updateSchema(state.schemaTables);
-      ui.hideLoading();
+      if (!state.isLoadingResult) {
+        ui.hideLoading();
+      }
       break;
     case "queryResult":
       renderResult(msg);
@@ -308,6 +315,8 @@ bridge.onMessage((msg: WebviewIncomingMessage) => {
       ui.hideLoading();
       break;
     case "queryCancelled":
+      state.pendingTable = null;
+      state.isLoadingResult = false;
       sidebar.syncSidebarActiveState();
       ui.hideLoading();
       ui.showStatusNotice("Query cancelled");
@@ -316,6 +325,8 @@ bridge.onMessage((msg: WebviewIncomingMessage) => {
       ui.showStatusNotice(msg.message);
       break;
     case "error":
+      state.pendingTable = null;
+      state.isLoadingResult = false;
       sidebar.syncSidebarActiveState();
       ui.showError(msg.message);
       ui.hideLoading();
@@ -340,6 +351,8 @@ els.jsonBtn.addEventListener("click", (e) => {
   copyAsJson();
 });
 els.refreshBtn.addEventListener("click", () => {
+  state.pendingTable = null;
+  state.isLoadingResult = true;
   ui.showLoading();
   bridge.postMessage({ type: "refresh" });
 });
@@ -359,6 +372,8 @@ els.profileBtn.addEventListener("click", (e) => {
   els.actionsDropdown.style.display = "none";
   const targetTable = getContextTable(state.source);
   if (!targetTable) return;
+  state.pendingTable = null;
+  state.isLoadingResult = true;
   clearHighlightTarget(state);
   ui.showLoading();
   ui.clearError();

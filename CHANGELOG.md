@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - **Background `.xlsx` sheet row counts & instant estimates:** Multi-sheet Excel workbooks now extract `<dimension>` row-count estimates immediately on open and asynchronously load remaining sheets (up to 10 MB / 25 sheets) in the background so Sidebar row counts and columns populate without clicking every tab.
+- **Semantic type tinting, data bars, category pills & column hover highlight:** Grid cells and column type headers now tint subtly by theme-safe type family (numbers, booleans, dates, nested types, plus `NULL` pills), hovering highlights the active column header, and column right-click menus add per-column **Show data bars** (including diverging negative/positive bars) and **Color by value (pills)** toggles.
 
 ### Changed
 - **Tighter content-fitting column widths:** Grid column sizing now measures actual font glyph widths via Canvas (with tighter fallback heuristics) and slims down row-number column widths so columns hug their headers and cell values cleanly.

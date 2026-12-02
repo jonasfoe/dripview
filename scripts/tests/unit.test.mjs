@@ -1030,4 +1030,99 @@ describe("DripView pure unit tests", () => {
     );
     assert.equal(measuredW, 132);
   });
+
+  it("classifies column type families, data bar scales, and deterministic category pills", () => {
+    const { getColumnTypeFamily } = env.exports;
+    assert.equal(getColumnTypeFamily("BIGINT"), "number");
+    assert.equal(getColumnTypeFamily("DECIMAL(10,2)"), "number");
+    assert.equal(getColumnTypeFamily("BOOLEAN"), "bool");
+    assert.equal(getColumnTypeFamily("TIMESTAMP WITH TIME ZONE"), "date");
+    assert.equal(getColumnTypeFamily("DATE"), "date");
+    assert.equal(getColumnTypeFamily("INTEGER[]"), "complex");
+    assert.equal(getColumnTypeFamily("STRUCT(id INT)"), "complex");
+    assert.equal(getColumnTypeFamily("MAP(VARCHAR, DOUBLE)"), "complex");
+    assert.equal(getColumnTypeFamily("JSON"), "complex");
+    assert.equal(getColumnTypeFamily("VARCHAR"), "text");
+
+    const {
+      CATEGORY_PILL_COUNT,
+      computeCellBarGeometry,
+      computeColumnBarScale,
+      getCategoryColorIndex,
+      getCellClass,
+    } = env.exports.webviewState;
+
+    assert.equal(getCellClass(null, { name: "x", type: "BIGINT" }), "cell-null");
+    assert.equal(getCellClass(10, { name: "x", type: "BIGINT" }), "cell-number");
+    assert.equal(
+      getCellClass(true, { name: "ok", type: "BOOLEAN" }),
+      "cell-bool cell-bool-true"
+    );
+    assert.equal(
+      getCellClass(false, { name: "ok", type: "BOOLEAN" }),
+      "cell-bool cell-bool-false"
+    );
+    assert.equal(
+      getCellClass("2026-12-02", { name: "dt", type: "DATE" }),
+      "cell-date"
+    );
+    assert.equal(
+      getCellClass("[1,2]", { name: "arr", type: "INTEGER[]" }),
+      "cell-complex"
+    );
+    assert.equal(
+      getCellClass("hello", { name: "s", type: "VARCHAR" }),
+      ""
+    );
+
+    const posScale = computeColumnBarScale([[0], [50], [100]], 0);
+    assert.deepEqual(posScale, {
+      min: 0,
+      max: 100,
+      diverging: false,
+      zeroPct: 0,
+    });
+    assert.deepEqual(computeCellBarGeometry(50, posScale), {
+      leftPct: 0,
+      widthPct: 50,
+      negative: false,
+    });
+
+    const negScale = computeColumnBarScale([[-100], [-25]], 0);
+    assert.deepEqual(negScale, {
+      min: -100,
+      max: -25,
+      diverging: false,
+      zeroPct: 100,
+    });
+    assert.deepEqual(computeCellBarGeometry(-25, negScale), {
+      leftPct: 75,
+      widthPct: 25,
+      negative: true,
+    });
+
+    const divScale = computeColumnBarScale([[-50], [0], [150]], 0);
+    assert.deepEqual(divScale, {
+      min: -50,
+      max: 150,
+      diverging: true,
+      zeroPct: 25,
+    });
+    assert.deepEqual(computeCellBarGeometry(-50, divScale), {
+      leftPct: 0,
+      widthPct: 25,
+      negative: true,
+    });
+    assert.deepEqual(computeCellBarGeometry(150, divScale), {
+      leftPct: 25,
+      widthPct: 75,
+      negative: false,
+    });
+    assert.equal(computeColumnBarScale([[null], [""]], 0), null);
+
+    const p1 = getCategoryColorIndex("PRAME");
+    const p2 = getCategoryColorIndex("PRAME");
+    assert.equal(p1, p2);
+    assert.ok(p1 >= 0 && p1 < CATEGORY_PILL_COUNT);
+  });
 });

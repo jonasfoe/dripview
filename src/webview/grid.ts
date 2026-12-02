@@ -1,5 +1,6 @@
 import {
   PAGE_SIZE_OPTIONS,
+  getColumnTypeFamily,
   isNumericColumnType,
   type ColumnInfo,
   type SortDir,
@@ -15,8 +16,11 @@ import {
   canExportSource,
   canSortSource,
   clearHighlightTarget,
+  computeCellBarGeometry,
   computeColWidth,
+  computeColumnBarScale,
   getActiveTable,
+  getCategoryColorIndex,
   getCellClass,
   getColWidthKey,
   getContextTable,
@@ -69,6 +73,40 @@ export function createGridController(deps: {
   } = deps;
 
   let measureCtx: CanvasRenderingContext2D | null | undefined;
+  let hoveredColIdx: number | null = null;
+
+  function setHoveredColumn(nextIdx: number | null): void {
+    if (nextIdx === hoveredColIdx) return;
+    if (hoveredColIdx !== null) {
+      els.dataGrid
+        .querySelector(`thead th[data-col-idx="${hoveredColIdx}"]`)
+        ?.classList.remove("col-hover");
+    }
+    hoveredColIdx = nextIdx;
+    if (nextIdx !== null) {
+      els.dataGrid
+        .querySelector(`thead th[data-col-idx="${nextIdx}"]`)
+        ?.classList.add("col-hover");
+    }
+  }
+
+  els.dataGrid.addEventListener("mouseover", (e: MouseEvent) => {
+    const target = (e.target as HTMLElement | null)?.closest(
+      "td[data-col], th[data-col-idx]"
+    ) as HTMLElement | null;
+    if (!target) {
+      setHoveredColumn(null);
+      return;
+    }
+    const raw =
+      target.getAttribute("data-col") ?? target.getAttribute("data-col-idx");
+    const idx = raw !== null ? parseInt(raw, 10) : NaN;
+    setHoveredColumn(Number.isFinite(idx) && idx >= 0 ? idx : null);
+  });
+
+  els.dataGrid.addEventListener("mouseleave", () => {
+    setHoveredColumn(null);
+  });
 
   function createGridTextMeasurer(): ColumnTextMeasurer | undefined {
     if (measureCtx === undefined) {
@@ -319,6 +357,37 @@ export function createGridController(deps: {
       }
 
       ui.addContextMenuSeparator(menu);
+      const visKey = getColWidthKey(state.source, colName);
+      const currentVisual = state.layout.columnVisuals.get(visKey);
+      const colFamily = getColumnTypeFamily(state.columns[colIdx]?.type ?? "");
+      if (colFamily === "number") {
+        ui.addContextMenuItem(
+          menu,
+          `${currentVisual === "bars" ? "✓ " : ""}Show data bars`,
+          () => {
+            if (currentVisual === "bars") {
+              state.layout.columnVisuals.delete(visKey);
+            } else {
+              state.layout.columnVisuals.set(visKey, "bars");
+            }
+            renderGrid();
+          }
+        );
+      }
+      ui.addContextMenuItem(
+        menu,
+        `${currentVisual === "pills" ? "✓ " : ""}Color by value (pills)`,
+        () => {
+          if (currentVisual === "pills") {
+            state.layout.columnVisuals.delete(visKey);
+          } else {
+            state.layout.columnVisuals.set(visKey, "pills");
+          }
+          renderGrid();
+        }
+      );
+
+      ui.addContextMenuSeparator(menu);
       ui.addContextMenuItem(menu, "Copy column values (page)", () => {
         bridge.postMessage({
           type: "copyColumn",
@@ -496,6 +565,7 @@ export function createGridController(deps: {
   }
 
   function renderGrid(): void {
+    setHoveredColumn(null);
     selection.resetSelectionVisuals();
 
     if (state.columns.length === 0) {
@@ -546,6 +616,15 @@ export function createGridController(deps: {
       ? "Click to sort · Right-click for column actions"
       : "Right-click for column actions";
 
+    const colVisuals = state.columns.map((col) =>
+      state.layout.columnVisuals.get(getColWidthKey(state.source, col.name))
+    );
+    const colBarScales = state.columns.map((col, i) =>
+      colVisuals[i] === "bars" && getColumnTypeFamily(col.type) === "number"
+        ? computeColumnBarScale(state.rows, i)
+        : null
+    );
+
     state.columns.forEach((col, i) => {
       const isSorted = canSort && sortColumn === col.name;
       const arrow = isSorted
@@ -553,10 +632,11 @@ export function createGridController(deps: {
         : "";
       const sortClass = canSort ? " col-sortable" : "";
       const sortedClass = isSorted ? " col-sorted" : "";
+      const typeFamily = getColumnTypeFamily(col.type);
 
       html += `<th class="${sortClass}${sortedClass}" data-col-idx="${i}" title="${thTitle}">`;
       html += `<div class="th-top"><span class="col-name">${esc(col.name)}</span>${arrow}</div>`;
-      html += `<span class="col-type">${esc(col.type)}</span>`;
+      html += `<span class="col-type col-type-${typeFamily}"><span class="col-type-dot" aria-hidden="true"></span>${esc(col.type)}</span>`;
       html += `<div class="col-resizer" data-col="${i}"></div>`;
       html += "</th>";
     });
@@ -578,10 +658,29 @@ export function createGridController(deps: {
           ? ' title="Truncated — double-click to inspect full value"'
           : "";
         if (cell === null || cell === undefined) {
-          html += `<td class="cell-null cell-clickable${hiClass}" ${dataAttrs}>NULL</td>`;
+          html += `<td class="cell-null cell-clickable${hiClass}" ${dataAttrs}><span class="null-pill">NULL</span></td>`;
         } else {
           const cls = getCellClass(cell, state.columns[ci]);
-          html += `<td class="${cls} cell-clickable${hiClass}${truncClass}" ${dataAttrs}${truncTitle}>${esc(String(cell))}</td>`;
+          const text = String(cell);
+          const visual = colVisuals[ci];
+          const barScale = colBarScales[ci];
+          if (visual === "bars" && barScale) {
+            const geom = computeCellBarGeometry(cell, barScale);
+            if (geom) {
+              const barCls = geom.negative ? "cell-bar-neg" : "cell-bar-pos";
+              const zeroLine = barScale.diverging
+                ? `<span class="cell-bar-zero" style="left:${barScale.zeroPct.toFixed(2)}%" aria-hidden="true"></span>`
+                : "";
+              html += `<td class="${cls} cell-has-bar cell-clickable${hiClass}${truncClass}" ${dataAttrs}${truncTitle}><span class="cell-bar ${barCls}" style="left:${geom.leftPct.toFixed(2)}%;width:${geom.widthPct.toFixed(2)}%" aria-hidden="true"></span>${zeroLine}<span class="cell-bar-val">${esc(text)}</span></td>`;
+              return;
+            }
+          }
+          if (visual === "pills" && text.length > 0) {
+            const pillIdx = getCategoryColorIndex(text);
+            html += `<td class="${cls} cell-has-pill cell-clickable${hiClass}${truncClass}" ${dataAttrs}${truncTitle}><span class="cat-pill cat-pill-${pillIdx}">${esc(text)}</span></td>`;
+            return;
+          }
+          html += `<td class="${cls} cell-clickable${hiClass}${truncClass}" ${dataAttrs}${truncTitle}>${esc(text)}</td>`;
         }
       });
       html += '<td class="col-spacer" aria-hidden="true"></td>';

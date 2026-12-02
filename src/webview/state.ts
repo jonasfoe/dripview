@@ -1,6 +1,6 @@
 import {
   PAGE_SIZE,
-  isNumericColumnType,
+  getColumnTypeFamily,
   normalizeSqlForCopy,
   type CellRange,
   type ColumnInfo,
@@ -75,8 +75,11 @@ export interface SelectionState {
   isSelectingRows: boolean;
 }
 
+export type ColumnVisualMode = "bars" | "pills";
+
 export interface GridLayoutState {
   manualColWidths: Map<string, number>;
+  columnVisuals: Map<string, ColumnVisualMode>;
   currentColWidths: number[];
   currentRowNumWidth: number;
   justResizedColumn: boolean;
@@ -147,6 +150,7 @@ export function createInitialState(): ViewerState {
     },
     layout: {
       manualColWidths: new Map<string, number>(),
+      columnVisuals: new Map<string, ColumnVisualMode>(),
       currentColWidths: [],
       currentRowNumWidth: 44,
       justResizedColumn: false,
@@ -382,12 +386,123 @@ export function getCellClass(
   col: ColumnInfo | undefined
 ): string {
   if (value === null || value === undefined) return "cell-null";
-  const t = (col?.type ?? "").toUpperCase();
-  if (isNumericColumnType(t)) {
-    return "cell-number";
+  switch (getColumnTypeFamily(col?.type ?? "")) {
+    case "number":
+      return "cell-number";
+    case "bool": {
+      const isTrue =
+        value === true || String(value).trim().toLowerCase() === "true";
+      return isTrue ? "cell-bool cell-bool-true" : "cell-bool cell-bool-false";
+    }
+    case "date":
+      return "cell-date";
+    case "complex":
+      return "cell-complex";
+    case "text":
+      return "";
   }
-  if (t === "BOOLEAN" || t === "BOOL") return "cell-bool";
-  return "";
+}
+
+export interface ColumnBarScale {
+  min: number;
+  max: number;
+  diverging: boolean;
+  zeroPct: number;
+}
+
+export interface CellBarGeometry {
+  leftPct: number;
+  widthPct: number;
+  negative: boolean;
+}
+
+function parseFiniteBarNumber(value: unknown): number | null {
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? value : null;
+  }
+  if (typeof value === "bigint") {
+    const n = Number(value);
+    return Number.isFinite(n) ? n : null;
+  }
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!trimmed) return null;
+    const n = Number(trimmed);
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
+}
+
+export function computeColumnBarScale(
+  rows: readonly unknown[][],
+  colIdx: number
+): ColumnBarScale | null {
+  let min = Infinity;
+  let max = -Infinity;
+  for (let i = 0; i < rows.length; i++) {
+    const n = parseFiniteBarNumber(rows[i]?.[colIdx]);
+    if (n === null) continue;
+    if (n < min) min = n;
+    if (n > max) max = n;
+  }
+  if (!Number.isFinite(min) || !Number.isFinite(max)) {
+    return null;
+  }
+  const diverging = min < 0 && max > 0;
+  const zeroPct = diverging
+    ? ((-min) / (max - min)) * 100
+    : min >= 0
+      ? 0
+      : 100;
+  return { min, max, diverging, zeroPct };
+}
+
+export function computeCellBarGeometry(
+  value: unknown,
+  scale: ColumnBarScale
+): CellBarGeometry | null {
+  const v = parseFiniteBarNumber(value);
+  if (v === null) return null;
+
+  if (scale.diverging) {
+    const span = scale.max - scale.min;
+    if (span <= 0) return { leftPct: scale.zeroPct, widthPct: 0, negative: false };
+    if (v >= 0) {
+      return {
+        leftPct: scale.zeroPct,
+        widthPct: Math.min(100 - scale.zeroPct, (v / span) * 100),
+        negative: false,
+      };
+    }
+    const w = Math.min(scale.zeroPct, (Math.abs(v) / span) * 100);
+    return {
+      leftPct: scale.zeroPct - w,
+      widthPct: w,
+      negative: true,
+    };
+  }
+
+  if (scale.min >= 0) {
+    const w = scale.max > 0 ? Math.min(100, (v / scale.max) * 100) : 0;
+    return { leftPct: 0, widthPct: w, negative: false };
+  }
+
+  const w =
+    scale.min < 0
+      ? Math.min(100, (Math.abs(v) / Math.abs(scale.min)) * 100)
+      : 0;
+  return { leftPct: 100 - w, widthPct: w, negative: true };
+}
+
+export const CATEGORY_PILL_COUNT = 8;
+
+export function getCategoryColorIndex(value: string): number {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < value.length; i++) {
+    h ^= value.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return (h >>> 0) % CATEGORY_PILL_COUNT;
 }
 
 export type ColumnTextMeasurer = (

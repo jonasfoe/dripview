@@ -305,6 +305,21 @@ export function isNumericColumnType(type: string): boolean {
   return NUMERIC_TYPE_RE.test(type);
 }
 
+export type ColumnTypeFamily = "number" | "bool" | "date" | "complex" | "text";
+
+const COMPLEX_TYPE_RE =
+  /\b(?:STRUCT|LIST|MAP|JSON|UNION|ARRAY|VARIANT)\b|\[\s*\d*\s*\]/i;
+const BOOL_TYPE_RE = /^\s*(?:BOOL|BOOLEAN)\b/i;
+const DATE_TYPE_RE = /\b(?:DATE|TIME|TIMESTAMP|TIMESTAMPTZ|INTERVAL)\b/i;
+
+export function getColumnTypeFamily(type: string): ColumnTypeFamily {
+  if (COMPLEX_TYPE_RE.test(type)) return "complex";
+  if (BOOL_TYPE_RE.test(type)) return "bool";
+  if (DATE_TYPE_RE.test(type)) return "date";
+  if (isNumericColumnType(type)) return "number";
+  return "text";
+}
+
 function tryParseBigInt(value: unknown): bigint | null {
   if (typeof value === "bigint") return value;
   if (typeof value === "number" && Number.isInteger(value) && Number.isSafeInteger(value)) {

@@ -680,6 +680,24 @@ body.vscode-high-contrast-light .btn-ai {
   cursor: pointer;
 }
 
+.data-grid th.col-hover {
+  background-color: var(--vscode-editor-background);
+  background-image:
+    linear-gradient(
+      color-mix(in srgb, var(--vscode-focusBorder, #007fd4) 10%, transparent),
+      color-mix(in srgb, var(--vscode-focusBorder, #007fd4) 10%, transparent)
+    ),
+    linear-gradient(
+      var(--vscode-editorGroupHeader-tabsBackground, transparent),
+      var(--vscode-editorGroupHeader-tabsBackground, transparent)
+    );
+  border-bottom-color: color-mix(
+    in srgb,
+    var(--vscode-focusBorder, #007fd4) 55%,
+    var(--vscode-panel-border, rgba(128, 128, 128, 0.2))
+  );
+}
+
 .data-grid th.col-sortable:hover {
   background-color: var(--vscode-editor-background);
   background-image:
@@ -742,12 +760,38 @@ body.vscode-high-contrast-light .btn-ai {
   display: block;
   font-size: 10px;
   font-weight: 400;
-  color: var(--vscode-descriptionForeground);
-  opacity: 0.65;
+  color: color-mix(in srgb, var(--vscode-descriptionForeground) 75%, transparent);
   margin-top: 1px;
   text-transform: lowercase;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.col-type-dot {
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  margin-right: 4px;
+  vertical-align: middle;
+  transform: translateY(-0.5px);
+  background: color-mix(in srgb, var(--vscode-descriptionForeground) 55%, transparent);
+}
+
+.col-type-number .col-type-dot {
+  background: var(--vscode-debugTokenExpression-number, var(--vscode-charts-green, #4ec9b0));
+}
+
+.col-type-bool .col-type-dot {
+  background: var(--vscode-charts-blue, #3794ff);
+}
+
+.col-type-date .col-type-dot {
+  background: var(--vscode-charts-purple, #b180d7);
+}
+
+.col-type-complex .col-type-dot {
+  background: var(--vscode-charts-orange, #d18616);
 }
 
 /* Column resize handle */
@@ -896,19 +940,171 @@ body.vscode-high-contrast-light .btn-ai {
 }
 
 .cell-null {
-  color: var(--vscode-descriptionForeground);
+  color: color-mix(in srgb, var(--vscode-descriptionForeground) 62%, transparent);
   font-style: italic;
-  opacity: 0.45;
+}
+
+.null-pill {
+  display: inline-block;
+  padding: 0 4px;
+  border-radius: 3px;
+  font-size: 10px;
+  line-height: 1.4;
+  background: color-mix(in srgb, var(--vscode-descriptionForeground) 11%, transparent);
 }
 
 .cell-number {
   text-align: right;
   font-family: var(--vscode-editor-font-family, monospace);
+  color: color-mix(
+    in srgb,
+    var(--vscode-debugTokenExpression-number, var(--vscode-charts-green, #4ec9b0)) 76%,
+    var(--vscode-editor-foreground)
+  );
 }
 
 .cell-bool {
   font-weight: 600;
   text-transform: lowercase;
+}
+
+.cell-bool-true {
+  color: color-mix(
+    in srgb,
+    var(--vscode-charts-blue, #3794ff) 82%,
+    var(--vscode-editor-foreground)
+  );
+}
+
+.cell-bool-false {
+  color: var(--vscode-descriptionForeground);
+  opacity: 0.72;
+}
+
+.cell-date {
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-variant-numeric: tabular-nums;
+  color: color-mix(
+    in srgb,
+    var(--vscode-charts-purple, #b180d7) 72%,
+    var(--vscode-editor-foreground)
+  );
+}
+
+.cell-complex {
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-size: 11.5px;
+  color: color-mix(
+    in srgb,
+    var(--vscode-charts-orange, #d18616) 65%,
+    var(--vscode-editor-foreground)
+  );
+}
+
+/* Data bars (opt-in per numeric column) */
+
+.data-grid td.cell-has-bar {
+  position: relative;
+  z-index: 0;
+}
+
+.cell-bar {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  border-radius: 2px;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.cell-bar-pos {
+  background: color-mix(in srgb, var(--vscode-charts-blue, #3794ff) 22%, transparent);
+}
+
+.cell-bar-neg {
+  background: color-mix(in srgb, var(--vscode-charts-orange, #d18616) 24%, transparent);
+}
+
+.cell-bar-zero {
+  position: absolute;
+  top: 1px;
+  bottom: 1px;
+  width: 1px;
+  background: color-mix(in srgb, var(--vscode-descriptionForeground) 35%, transparent);
+  pointer-events: none;
+  z-index: 0;
+}
+
+.cell-bar-val {
+  position: relative;
+  z-index: 1;
+}
+
+/* Category pills (opt-in per column) */
+
+.data-grid td.cell-has-pill {
+  padding: 3px 7px;
+}
+
+.cat-pill {
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: middle;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  line-height: 1.45;
+  border: 1px solid transparent;
+}
+
+.cat-pill-0 {
+  background: color-mix(in srgb, var(--vscode-charts-blue, #3794ff) 16%, transparent);
+  border-color: color-mix(in srgb, var(--vscode-charts-blue, #3794ff) 28%, transparent);
+  color: color-mix(in srgb, var(--vscode-charts-blue, #3794ff) 78%, var(--vscode-editor-foreground));
+}
+
+.cat-pill-1 {
+  background: color-mix(in srgb, var(--vscode-charts-green, #4ec9b0) 16%, transparent);
+  border-color: color-mix(in srgb, var(--vscode-charts-green, #4ec9b0) 28%, transparent);
+  color: color-mix(in srgb, var(--vscode-charts-green, #4ec9b0) 78%, var(--vscode-editor-foreground));
+}
+
+.cat-pill-2 {
+  background: color-mix(in srgb, var(--vscode-charts-purple, #b180d7) 16%, transparent);
+  border-color: color-mix(in srgb, var(--vscode-charts-purple, #b180d7) 28%, transparent);
+  color: color-mix(in srgb, var(--vscode-charts-purple, #b180d7) 78%, var(--vscode-editor-foreground));
+}
+
+.cat-pill-3 {
+  background: color-mix(in srgb, var(--vscode-charts-orange, #d18616) 16%, transparent);
+  border-color: color-mix(in srgb, var(--vscode-charts-orange, #d18616) 28%, transparent);
+  color: color-mix(in srgb, var(--vscode-charts-orange, #d18616) 78%, var(--vscode-editor-foreground));
+}
+
+.cat-pill-4 {
+  background: color-mix(in srgb, var(--vscode-charts-yellow, #cca700) 16%, transparent);
+  border-color: color-mix(in srgb, var(--vscode-charts-yellow, #cca700) 28%, transparent);
+  color: color-mix(in srgb, var(--vscode-charts-yellow, #cca700) 78%, var(--vscode-editor-foreground));
+}
+
+.cat-pill-5 {
+  background: color-mix(in srgb, var(--vscode-charts-red, #f14c4c) 16%, transparent);
+  border-color: color-mix(in srgb, var(--vscode-charts-red, #f14c4c) 28%, transparent);
+  color: color-mix(in srgb, var(--vscode-charts-red, #f14c4c) 78%, var(--vscode-editor-foreground));
+}
+
+.cat-pill-6 {
+  background: color-mix(in srgb, var(--vscode-terminal-ansiCyan, #29b8db) 16%, transparent);
+  border-color: color-mix(in srgb, var(--vscode-terminal-ansiCyan, #29b8db) 28%, transparent);
+  color: color-mix(in srgb, var(--vscode-terminal-ansiCyan, #29b8db) 78%, var(--vscode-editor-foreground));
+}
+
+.cat-pill-7 {
+  background: color-mix(in srgb, var(--vscode-terminal-ansiMagenta, #d670d6) 16%, transparent);
+  border-color: color-mix(in srgb, var(--vscode-terminal-ansiMagenta, #d670d6) 28%, transparent);
+  color: color-mix(in srgb, var(--vscode-terminal-ansiMagenta, #d670d6) 78%, var(--vscode-editor-foreground));
 }
 
 /* ─── Cell Preview Modal ─── */

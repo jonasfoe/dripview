@@ -1001,4 +1001,33 @@ describe("DripView pure unit tests", () => {
       ".vscodeignore should exclude **/*.mp4 from VSIX builds"
     );
   });
+
+  it("computes compact column widths via fallback and custom text measurer", () => {
+    const { computeColWidth } = env.exports.webviewState;
+    const shortW = computeColWidth(
+      { name: "id", type: "BIGINT" },
+      0,
+      [[1], [42]],
+      380
+    );
+    assert.equal(shortW, 53);
+
+    const medW = computeColWidth(
+      { name: "Peptide Sequence", type: "VARCHAR" },
+      0,
+      [["SATFPRAMEAL"]],
+      380
+    );
+    assert.ok(medW < 150, `Expected compact fallback width, got ${medW}`);
+
+    const measuredW = computeColWidth(
+      { name: "Peptide Sequence", type: "VARCHAR" },
+      0,
+      [["GPGLTLFPDPRGPRAME"]],
+      380,
+      (text, role) =>
+        text.length * (role === "header" ? 6.5 : role === "type" ? 5 : 6)
+    );
+    assert.equal(measuredW, 132);
+  });
 });

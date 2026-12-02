@@ -390,16 +390,40 @@ export function getCellClass(
   return "";
 }
 
+export type ColumnTextMeasurer = (
+  text: string,
+  role: "header" | "type" | "cell"
+) => number;
+
 export function computeColWidth(
   col: ColumnInfo,
   colIdx: number,
   rows: readonly unknown[][],
-  maxWidth: number
+  maxWidth: number,
+  measureText?: ColumnTextMeasurer
 ): number {
+  if (measureText) {
+    const headerW = measureText(col.name || "", "header") + 28;
+    const typeW = measureText((col.type || "").toLowerCase(), "type") + 20;
+    let maxCellPx = 0;
+    for (let i = 0; i < rows.length; i++) {
+      const val = rows[i]?.[colIdx];
+      const raw = val === null || val === undefined ? "NULL" : String(val);
+      const sample = raw.length > 120 ? raw.slice(0, 120) : raw;
+      const w = measureText(sample, "cell");
+      if (w > maxCellPx) {
+        maxCellPx = w;
+        if (maxCellPx + 20 >= maxWidth) break;
+      }
+    }
+    const dataW = maxCellPx + 20;
+    return Math.min(Math.max(Math.ceil(Math.max(headerW, typeW, dataW)), 48), maxWidth);
+  }
+
   const headerWidth = Math.ceil(
     Math.max(
-      (col.name || "").length * 7.8 + 32,
-      (col.type || "").length * 6.4 + 22
+      (col.name || "").length * 6.8 + 26,
+      (col.type || "").length * 5.4 + 20
     )
   );
   let maxDataLen = 0;
@@ -408,8 +432,8 @@ export function computeColWidth(
     const len = val === null || val === undefined ? 4 : String(val).length;
     if (len > maxDataLen) maxDataLen = len;
   }
-  const dataWidth = Math.ceil(maxDataLen * 7.4 + 22);
-  return Math.min(Math.max(headerWidth, dataWidth, 56), maxWidth);
+  const dataWidth = Math.ceil(maxDataLen * 6.4 + 20);
+  return Math.min(Math.max(headerWidth, dataWidth, 48), maxWidth);
 }
 
 export function getClampedSelectionRange(

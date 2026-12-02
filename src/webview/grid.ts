@@ -27,6 +27,7 @@ import {
   isTruncatedSource,
   quoteIdentSql,
   quoteTableSql,
+  type ColumnTextMeasurer,
   type ViewerState,
 } from "./state";
 
@@ -67,6 +68,27 @@ export function createGridController(deps: {
     onRunQuery,
   } = deps;
 
+  let measureCtx: CanvasRenderingContext2D | null | undefined;
+
+  function createGridTextMeasurer(): ColumnTextMeasurer | undefined {
+    if (measureCtx === undefined) {
+      const canvas = document.createElement("canvas");
+      measureCtx = canvas.getContext("2d");
+    }
+    const ctx = measureCtx;
+    if (!ctx) return undefined;
+    const fontFamily = getComputedStyle(els.dataGrid).fontFamily || "sans-serif";
+    return (text, role) => {
+      ctx.font =
+        role === "header"
+          ? `600 12px ${fontFamily}`
+          : role === "type"
+            ? `400 10px ${fontFamily}`
+            : `400 12px ${fontFamily}`;
+      return ctx.measureText(text).width;
+    };
+  }
+
   function updateGridTotalWidth(): void {
     let total = state.layout.currentRowNumWidth;
     for (const w of state.layout.currentColWidths) {
@@ -75,12 +97,22 @@ export function createGridController(deps: {
     els.dataGrid.style.setProperty("--grid-cols-w", `${total}px`);
   }
 
-  function calcColWidth(col: ColumnInfo, colIdx: number): number {
-    return computeColWidth(col, colIdx, state.rows, 380);
+  function calcColWidth(
+    col: ColumnInfo,
+    colIdx: number,
+    measurer?: ColumnTextMeasurer
+  ): number {
+    return computeColWidth(col, colIdx, state.rows, 380, measurer);
   }
 
   function fitColWidth(col: ColumnInfo, colIdx: number): number {
-    return computeColWidth(col, colIdx, state.rows, 720);
+    return computeColWidth(
+      col,
+      colIdx,
+      state.rows,
+      720,
+      createGridTextMeasurer()
+    );
   }
 
   function applyColumnSort(colName: string, nextDir: SortDir | null): void {
@@ -477,7 +509,7 @@ export function createGridController(deps: {
     const maxRowNumDigits = String(
       rowOffset + Math.max(state.rows.length, 1)
     ).length;
-    state.layout.currentRowNumWidth = Math.max(48, maxRowNumDigits * 9 + 26);
+    state.layout.currentRowNumWidth = Math.max(40, maxRowNumDigits * 7.5 + 20);
     els.dataGrid.style.setProperty(
       "--row-num-w",
       `${state.layout.currentRowNumWidth}px`
@@ -487,11 +519,12 @@ export function createGridController(deps: {
       `${state.layout.currentRowNumWidth}px`
     );
 
+    const measurer = createGridTextMeasurer();
     state.layout.currentColWidths = state.columns.map((col, i) => {
       const w =
         state.layout.manualColWidths.get(
           getColWidthKey(state.source, col.name)
-        ) ?? calcColWidth(col, i);
+        ) ?? calcColWidth(col, i, measurer);
       els.dataGrid.style.setProperty(`--col-w-${i}`, `${w}px`);
       return w;
     });

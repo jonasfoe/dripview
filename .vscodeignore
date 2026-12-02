@@ -16,6 +16,7 @@ node_modules/**/README.md
 tsconfig.json
 tsconfig.webview.json
 esbuild.config.js
-media/**
+assets/**
+**/*.mp4
 CLAUDE.md
 .claude/**

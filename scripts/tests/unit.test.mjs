@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
-import { writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { after, before, describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
 import {
   createMockContext,
   loadTestEnv,
@@ -939,6 +940,54 @@ describe("DripView pure unit tests", () => {
     assert.deepEqual(
       clampCopyRange({ minRow: 5, maxRow: -2, minCol: 3, maxCol: 0 }, 3, 2),
       { minRow: 0, maxRow: 2, minCol: 0, maxCol: 1 }
+    );
+  });
+
+  it("keeps required runtime assets packaged and excludes repo-only assets", () => {
+    const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+    const expectedAssets = [
+      "src/webview/style.css",
+      "images/icon.png",
+      "images/screenshot-viewer.png",
+      "images/walkthrough-poster.png",
+      "assets/walkthrough.mp4",
+    ];
+    for (const relPath of expectedAssets) {
+      assert.equal(
+        existsSync(join(repoRoot, relPath)),
+        true,
+        `Expected asset ${relPath} to exist on disk`
+      );
+    }
+
+    const rules = new Set(
+      readFileSync(join(repoRoot, ".vscodeignore"), "utf8")
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter((line) => line.length > 0 && !line.startsWith("#"))
+    );
+
+    for (const forbidden of ["media/**", "media/*", "media/", "media", "images/icon.png"]) {
+      assert.equal(
+        rules.has(forbidden),
+        false,
+        `.vscodeignore must not exclude runtime assets via "${forbidden}"`
+      );
+    }
+    assert.equal(
+      rules.has("!src/webview/style.css"),
+      true,
+      ".vscodeignore should preserve !src/webview/style.css"
+    );
+    assert.equal(
+      rules.has("assets/**"),
+      true,
+      ".vscodeignore should exclude assets/** from VSIX builds"
+    );
+    assert.equal(
+      rules.has("**/*.mp4"),
+      true,
+      ".vscodeignore should exclude **/*.mp4 from VSIX builds"
     );
   });
 });

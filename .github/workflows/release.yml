@@ -109,7 +109,7 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm run build
-      - run: npx vsce package --target ${{ matrix.target }}
+      - run: npx --yes @vscode/vsce package --target ${{ matrix.target }}
 
       - name: Verify required runtime assets and native DuckDB binding in VSIX
         shell: bash

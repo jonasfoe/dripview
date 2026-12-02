@@ -269,7 +269,11 @@
           "properties": {
             "kind": {
               "type": "string",
-              "enum": ["dataFile", "localDb", "remote"],
+              "enum": [
+                "dataFile",
+                "localDb",
+                "remote"
+              ],
               "description": "Kind of source to attach."
             },
             "path": {
@@ -285,7 +289,9 @@
               "description": "Optional catalog/view alias to use in SQL."
             }
           },
-          "required": ["kind"]
+          "required": [
+            "kind"
+          ]
         }
       },
       {
@@ -307,7 +313,9 @@
               "description": "Maximum number of preview rows to return to the model (default 15, max 50)."
             }
           },
-          "required": ["sql"]
+          "required": [
+            "sql"
+          ]
         }
       }
     ],
@@ -325,7 +333,11 @@
       "properties": {
         "dripview.remoteEngine": {
           "type": "string",
-          "enum": ["auto", "duckdb", "native"],
+          "enum": [
+            "auto",
+            "duckdb",
+            "native"
+          ],
           "default": "auto",
           "description": "Engine used for remote database connections (dripdb://): 'auto' tries DuckDB ATTACH and falls back to the connection provider's native driver if unavailable."
         },
@@ -348,7 +360,12 @@
         },
         "dripview.defaultPageSize": {
           "type": "integer",
-          "enum": [100, 500, 1000, 5000],
+          "enum": [
+            100,
+            500,
+            1000,
+            5000
+          ],
           "default": 500,
           "description": "Default number of rows per page when opening a DripView tab."
         },
@@ -371,12 +388,12 @@
     "test:formats": "node --test scripts/tests/formats.test.mjs",
     "test:ai": "node --test scripts/tests/ai.test.mjs",
     "test:session": "node --test scripts/tests/session.test.mjs",
-    "package": "npm run build && vsce package",
-    "package:darwin-arm64": "npm run build && vsce package --target darwin-arm64",
-    "package:darwin-x64": "npm run build && vsce package --target darwin-x64",
-    "package:linux-x64": "npm run build && vsce package --target linux-x64",
-    "package:linux-arm64": "npm run build && vsce package --target linux-arm64",
-    "package:win32-x64": "npm run build && vsce package --target win32-x64",
+    "package": "npm run build && npx --yes @vscode/vsce package",
+    "package:darwin-arm64": "npm run build && npx --yes @vscode/vsce package --target darwin-arm64",
+    "package:darwin-x64": "npm run build && npx --yes @vscode/vsce package --target darwin-x64",
+    "package:linux-x64": "npm run build && npx --yes @vscode/vsce package --target linux-x64",
+    "package:linux-arm64": "npm run build && npx --yes @vscode/vsce package --target linux-arm64",
+    "package:win32-x64": "npm run build && npx --yes @vscode/vsce package --target win32-x64",
     "create-test-db": "bun scripts/create-test-db.ts",
     "vscode:prepublish": "node esbuild.config.js --production"
   },
@@ -393,7 +410,6 @@
     "@codemirror/view": "^6.41.0",
     "@types/node": "^25.5.2",
     "@types/vscode": "^1.100.0",
-    "@vscode/vsce": "^3.3.0",
     "esbuild": "^0.25.0",
     "typescript": "^5.8.0"
   }

@@ -14,6 +14,18 @@ body {
   background: var(--vscode-editor-background);
   overflow: hidden;
   height: 100vh;
+  user-select: none;
+}
+
+input,
+textarea,
+.cm-editor,
+.cm-content,
+.error-banner-text,
+.cell-preview-body,
+#cell-preview-title,
+.diff-grid td {
+  user-select: text;
 }
 
 /* ─── Layout ─── */

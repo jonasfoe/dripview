@@ -195,6 +195,17 @@ export function createSelectionController(deps: {
     });
   }
 
+  function selectAllGridCells(): void {
+    if (state.rows.length === 0 || state.columns.length === 0) return;
+    window.getSelection()?.removeAllRanges();
+    state.selection.anchor = { row: 0, col: 0 };
+    state.selection.focus = {
+      row: state.rows.length - 1,
+      col: state.columns.length - 1,
+    };
+    applySelectionVisuals();
+  }
+
   function bindGridSelection(): void {
     const tbody = els.dataGrid.querySelector("tbody");
     if (!tbody) return;
@@ -204,12 +215,7 @@ export function createSelectionController(deps: {
       if (state.rows.length === 0 || state.columns.length === 0) return;
       ui.closeTransientPopovers();
       els.gridContainer.focus({ preventScroll: true });
-      state.selection.anchor = { row: 0, col: 0 };
-      state.selection.focus = {
-        row: state.rows.length - 1,
-        col: state.columns.length - 1,
-      };
-      applySelectionVisuals();
+      selectAllGridCells();
     });
 
     tbody.addEventListener("mousedown", (e) => {
@@ -222,6 +228,7 @@ export function createSelectionController(deps: {
       ) as HTMLElement | null;
       if (td) {
         me.preventDefault();
+        window.getSelection()?.removeAllRanges();
         els.gridContainer.focus({ preventScroll: true });
         const ri = parseInt(td.getAttribute("data-row") ?? "0", 10);
         const ci = parseInt(td.getAttribute("data-col") ?? "0", 10);
@@ -242,6 +249,7 @@ export function createSelectionController(deps: {
       ) as HTMLElement | null;
       if (rowNumTd && state.columns.length > 0) {
         me.preventDefault();
+        window.getSelection()?.removeAllRanges();
         els.gridContainer.focus({ preventScroll: true });
         const ri = parseInt(rowNumTd.getAttribute("data-row") ?? "0", 10);
         const maxCol = state.columns.length - 1;
@@ -346,17 +354,17 @@ export function createSelectionController(deps: {
     const maxCol = state.columns.length - 1;
     const mod = e.ctrlKey || e.metaKey;
 
-    if (mod && e.key.toLowerCase() === "a") {
+    if (mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "a") {
       e.preventDefault();
-      state.selection.anchor = { row: 0, col: 0 };
-      state.selection.focus = { row: maxRow, col: maxCol };
-      applySelectionVisuals();
+      e.stopPropagation();
+      selectAllGridCells();
       return;
     }
 
-    if (mod && e.key.toLowerCase() === "c") {
+    if (mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "c") {
       if (getSelectionRange()) {
         e.preventDefault();
+        e.stopPropagation();
         copySelectedRange(false);
       }
       return;
@@ -365,6 +373,7 @@ export function createSelectionController(deps: {
     if (e.key === "Enter" || e.key === " ") {
       if (state.selection.focus) {
         e.preventDefault();
+        e.stopPropagation();
         onOpenCellPreview(
           state.selection.focus.row,
           state.selection.focus.col
@@ -400,6 +409,7 @@ export function createSelectionController(deps: {
     }
 
     e.preventDefault();
+    e.stopPropagation();
     if (!state.selection.focus || !state.selection.anchor) {
       state.selection.anchor = { row: 0, col: 0 };
       state.selection.focus = { row: 0, col: 0 };
@@ -428,6 +438,34 @@ export function createSelectionController(deps: {
         ) as HTMLTableRowElement | null);
     const targetCell = targetTr?.cells[state.selection.focus.col + 1];
     targetCell?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  });
+
+  document.addEventListener("keydown", (e) => {
+    const mod = e.ctrlKey || e.metaKey;
+    if (
+      !mod ||
+      e.altKey ||
+      e.shiftKey ||
+      e.key.toLowerCase() !== "a" ||
+      state.activeView !== "table" ||
+      els.cellPreview.style.display !== "none" ||
+      state.rows.length === 0 ||
+      state.columns.length === 0
+    ) {
+      return;
+    }
+    const targetEl = e.target instanceof Element ? e.target : null;
+    if (
+      targetEl?.closest(
+        'input, textarea, select, [contenteditable="true"], .cm-editor, .error-banner-text'
+      )
+    ) {
+      return;
+    }
+    e.preventDefault();
+    e.stopPropagation();
+    els.gridContainer.focus({ preventScroll: true });
+    selectAllGridCells();
   });
 
   return {

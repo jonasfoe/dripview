@@ -555,6 +555,25 @@ export function computeVirtualWindow(
   };
 }
 
+export function computeRowCenterScrollTop(
+  rowIdx: number,
+  totalRows: number,
+  viewportHeight: number,
+  headerHeight = 0,
+  rowHeight = VIRTUAL_ROW_HEIGHT
+): number {
+  if (rowIdx < 0 || totalRows <= 0) return 0;
+  const clampedRow = Math.min(Math.floor(rowIdx), totalRows - 1);
+  const maxScroll = Math.max(
+    0,
+    headerHeight + totalRows * rowHeight - viewportHeight
+  );
+  const desired = Math.round(
+    clampedRow * rowHeight + (headerHeight + rowHeight - viewportHeight) / 2
+  );
+  return Math.max(0, Math.min(desired, maxScroll));
+}
+
 export type ColumnTextMeasurer = (
   text: string,
   role: "header" | "type" | "cell"

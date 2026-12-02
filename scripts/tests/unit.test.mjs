@@ -1141,7 +1141,8 @@ describe("DripView pure unit tests", () => {
     assert.equal(normalizeMaxAutoColWidth(2500), 1200);
     assert.equal(normalizeMaxAutoColWidth(412.9), 412);
 
-    const { computeVirtualWindow } = env.exports.webviewState;
+    const { computeVirtualWindow, computeRowCenterScrollTop } =
+      env.exports.webviewState;
     assert.deepEqual(computeVirtualWindow(120, 0, 540), {
       start: 0,
       end: 120,
@@ -1163,5 +1164,26 @@ describe("DripView pure unit tests", () => {
     assert.equal(endWin.end, 5000);
     assert.equal(endWin.bottomSpacerPx, 0);
     assert.equal(endWin.virtualized, true);
+
+    assert.equal(computeRowCenterScrollTop(0, 347, 540, 44, 27), 0);
+    const albumsRow200Top = computeRowCenterScrollTop(200, 347, 540, 44, 27);
+    assert.ok(albumsRow200Top > 0);
+    const albumsMidWin = computeVirtualWindow(347, albumsRow200Top, 540, 27, 15, 150);
+    assert.equal(albumsMidWin.virtualized, true);
+    assert.ok(
+      200 >= albumsMidWin.start && 200 < albumsMidWin.end,
+      `Expected row 200 inside virtual window [${albumsMidWin.start}, ${albumsMidWin.end})`
+    );
+    const albumsLastTop = computeRowCenterScrollTop(346, 347, 540, 44, 27);
+    const albumsLastWin = computeVirtualWindow(347, albumsLastTop, 540, 27, 15, 150);
+    assert.ok(
+      346 >= albumsLastWin.start && 346 < albumsLastWin.end,
+      `Expected last row 346 inside virtual window [${albumsLastWin.start}, ${albumsLastWin.end})`
+    );
+    assert.equal(
+      albumsLastTop,
+      44 + 347 * 27 - 540,
+      "Expected scrollTop at last row to clamp cleanly to maxScroll"
+    );
   });
 });

@@ -22,6 +22,7 @@ import {
   computeCellBarGeometry,
   computeColWidth,
   computeColumnBarScale,
+  computeRowCenterScrollTop,
   computeVirtualWindow,
   getActiveTable,
   getCategoryColorIndex,
@@ -93,6 +94,7 @@ export function createGridController(deps: {
   let cachedColBarScales: (ColumnBarScale | null)[] = [];
   let cachedRowOffset = 0;
   let scrollRafId: number | null = null;
+  let pendingHighlightScroll = false;
 
   function setHoveredColumn(nextIdx: number | null): void {
     if (nextIdx === hoveredColIdx) return;
@@ -745,12 +747,96 @@ export function createGridController(deps: {
     ) as HTMLTableRowElement | null;
   }
 
+  function scrollHighlightIntoView(): void {
+    if (!state.highlight) {
+      pendingHighlightScroll = false;
+      els.gridContainer.scrollTop = 0;
+      return;
+    }
+    if (
+      els.gridContainer.clientHeight <= 0 ||
+      els.gridContainer.clientWidth <= 0
+    ) {
+      pendingHighlightScroll = true;
+      return;
+    }
+    pendingHighlightScroll = false;
+
+    const highlightRow = state.highlight.row;
+    if (highlightRow !== null && state.rows.length > VIRTUAL_THRESHOLD) {
+      const headerH =
+        (els.dataGrid.querySelector("thead") as HTMLElement | null)
+          ?.offsetHeight ?? 44;
+      const targetTop = computeRowCenterScrollTop(
+        highlightRow,
+        state.rows.length,
+        els.gridContainer.clientHeight,
+        headerH
+      );
+      els.gridContainer.scrollTop = targetTop;
+      if (
+        !renderedWindow.virtualized ||
+        highlightRow < renderedWindow.start ||
+        highlightRow >= renderedWindow.end
+      ) {
+        updateVirtualRows(true);
+        els.gridContainer.scrollTop = targetTop;
+      }
+    }
+
+    const highlightedCell = els.dataGrid.querySelector(
+      "td.cell-highlight"
+    ) as HTMLElement | null;
+    const highlightedRow = els.dataGrid.querySelector(
+      "tr.row-highlight"
+    ) as HTMLElement | null;
+    if (highlightedCell) {
+      if (highlightRow === null) {
+        els.gridContainer.scrollTop = 0;
+      } else if (!renderedWindow.virtualized) {
+        highlightedCell.scrollIntoView({ block: "center", inline: "nearest" });
+      }
+      const visibleWidth = Math.max(
+        0,
+        els.gridContainer.clientWidth - state.layout.currentRowNumWidth
+      );
+      const cellLeft = highlightedCell.offsetLeft;
+      const cellWidth = highlightedCell.offsetWidth;
+      if (cellWidth >= visibleWidth) {
+        els.gridContainer.scrollLeft = Math.max(
+          0,
+          cellLeft - state.layout.currentRowNumWidth - 8
+        );
+      } else {
+        const centered =
+          cellLeft -
+          state.layout.currentRowNumWidth -
+          Math.floor((visibleWidth - cellWidth) / 2);
+        els.gridContainer.scrollLeft = Math.max(0, centered);
+      }
+    } else if (highlightedRow) {
+      if (!renderedWindow.virtualized) {
+        highlightedRow.scrollIntoView({ block: "center" });
+      }
+    } else {
+      els.gridContainer.scrollTop = 0;
+    }
+  }
+
   selection.setEnsureRowVisible(ensureRowVisible);
   els.gridContainer.addEventListener("scroll", scheduleVirtualUpdate, {
     passive: true,
   });
   if (typeof ResizeObserver !== "undefined") {
     const ro = new ResizeObserver(() => {
+      if (
+        pendingHighlightScroll &&
+        state.highlight &&
+        state.activeView === "table"
+      ) {
+        scrollHighlightIntoView();
+        return;
+      }
       if (state.rows.length > VIRTUAL_THRESHOLD) {
         scheduleVirtualUpdate();
       }
@@ -759,6 +845,7 @@ export function createGridController(deps: {
   }
 
   function renderGrid(): void {
+    pendingHighlightScroll = false;
     setHoveredColumn(null);
     selection.resetSelectionVisuals();
 
@@ -846,20 +933,21 @@ export function createGridController(deps: {
     html += "</tr></thead><tbody>";
 
     const highlightRow = state.highlight?.row ?? null;
-    if (highlightRow !== null && state.rows.length > VIRTUAL_THRESHOLD) {
-      els.gridContainer.scrollTop = Math.max(
-        0,
-        highlightRow * VIRTUAL_ROW_HEIGHT -
-          Math.floor(els.gridContainer.clientHeight / 2)
-      );
-    } else if (highlightRow === null) {
-      els.gridContainer.scrollTop = 0;
-    }
+    const viewportHeight = els.gridContainer.clientHeight;
+    const initialScrollTop =
+      highlightRow !== null && state.rows.length > VIRTUAL_THRESHOLD
+        ? computeRowCenterScrollTop(
+            highlightRow,
+            state.rows.length,
+            viewportHeight,
+            44
+          )
+        : 0;
 
     renderedWindow = computeVirtualWindow(
       state.rows.length,
-      els.gridContainer.scrollTop,
-      els.gridContainer.clientHeight
+      initialScrollTop,
+      viewportHeight
     );
     html += renderRowsRangeHtml(
       renderedWindow.start,
@@ -878,38 +966,7 @@ export function createGridController(deps: {
       selection.applySelectionVisuals();
     }
 
-    const highlightedCell = els.dataGrid.querySelector("td.cell-highlight");
-    const highlightedRow = els.dataGrid.querySelector("tr.row-highlight");
-    if (highlightedCell) {
-      if (highlightRow === null) {
-        els.gridContainer.scrollTop = 0;
-      } else {
-        highlightedCell.scrollIntoView({ block: "center", inline: "nearest" });
-      }
-      const cellEl = highlightedCell as HTMLElement;
-      const visibleWidth = Math.max(
-        0,
-        els.gridContainer.clientWidth - state.layout.currentRowNumWidth
-      );
-      const cellLeft = cellEl.offsetLeft;
-      const cellWidth = cellEl.offsetWidth;
-      if (cellWidth >= visibleWidth) {
-        els.gridContainer.scrollLeft = Math.max(
-          0,
-          cellLeft - state.layout.currentRowNumWidth - 8
-        );
-      } else {
-        const centered =
-          cellLeft -
-          state.layout.currentRowNumWidth -
-          Math.floor((visibleWidth - cellWidth) / 2);
-        els.gridContainer.scrollLeft = Math.max(0, centered);
-      }
-    } else if (highlightedRow) {
-      highlightedRow.scrollIntoView({ block: "center" });
-    } else {
-      els.gridContainer.scrollTop = 0;
-    }
+    scrollHighlightIntoView();
   }
 
   function renderStatusBar(): void {

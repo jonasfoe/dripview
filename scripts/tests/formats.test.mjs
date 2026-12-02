@@ -1,0 +1,573 @@
+import assert from "node:assert/strict";
+import { copyFileSync, existsSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { after, before, describe, it } from "node:test";
+import { gzipSync } from "node:zlib";
+import { DuckDBInstance } from "@duckdb/node-api";
+import { REPO_ROOT, loadTestEnv, writeMinimalXlsx } from "./harness.mjs";
+
+let env;
+
+before(async () => {
+  env = await loadTestEnv();
+});
+
+after(() => {
+  env?.dispose();
+});
+
+describe("DripView format engines and DuckDBProvider", () => {
+  it("queries sample.parquet and runs file_row_number + EXCLUDE SQL", async () => {
+    const { DuckDBProvider } = env.exports;
+    const sampleParquet = join(REPO_ROOT, "test", "sample.parquet");
+    const provider = new DuckDBProvider(sampleParquet);
+    try {
+      await provider.connect();
+      const schema = await provider.getSchema();
+      assert.ok(
+        schema.tables.some((t) => t.name === "data"),
+        "Parquet should expose 'data' view"
+      );
+      const table = schema.tables.find((t) => t.name === "data");
+      assert.ok(table.rowCount > 0, "Parquet rowCount should be > 0");
+      const res = await provider.getTableData("data", 0);
+      assert.ok(res.rows.length > 0, "Parquet getTableData should return rows");
+      const firstCol = table.columns[0].name;
+      const quotedCol = `"${firstCol.replace(/"/g, '""')}"`;
+      const escapedSample = sampleParquet.replace(/'/g, "''");
+      const commentSql =
+        `-- Note: test comment + file_row_number + EXCLUDE\n` +
+        `SELECT file_row_number AS _row, ${quotedCol}, * EXCLUDE (${quotedCol}, file_row_number)\n` +
+        `FROM read_parquet('${escapedSample}', file_row_number = true)\n` +
+        `WHERE file_row_number IN (0, 2);`;
+      const sqlRes = await provider.runQuery(commentSql);
+      assert.equal(sqlRes.rows.length, 2);
+      assert.equal(sqlRes.columns[0].name, "_row");
+      assert.equal(sqlRes.columns[1].name, firstCol);
+    } finally {
+      provider.dispose();
+    }
+  });
+
+  it("queries sample.csv", async () => {
+    const { DuckDBProvider } = env.exports;
+    const provider = new DuckDBProvider(
+      join(REPO_ROOT, "test", "sample.csv")
+    );
+    try {
+      await provider.connect();
+      const schema = await provider.getSchema();
+      const table = schema.tables.find((t) => t.name === "data");
+      assert.ok(table && table.rowCount > 0);
+      const res = await provider.getTableData("data", 0);
+      assert.ok(res.rows.length > 0);
+    } finally {
+      provider.dispose();
+    }
+  });
+
+  it("queries TSV, csv.gz, tsv.gz (+ QUALIFY), jsonl.gz, and ndjson", async () => {
+    const { DuckDBProvider } = env.exports;
+
+    const tsvPath = join(env.workDir, "sample.tsv");
+    writeFileSync(
+      tsvPath,
+      "id\tname\tscore\n1\talice\t99.5\n2\tbob\t87.0\n",
+      "utf8"
+    );
+    const tsvProvider = new DuckDBProvider(tsvPath);
+    try {
+      await tsvProvider.connect();
+      const schema = await tsvProvider.getSchema();
+      const table = schema.tables.find((t) => t.name === "data");
+      assert.ok(table);
+      assert.equal(table.rowCount, 2);
+      assert.deepEqual(
+        table.columns.map((c) => c.name),
+        ["id", "name", "score"]
+      );
+      const res = await tsvProvider.getTableData("data", 0);
+      assert.equal(res.rows[0][1], "alice");
+    } finally {
+      tsvProvider.dispose();
+    }
+
+    const csvGzPath = join(env.workDir, "sample.csv.gz");
+    writeFileSync(
+      csvGzPath,
+      gzipSync(
+        Buffer.from("id,name,score\n1,alice,99.5\n2,bob,87.0\n", "utf8")
+      )
+    );
+    const csvGzProvider = new DuckDBProvider(csvGzPath);
+    try {
+      await csvGzProvider.connect();
+      const csvGzSchema = await csvGzProvider.getSchema();
+      assert.equal(csvGzSchema.tables.find((t) => t.name === "data")?.rowCount, 2);
+      const csvGzData = await csvGzProvider.getTableData("data", 0);
+      assert.equal(csvGzData.rows[1][1], "bob");
+    } finally {
+      csvGzProvider.dispose();
+    }
+
+    const tsvGzPath = join(env.workDir, "sample.tsv.gz");
+    writeFileSync(
+      tsvGzPath,
+      gzipSync(Buffer.from("id\tcity\n10\tberlin\n20\tparis\n", "utf8"))
+    );
+    const tsvGzProvider = new DuckDBProvider(tsvGzPath);
+    try {
+      await tsvGzProvider.connect();
+      const tsvGzSchema = await tsvGzProvider.getSchema();
+      assert.equal(tsvGzSchema.tables.find((t) => t.name === "data")?.rowCount, 2);
+      const escapedTsvGz = tsvGzPath.replace(/'/g, "''");
+      const qualifyGz = await tsvGzProvider.runQuery(
+        `SELECT row_number() OVER () - 1 AS _row, "city", * EXCLUDE ("city") FROM read_csv_auto('${escapedTsvGz}', delim = '\\t') QUALIFY _row IN (0);`
+      );
+      assert.equal(qualifyGz.rows.length, 1);
+      assert.equal(qualifyGz.rows[0][1], "berlin");
+    } finally {
+      tsvGzProvider.dispose();
+    }
+
+    const jsonlGzPath = join(env.workDir, "sample.jsonl.gz");
+    writeFileSync(
+      jsonlGzPath,
+      gzipSync(
+        Buffer.from(
+          '{"id":1,"city":"berlin"}\n{"id":2,"city":"paris"}\n',
+          "utf8"
+        )
+      )
+    );
+    const jsonlGzProvider = new DuckDBProvider(jsonlGzPath);
+    try {
+      await jsonlGzProvider.connect();
+      const jsonlGzSchema = await jsonlGzProvider.getSchema();
+      assert.equal(
+        jsonlGzSchema.tables.find((t) => t.name === "data")?.rowCount,
+        2
+      );
+      const jsonlGzData = await jsonlGzProvider.getTableData("data", 0);
+      assert.equal(jsonlGzData.rows[0][1], "berlin");
+    } finally {
+      jsonlGzProvider.dispose();
+    }
+
+    const ndjsonPath = join(env.workDir, "sample.ndjson");
+    writeFileSync(
+      ndjsonPath,
+      '{"id":1,"tag":"alpha"}\n{"id":2,"tag":"beta"}\n',
+      "utf8"
+    );
+    const ndjsonProvider = new DuckDBProvider(ndjsonPath);
+    try {
+      await ndjsonProvider.connect();
+      const ndjsonData = await ndjsonProvider.getTableData("data", 0);
+      assert.equal(ndjsonData.rows[1][1], "beta");
+    } finally {
+      ndjsonProvider.dispose();
+    }
+  });
+
+  it("supports multi-schema DuckDB, BigInt/VARIANT/BLOB, streaming cap, .db sniffing, and idle-close reconnect", async () => {
+    const { DuckDBProvider, isSqliteFile, quoteTableRef } = env.exports;
+    const dbPath = join(env.workDir, "sample.duckdb");
+    {
+      const inst = await DuckDBInstance.create(dbPath);
+      const conn = await inst.connect();
+      await conn.run(
+        "CREATE TABLE users (id INTEGER, name VARCHAR); INSERT INTO users VALUES (1, 'Alice'), (2, 'Bob');"
+      );
+      await conn.run(
+        "CREATE TABLE items (sku VARCHAR, qty INTEGER); INSERT INTO items VALUES ('A-1', 10);"
+      );
+      await conn.run(
+        "CREATE TABLE variant_items (id INTEGER, payload VARIANT); INSERT INTO variant_items VALUES (1, 'hello'::VARIANT), (2, 42::VARIANT), (3, {'city':'Berlin'}::VARIANT);"
+      );
+      await conn.run(
+        "CREATE SCHEMA analytics; CREATE TABLE analytics.events (id INTEGER, label VARCHAR); INSERT INTO analytics.events VALUES (1, 'click'), (2, 'view');"
+      );
+      conn.disconnectSync();
+      inst.closeSync();
+    }
+
+    const provider = new DuckDBProvider(dbPath);
+    try {
+      await provider.connect();
+      const schema = await provider.getSchema();
+      assert.deepEqual(
+        schema.tables.map((t) => t.name),
+        ["items", "users", "variant_items", "analytics.events"]
+      );
+      const analyticsEntry = schema.tables.find(
+        (t) => t.name === "analytics.events"
+      );
+      assert.equal(analyticsEntry?.schema, "analytics");
+      assert.equal(analyticsEntry?.tableName, "events");
+      assert.equal(analyticsEntry?.rowCount, 2);
+      assert.equal(
+        quoteTableRef("analytics.events", schema.tables),
+        '"analytics"."events"'
+      );
+      assert.equal(quoteTableRef("users", schema.tables), '"users"');
+
+      const analyticsData = await provider.getTableData("analytics.events", 0);
+      assert.equal(analyticsData.totalRows, 2);
+      assert.equal(analyticsData.rows[1][1], "view");
+      const variantRes = await provider.getTableData("variant_items", 0);
+      assert.equal(variantRes.totalRows, 3);
+      assert.equal(variantRes.rows.length, 3);
+      const usersRes = await provider.getTableData("users", 0);
+      assert.equal(usersRes.totalRows, 2);
+
+      const qualifyRes = await provider.runQuery(
+        'SELECT row_number() OVER () - 1 AS _row, "name", * EXCLUDE ("name") FROM "users" QUALIFY _row IN (0, 1);'
+      );
+      assert.equal(qualifyRes.rows.length, 2);
+      assert.equal(qualifyRes.columns[0].name, "_row");
+      assert.equal(qualifyRes.columns[1].name, "name");
+
+      const nestedRes = await provider.runQuery(`
+        SELECT
+          {a: 1::BIGINT, b: [10::BIGINT, 20::BIGINT], c: {nested: 9007199254740993::BIGINT}} AS s,
+          [1::BIGINT, 2::BIGINT] AS l,
+          MAP {1::BIGINT: 'one', 2::BIGINT: 'two'} AS m,
+          '\\xDE\\xAD\\xBE\\xEF'::BLOB AS b,
+          INTERVAL 3 DAYS AS iv,
+          {city: 'Berlin', n: 42::BIGINT}::VARIANT AS v
+      `);
+      const nestedRow = nestedRes.rows[0];
+      assert.ok(nestedRow.every((cell) => cell !== "[object Object]"));
+      assert.deepEqual(JSON.parse(nestedRow[0]), {
+        a: 1,
+        b: [10, 20],
+        c: { nested: "9007199254740993" },
+      });
+      assert.deepEqual(JSON.parse(nestedRow[1]), [1, 2]);
+      assert.deepEqual(JSON.parse(nestedRow[2]), [
+        { key: 1, value: "one" },
+        { key: 2, value: "two" },
+      ]);
+      assert.equal(nestedRow[3], "\\xdeadbeef");
+      assert.equal(JSON.parse(nestedRow[4]).days, 3);
+      assert.deepEqual(JSON.parse(nestedRow[5]), { city: "Berlin", n: 42 });
+
+      const cappedRes = await provider.runQuery(
+        "SELECT i FROM range(500) t(i)",
+        150
+      );
+      assert.equal(cappedRes.rows.length, 150);
+      assert.equal(cappedRes.totalRows, 150);
+      assert.equal(cappedRes.truncated, true);
+      const followUpRes = await provider.runQuery(
+        "SELECT i FROM range(10) t(i)",
+        150
+      );
+      assert.equal(followUpRes.rows.length, 10);
+      assert.equal(followUpRes.totalRows, 10);
+      assert.equal(followUpRes.truncated, false);
+    } finally {
+      provider.dispose();
+    }
+
+    const duckdbCopy = join(env.workDir, "duck.db");
+    copyFileSync(dbPath, duckdbCopy);
+    assert.equal(isSqliteFile(duckdbCopy), false);
+
+    const idleProvider = new DuckDBProvider(dbPath);
+    try {
+      await idleProvider.connect();
+      assert.equal(idleProvider.isConnectionOpen(), true);
+      await new Promise((resolve) => setTimeout(resolve, 1250));
+      assert.equal(idleProvider.isConnectionOpen(), false);
+      const reconnectedRes = await idleProvider.getTableData("users", 0);
+      assert.equal(reconnectedRes.totalRows, 2);
+      assert.equal(idleProvider.isConnectionOpen(), true);
+    } finally {
+      idleProvider.dispose();
+    }
+  });
+
+  it("queries Chinook SQLite when fixture and sqlite extension are available", async (t) => {
+    const { DuckDBProvider } = env.exports;
+    const chinookSqlite = join(
+      REPO_ROOT,
+      "..",
+      "testdata",
+      "chinook",
+      "chinook.sqlite"
+    );
+    if (!existsSync(chinookSqlite)) {
+      t.skip("external ../testdata/chinook/chinook.sqlite not present");
+      return;
+    }
+    const sqliteProvider = new DuckDBProvider(chinookSqlite);
+    try {
+      await sqliteProvider.connect();
+      const schema = await sqliteProvider.getSchema();
+      const cust = schema.tables.find((tbl) => tbl.name === "Customer");
+      assert.ok(cust && cust.rowCount === 59);
+      const rows = await sqliteProvider.getTableData("Customer", 0);
+      assert.ok(rows.rows.length > 0);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes("Failed to load DuckDB 'sqlite' extension")) {
+        t.skip(`sqlite extension unavailable offline: ${msg}`);
+        return;
+      }
+      throw err;
+    } finally {
+      sqliteProvider.dispose();
+    }
+  });
+
+  it("queries synthetic and Chinook XLSX workbooks when excel extension is available", async (t) => {
+    const { DuckDBProvider, readXlsxSheetNames } = env.exports;
+    const synthXlsx = join(env.workDir, "synthetic.xlsx");
+    writeMinimalXlsx(synthXlsx);
+
+    const synthXlsxProvider = new DuckDBProvider(synthXlsx);
+    try {
+      await synthXlsxProvider.connect();
+      const synthSchema = await synthXlsxProvider.getSchema();
+      assert.deepEqual(
+        synthSchema.tables.map((tbl) => tbl.name),
+        ["Users", "Orders"]
+      );
+      const usersData = await synthXlsxProvider.getTableData("Users", 0);
+      assert.equal(usersData.totalRows, 1);
+      assert.equal(usersData.rows[0][1], "Alice");
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes("Failed to load DuckDB 'excel' extension")) {
+        t.skip(`excel extension unavailable offline: ${msg}`);
+        return;
+      }
+      throw err;
+    } finally {
+      synthXlsxProvider.dispose();
+    }
+
+    const chinookXlsx = join(
+      REPO_ROOT,
+      "..",
+      "testdata",
+      "chinook",
+      "chinook.xlsx"
+    );
+    if (existsSync(chinookXlsx)) {
+      const sheets = readXlsxSheetNames(chinookXlsx);
+      assert.ok(
+        sheets.includes("Artist") &&
+          sheets.includes("Customer") &&
+          sheets.length === 11
+      );
+      const xlsxProvider = new DuckDBProvider(chinookXlsx);
+      try {
+        await xlsxProvider.connect();
+        const schema = await xlsxProvider.getSchema();
+        assert.equal(schema.tables.length, 11);
+        assert.ok(
+          schema.tables.every(
+            (tbl) => tbl.rowCount === -1 && tbl.columns.length === 0
+          )
+        );
+        const invoiceData = await xlsxProvider.getTableData("Invoice", 0);
+        assert.ok(
+          invoiceData.totalRows === 412 && invoiceData.rows.length > 0
+        );
+        const refreshedSchema = await xlsxProvider.getSchema();
+        const invEntry = refreshedSchema.tables.find(
+          (tbl) => tbl.name === "Invoice"
+        );
+        assert.ok(
+          invEntry && invEntry.rowCount === 412 && invEntry.columns.length > 0
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (msg.includes("Failed to load DuckDB 'excel' extension")) {
+          t.skip(`chinook excel extension unavailable offline: ${msg}`);
+          return;
+        }
+        throw err;
+      } finally {
+        xlsxProvider.dispose();
+      }
+    }
+  });
+
+  it("reads Arrow IPC files when nanoarrow extension is available", async (t) => {
+    const { DuckDBProvider } = env.exports;
+    const arrowPath = join(env.workDir, "sample.arrow");
+    const inst = await DuckDBInstance.create();
+    const conn = await inst.connect();
+    try {
+      try {
+        await conn.run("LOAD nanoarrow");
+      } catch {
+        await conn.run("INSTALL nanoarrow FROM community");
+        await conn.run("LOAD nanoarrow");
+      }
+      const escaped = arrowPath.replace(/'/g, "''");
+      await conn.run(
+        `COPY (SELECT 1 AS id, 'hello' AS msg UNION ALL SELECT 2, 'arrow') TO '${escaped}' (FORMAT ARROW)`
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      t.skip(`nanoarrow unavailable offline: ${msg}`);
+      return;
+    } finally {
+      conn.disconnectSync();
+      inst.closeSync();
+    }
+
+    const provider = new DuckDBProvider(arrowPath);
+    try {
+      await provider.connect();
+      const schema = await provider.getSchema();
+      const table = schema.tables.find((tbl) => tbl.name === "data");
+      assert.ok(table && table.rowCount === 2);
+      const res = await provider.getTableData("data", 0);
+      assert.equal(res.rows[1][1], "arrow");
+    } finally {
+      provider.dispose();
+    }
+  });
+
+  it("supports multi-database and file attach with alias disambiguation and idle-close replay", async () => {
+    const { DuckDBProvider, quoteTableRef } = env.exports;
+    const primaryDb = join(env.workDir, "primary.duckdb");
+    const secondaryDb = join(env.workDir, "two.duckdb");
+    const extraCsv = join(env.workDir, "extra.csv");
+    writeFileSync(extraCsv, "id,tag\n1,vip\n", "utf8");
+
+    for (const [dbFile, setupSql] of [
+      [primaryDb, "CREATE TABLE t1 (id INTEGER); INSERT INTO t1 VALUES (1);"],
+      [
+        secondaryDb,
+        "CREATE TABLE t2 (id INTEGER, name VARCHAR); INSERT INTO t2 VALUES (1, 'alice'); CREATE SCHEMA s2; CREATE TABLE s2.t3 (x INTEGER); INSERT INTO s2.t3 VALUES (99);",
+      ],
+    ]) {
+      const inst = await DuckDBInstance.create(dbFile);
+      const conn = await inst.connect();
+      await conn.run(setupSql);
+      conn.disconnectSync();
+      inst.closeSync();
+    }
+
+    const attachProvider = new DuckDBProvider(primaryDb);
+    try {
+      await attachProvider.connect();
+      await attachProvider.attachDatabase(secondaryDb, "two");
+      await attachProvider.attachFile(extraCsv, "extra");
+      const collidingAlias = await attachProvider.attachDatabase(
+        secondaryDb,
+        "primary"
+      );
+      assert.equal(collidingAlias, "primary_2");
+
+      const attachedSchema = await attachProvider.getSchema();
+      assert.ok(attachedSchema.tables.some((t) => t.name === "t1"));
+      assert.ok(
+        attachedSchema.tables.some(
+          (t) => t.name === "two.t2" && t.catalog === "two"
+        )
+      );
+      const s2t3 = attachedSchema.tables.find((t) => t.name === "two.s2.t3");
+      assert.ok(
+        s2t3 &&
+          s2t3.catalog === "two" &&
+          s2t3.schema === "s2" &&
+          s2t3.tableName === "t3"
+      );
+      const extraEntry = attachedSchema.tables.find((t) => t.name === "extra");
+      assert.ok(extraEntry && extraEntry.catalog === "temp");
+      assert.equal(
+        quoteTableRef("two.s2.t3", attachedSchema.tables),
+        '"two"."s2"."t3"'
+      );
+      assert.equal(
+        quoteTableRef("extra", attachedSchema.tables),
+        '"temp"."main"."extra"'
+      );
+
+      const s2Res = await attachProvider.getTableData("two.s2.t3", 0);
+      assert.equal(s2Res.rows[0][0], 99);
+
+      const joinRes = await attachProvider.runQuery(
+        "SELECT t1.id, two.t2.name, extra.tag FROM t1 JOIN two.t2 ON t1.id = two.t2.id JOIN temp.main.extra ON t1.id = extra.id"
+      );
+      assert.deepEqual(joinRes.rows, [[1, "alice", "vip"]]);
+
+      await new Promise((resolve) => setTimeout(resolve, 1250));
+      assert.equal(attachProvider.isConnectionOpen(), false);
+      const afterReplay = await attachProvider.getTableData("two.s2.t3", 0);
+      assert.equal(afterReplay.rows[0][0], 99);
+      const afterJoin = await attachProvider.runQuery(
+        "SELECT extra.tag FROM temp.main.extra"
+      );
+      assert.deepEqual(afterJoin.rows, [["vip"]]);
+    } finally {
+      attachProvider.dispose();
+    }
+  });
+
+  it("uses lazy schema estimates for multi-object DuckDB files and caches opened view counts", async () => {
+    const { DuckDBProvider } = env.exports;
+    const lazyDbPath = join(env.workDir, "lazy_schema.duckdb");
+    {
+      const inst = await DuckDBInstance.create(lazyDbPath);
+      const conn = await inst.connect();
+      await conn.run(
+        "CREATE TABLE t_alpha AS SELECT i AS id FROM range(1, 151) t(i); CREATE TABLE t_beta (x INT); INSERT INTO t_beta VALUES (10), (20); CREATE VIEW v_gamma AS SELECT * FROM t_beta;"
+      );
+      conn.disconnectSync();
+      inst.closeSync();
+    }
+    const lazyProvider = new DuckDBProvider(lazyDbPath);
+    try {
+      await lazyProvider.connect();
+      const lazySchema = await lazyProvider.getSchema({ lazyCounts: true });
+      const tAlpha = lazySchema.tables.find((t) => t.name === "t_alpha");
+      const tBeta = lazySchema.tables.find((t) => t.name === "t_beta");
+      const vGamma = lazySchema.tables.find((t) => t.name === "v_gamma");
+      assert.equal(tAlpha?.rowCount, 150);
+      assert.equal(tAlpha?.rowCountEstimated, true);
+      assert.equal(tBeta?.rowCount, 2);
+      assert.equal(vGamma?.rowCount, -1);
+
+      const page0Small = await lazyProvider.getTableData(
+        "t_beta",
+        0,
+        undefined,
+        undefined,
+        undefined,
+        100
+      );
+      assert.equal(page0Small.hasMore, false);
+      assert.equal(page0Small.totalRows, 2);
+      assert.equal(page0Small.totalRowsEstimated, false);
+
+      const viewPage0 = await lazyProvider.getTableData(
+        "v_gamma",
+        0,
+        undefined,
+        undefined,
+        undefined,
+        100
+      );
+      assert.equal(viewPage0.hasMore, false);
+      assert.equal(viewPage0.totalRows, 2);
+      const refreshedLazySchema = await lazyProvider.getSchema({
+        lazyCounts: true,
+      });
+      assert.equal(
+        refreshedLazySchema.tables.find((t) => t.name === "v_gamma")?.rowCount,
+        2
+      );
+    } finally {
+      lazyProvider.dispose();
+    }
+  });
+});

@@ -1,0 +1,241 @@
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+import type { DuckDBConnection } from "@duckdb/node-api";
+import type { RemoteConnectionParams } from "./dataProvider";
+import {
+  attachRemoteWithSecret,
+  ensureDuckDBExtension,
+  type DuckDBExtensionName,
+} from "./duckdbExtensions";
+import {
+  buildSqliteImmutableUri,
+  escapeSqlLiteral,
+  isArrowFile,
+  isSqliteLockError,
+  isUncPath,
+  isXlsxFile,
+  quoteIdent,
+  readerFn,
+} from "./duckdbFormats";
+
+export type AttachedSource =
+  | { kind: "file"; filePath: string; alias: string; useTempView: boolean }
+  | { kind: "xlsx"; filePath: string; alias: string; sheets: string[] }
+  | { kind: "duckdb"; filePath: string; alias: string }
+  | { kind: "sqlite"; filePath: string; alias: string }
+  | { kind: "mysql" | "postgres"; params: RemoteConnectionParams; alias: string };
+
+export type SqliteAttachMode = "direct" | "immutable" | "snapshot";
+
+export async function attachPrimarySqlite(
+  conn: DuckDBConnection,
+  filePath: string,
+  currentMode: SqliteAttachMode | null
+): Promise<{ mode: SqliteAttachMode; tempDir: string | null }> {
+  const probeSql =
+    "SELECT table_name FROM information_schema.tables WHERE table_catalog = current_database() LIMIT 1";
+  const skipDirect =
+    isUncPath(filePath) ||
+    currentMode === "immutable" ||
+    currentMode === "snapshot";
+
+  if (!skipDirect) {
+    const escaped = escapeSqlLiteral(filePath);
+    try {
+      await conn.run(
+        `ATTACH '${escaped}' AS sqlite_db (TYPE sqlite, READ_ONLY, BUSY_TIMEOUT 250)`
+      );
+      await conn.run("USE sqlite_db");
+      await conn.runAndReadAll(probeSql);
+      return { mode: "direct", tempDir: null };
+    } catch (err: unknown) {
+      if (!isSqliteLockError(err)) {
+        throw err;
+      }
+      try {
+        await conn.run("USE memory");
+        await conn.run("DETACH IF EXISTS sqlite_db");
+      } catch {
+        /* ignore cleanup */
+      }
+    }
+  }
+
+  // Tier 2: retry via UNC-safe read-only immutable SQLite URI
+  if (currentMode !== "snapshot") {
+    const immutableUri = escapeSqlLiteral(buildSqliteImmutableUri(filePath));
+    try {
+      await conn.run(
+        `ATTACH '${immutableUri}' AS sqlite_db (TYPE sqlite, READ_ONLY)`
+      );
+      await conn.run("USE sqlite_db");
+      await conn.runAndReadAll(probeSql);
+      return { mode: "immutable", tempDir: null };
+    } catch {
+      try {
+        await conn.run("USE memory");
+        await conn.run("DETACH IF EXISTS sqlite_db");
+      } catch {
+        /* ignore cleanup */
+      }
+    }
+  }
+
+  // Tier 3: copy to a local OS temp dir (bypasses cross-FS/9P UNC locks like \\wsl.localhost)
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "dripview-sqlite-"));
+  const baseName = path.basename(filePath) || "database.sqlite";
+  const localDb = path.join(tmpDir, baseName);
+  fs.copyFileSync(filePath, localDb);
+  const walSrc = `${filePath}-wal`;
+  if (fs.existsSync(walSrc)) {
+    try {
+      fs.copyFileSync(walSrc, `${localDb}-wal`);
+    } catch {
+      /* optional wal copy */
+    }
+  }
+  const escapedLocal = escapeSqlLiteral(localDb);
+  await conn.run(
+    `ATTACH '${escapedLocal}' AS sqlite_db (TYPE sqlite, READ_ONLY)`
+  );
+  await conn.run("USE sqlite_db");
+  await conn.runAndReadAll(probeSql);
+  return { mode: "snapshot", tempDir: tmpDir };
+}
+
+export async function loadXlsxTableOrFallback(
+  conn: DuckDBConnection,
+  filePath: string,
+  tableName: string,
+  sheetName?: string
+): Promise<void> {
+  const escaped = escapeSqlLiteral(filePath);
+  const sheetClause = sheetName
+    ? `, sheet = '${escapeSqlLiteral(sheetName)}'`
+    : "";
+  try {
+    await conn.run(
+      `CREATE OR REPLACE TABLE ${quoteIdent(tableName)} AS SELECT * FROM read_xlsx('${escaped}'${sheetClause}, empty_as_varchar = true)`
+    );
+  } catch {
+    await conn.run(
+      `CREATE OR REPLACE TABLE ${quoteIdent(tableName)} AS SELECT * FROM read_xlsx('${escaped}'${sheetClause}, all_varchar = true)`
+    );
+  }
+}
+
+export async function applyAttachedSource(
+  conn: DuckDBConnection,
+  src: AttachedSource,
+  opts: {
+    isRemotePrimary: boolean;
+    loadedExtensions: Set<DuckDBExtensionName>;
+  }
+): Promise<void> {
+  switch (src.kind) {
+    case "file": {
+      if (isArrowFile(src.filePath)) {
+        await ensureDuckDBExtension(conn, opts.loadedExtensions, "nanoarrow");
+      }
+      if (isXlsxFile(src.filePath)) {
+        await ensureDuckDBExtension(conn, opts.loadedExtensions, "excel");
+      }
+      const escaped = escapeSqlLiteral(src.filePath);
+      const targetView = src.useTempView
+        ? `CREATE OR REPLACE TEMP VIEW ${quoteIdent(src.alias)}`
+        : opts.isRemotePrimary
+          ? `CREATE OR REPLACE VIEW memory.main.${quoteIdent(src.alias)}`
+          : `CREATE OR REPLACE VIEW ${quoteIdent(src.alias)}`;
+      await conn.run(
+        `${targetView} AS SELECT * FROM ${readerFn(src.filePath)}('${escaped}')`
+      );
+      break;
+    }
+    case "xlsx": {
+      await ensureDuckDBExtension(conn, opts.loadedExtensions, "excel");
+      const qAlias = quoteIdent(src.alias);
+      const escaped = escapeSqlLiteral(src.filePath);
+      await conn.run(`ATTACH ':memory:' AS ${qAlias}`);
+      let loadedCount = 0;
+      let lastErr: unknown;
+      for (const sheet of src.sheets) {
+        const qView = `${qAlias}.${quoteIdent(sheet)}`;
+        const escSheet = escapeSqlLiteral(sheet);
+        try {
+          try {
+            await conn.run(
+              `CREATE OR REPLACE VIEW ${qView} AS SELECT * FROM read_xlsx('${escaped}', sheet = '${escSheet}', empty_as_varchar = true)`
+            );
+          } catch {
+            await conn.run(
+              `CREATE OR REPLACE VIEW ${qView} AS SELECT * FROM read_xlsx('${escaped}', sheet = '${escSheet}', all_varchar = true)`
+            );
+          }
+          loadedCount++;
+        } catch (err: unknown) {
+          lastErr = err;
+        }
+      }
+      if (loadedCount === 0) {
+        try {
+          await conn.run(`DETACH IF EXISTS ${qAlias}`);
+        } catch {
+          /* ignore cleanup */
+        }
+        throw lastErr instanceof Error
+          ? lastErr
+          : new Error(`Failed to load sheets from '${src.filePath}'.`);
+      }
+      break;
+    }
+    case "duckdb": {
+      const escaped = escapeSqlLiteral(src.filePath);
+      await conn.run(
+        `ATTACH '${escaped}' AS ${quoteIdent(src.alias)} (READ_ONLY)`
+      );
+      break;
+    }
+    case "sqlite": {
+      await ensureDuckDBExtension(conn, opts.loadedExtensions, "sqlite");
+      const qAlias = quoteIdent(src.alias);
+      if (!isUncPath(src.filePath)) {
+        try {
+          await conn.run(
+            `ATTACH '${escapeSqlLiteral(src.filePath)}' AS ${qAlias} (TYPE sqlite, READ_ONLY, BUSY_TIMEOUT 250)`
+          );
+          return;
+        } catch (err: unknown) {
+          if (!isSqliteLockError(err)) {
+            throw err;
+          }
+          try {
+            await conn.run(`DETACH IF EXISTS ${qAlias}`);
+          } catch {
+            /* ignore cleanup */
+          }
+        }
+      }
+      const immutableUri = escapeSqlLiteral(
+        buildSqliteImmutableUri(src.filePath)
+      );
+      await conn.run(
+        `ATTACH '${immutableUri}' AS ${qAlias} (TYPE sqlite, READ_ONLY)`
+      );
+      break;
+    }
+    case "mysql":
+    case "postgres": {
+      const secretPrefix =
+        src.kind === "postgres" ? "__dripview_pg_" : "__dripview_mysql_";
+      await attachRemoteWithSecret(
+        conn,
+        src.params,
+        src.alias,
+        `${secretPrefix}${src.alias}`,
+        opts.loadedExtensions
+      );
+      break;
+    }
+  }
+}

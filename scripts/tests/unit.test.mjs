@@ -1,0 +1,944 @@
+import assert from "node:assert/strict";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { after, before, describe, it } from "node:test";
+import {
+  createMockContext,
+  loadTestEnv,
+  writeMinimalXlsx,
+} from "./harness.mjs";
+
+let env;
+
+before(async () => {
+  env = await loadTestEnv();
+});
+
+after(() => {
+  env?.dispose();
+});
+
+describe("DripView pure unit tests", () => {
+  it("truncates oversized grid cells without mutating input", () => {
+    const { MAX_GRID_CELL_CHARS, truncatePageRows } = env.exports;
+    const longStr = "x".repeat(MAX_GRID_CELL_CHARS + 50);
+    const input = [["short", longStr]];
+    const { rows, truncatedCells } = truncatePageRows(input);
+    assert.equal(rows[0][0], "short");
+    assert.equal(rows[0][1].length, MAX_GRID_CELL_CHARS + 1);
+    assert.ok(rows[0][1].endsWith("…"));
+    assert.deepEqual(truncatedCells, [[0, 1]]);
+    assert.equal(input[0][1], longStr);
+  });
+
+  it("manages SessionRegistry tab reuse, key normalization, and Chat focus preservation", () => {
+    const { SessionRegistry, uriSessionKey, ai } = env.exports;
+    const registry = new SessionRegistry();
+    const uri1 = {
+      scheme: "file",
+      fsPath: "/tmp/example.parquet",
+      toString: () => "file:///tmp/example.parquet",
+    };
+    const uriDotDot = {
+      scheme: "file",
+      fsPath: "/tmp/../tmp/example.parquet",
+      toString: () => "file:///tmp/../tmp/example.parquet",
+    };
+    const ceEntry = {
+      panel: { visible: false, reveal() {} },
+      session: { async applyTarget() {} },
+    };
+    const panelEntry = {
+      panel: { visible: true, reveal() {} },
+      session: { async applyTarget() {} },
+    };
+    registry.register(uri1, ceEntry);
+    assert.equal(registry.get(uriDotDot), ceEntry);
+    registry.register(uri1, panelEntry);
+    assert.equal(registry.get(uri1), panelEntry);
+    assert.equal(registry.getActive(), panelEntry);
+
+    const activeEntry = {
+      panel: { visible: true, active: true, reveal() {} },
+      session: { async applyTarget() {} },
+    };
+    const uri2 = {
+      scheme: "file",
+      fsPath: "/tmp/other.parquet",
+      toString: () => "file:///tmp/other.parquet",
+    };
+    registry.register(uri2, activeEntry);
+    assert.equal(registry.getActive(), activeEntry);
+    registry.unregister(uri2, activeEntry);
+    assert.equal(registry.size(), 2);
+    registry.unregister(uri1, panelEntry);
+    assert.equal(registry.get(uri1), ceEntry);
+    assert.equal(registry.size(), 1);
+    registry.unregister(uri1, ceEntry);
+    assert.equal(registry.get(uri1), undefined);
+    assert.equal(registry.size(), 0);
+
+    assert.equal(
+      uriSessionKey(
+        { scheme: "file", fsPath: "C:\\Data\\Foo.Parquet", toString: () => "" },
+        "win32"
+      ),
+      uriSessionKey(
+        { scheme: "file", fsPath: "c:\\data\\foo.parquet", toString: () => "" },
+        "win32"
+      )
+    );
+
+    const reg = new ai.SessionRegistry();
+    const u1 = env.mockVscode.Uri.file("/tmp/focus-one.csv");
+    const u2 = env.mockVscode.Uri.file("/tmp/focus-two.csv");
+    const p1 = { visible: true, active: false, reveal() {} };
+    const p2 = { visible: true, active: false, reveal() {} };
+    const e1 = { panel: p1, session: { async applyTarget() {} } };
+    const e2 = { panel: p2, session: { async applyTarget() {} } };
+    reg.register(u1, e1);
+    reg.register(u2, e2);
+    reg.markFocused(e2);
+    assert.equal(reg.getActive(), e2);
+    p1.active = true;
+    assert.equal(reg.getActive(), e1);
+    p1.active = false;
+    reg.markFocused(e1);
+    p1.visible = false;
+    p2.visible = false;
+    assert.equal(reg.getActive(), e1);
+  });
+
+  it("resolves schema target mode (native vs partial-schema vs value)", () => {
+    const { resolveSchemaTargetMode } = env.exports;
+    assert.deepEqual(
+      resolveSchemaTargetMode({ kind: "schema", table: "Employee" }),
+      { native: true, highlightColumn: undefined }
+    );
+    assert.deepEqual(
+      resolveSchemaTargetMode({
+        kind: "schema",
+        table: "Employee",
+        column: "Email",
+        sql: 'SELECT "Email", * EXCLUDE ("Email")\nFROM "Employee"\nLIMIT 100;',
+      }),
+      { native: true, highlightColumn: "Email" }
+    );
+    assert.deepEqual(
+      resolveSchemaTargetMode(
+        {
+          kind: "schema",
+          table: "Users",
+          column: "id",
+          sql: 'SELECT "id", "name", * EXCLUDE ("id", "name")\nFROM "Users"\nLIMIT 100;',
+        },
+        [
+          { name: "id", type: "INTEGER" },
+          { name: "name", type: "VARCHAR" },
+        ]
+      ),
+      { native: true, highlightColumn: undefined }
+    );
+    assert.deepEqual(
+      resolveSchemaTargetMode({
+        kind: "schema",
+        table: "Employee",
+        sql: '-- Database: /tmp/chinook.duckdb\nSELECT *\nFROM "Employee"\nLIMIT 100;',
+      }),
+      { native: true, highlightColumn: undefined }
+    );
+    assert.deepEqual(
+      resolveSchemaTargetMode(
+        {
+          kind: "schema",
+          table: "Orders",
+          column: "a",
+          sql: 'SELECT "a", "b", * EXCLUDE ("a", "b")\nFROM "Orders"\nLIMIT 100;',
+        },
+        [
+          { name: "a", type: "INT" },
+          { name: "b", type: "INT" },
+          { name: "c", type: "INT" },
+          { name: "d", type: "INT" },
+          { name: "e", type: "INT" },
+        ]
+      ),
+      { native: false }
+    );
+    assert.deepEqual(
+      resolveSchemaTargetMode({
+        kind: "value",
+        table: "Track",
+        column: "Composer",
+        sql: 'SELECT * FROM "Track" LIMIT 100;',
+      }),
+      { native: false }
+    );
+  });
+
+  it("handles duckdbFormats (SQLite magic sniffing, UNC/URI formatting, stripDataExtension, allocateAlias)", () => {
+    const {
+      isSqliteFile,
+      isUncPath,
+      buildSqliteImmutableUri,
+      stripDataExtension,
+      allocateAlias,
+      quoteTableRef,
+    } = env.exports.formats;
+
+    const fakeSqlite = join(env.workDir, "fake.db");
+    writeFileSync(fakeSqlite, Buffer.from("SQLite format 3\0extra_bytes"));
+    assert.equal(isSqliteFile(fakeSqlite), true);
+    assert.equal(isSqliteFile(join(env.workDir, "any.sqlite")), true);
+    assert.equal(isSqliteFile(join(env.workDir, "any.sqlite3")), true);
+    assert.equal(isSqliteFile(join(env.workDir, "missing.db")), false);
+
+    assert.equal(
+      isUncPath("\\\\wsl.localhost\\Ubuntu\\home\\chinook.sqlite"),
+      true
+    );
+    assert.equal(
+      isUncPath("\\\\?\\UNC\\wsl.localhost\\Ubuntu\\db.sqlite"),
+      true
+    );
+    assert.equal(isUncPath("\\\\?\\C:\\data\\chinook.sqlite"), false);
+    assert.equal(isUncPath("C:\\data\\chinook.sqlite"), false);
+    assert.equal(isUncPath("/home/jonas/chinook.sqlite"), false);
+
+    assert.equal(
+      buildSqliteImmutableUri("/home/user/a#b?1%.sqlite"),
+      "file:/home/user/a%23b%3F1%25.sqlite?mode=ro&immutable=1"
+    );
+    assert.equal(
+      buildSqliteImmutableUri("\\\\wsl.localhost\\Ubuntu\\home\\chinook.sqlite"),
+      "file:////wsl.localhost/Ubuntu/home/chinook.sqlite?mode=ro&immutable=1"
+    );
+    assert.equal(
+      buildSqliteImmutableUri("\\\\?\\UNC\\wsl.localhost\\Ubuntu\\db.sqlite"),
+      "file:////wsl.localhost/Ubuntu/db.sqlite?mode=ro&immutable=1"
+    );
+    assert.equal(
+      buildSqliteImmutableUri("C:\\data\\db.sqlite"),
+      "file:C:/data/db.sqlite?mode=ro&immutable=1"
+    );
+
+    assert.equal(stripDataExtension("events.csv.gz"), "events");
+    assert.equal(stripDataExtension("metrics.jsonl.gz"), "metrics");
+    assert.equal(stripDataExtension("archive.parquet"), "archive");
+
+    assert.equal(
+      allocateAlias("primary", {
+        isDataFileMode: false,
+        isSqliteMode: false,
+        isRemote: false,
+        filePath: "/tmp/primary.duckdb",
+        existingDbs: ["primary"],
+        attachedAliases: [],
+      }),
+      "primary_2"
+    );
+    assert.equal(
+      allocateAlias("data", {
+        isDataFileMode: true,
+        isSqliteMode: false,
+        isRemote: false,
+        filePath: "/tmp/tracks.csv",
+        existingDbs: [],
+        attachedAliases: ["extra"],
+      }),
+      "data_2"
+    );
+    assert.equal(
+      allocateAlias("my-weird name!", {
+        isDataFileMode: false,
+        isSqliteMode: false,
+        isRemote: false,
+        filePath: "/tmp/db.duckdb",
+        existingDbs: ["my_weird_name", "my_weird_name_2"],
+        attachedAliases: [],
+      }),
+      "my_weird_name_3"
+    );
+    assert.equal(
+      quoteTableRef("analytics.events", [
+        { name: "analytics.events", schema: "analytics", tableName: "events" },
+      ]),
+      '"analytics"."events"'
+    );
+  });
+
+  it("discovers synthetic XLSX sheet names", () => {
+    const synthXlsx = join(env.workDir, "synthetic-unit.xlsx");
+    writeMinimalXlsx(synthXlsx);
+    assert.deepEqual(env.exports.readXlsxSheetNames(synthXlsx), [
+      "Users",
+      "Orders",
+    ]);
+  });
+
+  it("validates read-only SQL in aiSqlGuard", () => {
+    const { validateReadOnlySql } = env.exports.ai;
+    for (const good of [
+      "SELECT 1",
+      "  -- header\nWITH cte AS (SELECT * FROM data) SELECT t.update FROM cte AS t;",
+      "FROM data LIMIT 10",
+      "SUMMARIZE data",
+      "DESCRIBE data",
+      "SHOW TABLES",
+      "EXPLAIN SELECT * FROM data",
+      "EXPLAIN (FORMAT JSON) SELECT 'DROP TABLE x' AS s, \"delete\" FROM data",
+    ]) {
+      assert.equal(
+        validateReadOnlySql(good).ok,
+        true,
+        `Expected valid read-only SQL: ${good}`
+      );
+    }
+    for (const bad of [
+      "",
+      "   -- comment only",
+      "COPY (SELECT * FROM data) TO '/tmp/out.csv'",
+      "ATTACH '/tmp/other.db' AS other",
+      "DROP TABLE data",
+      "DELETE FROM data",
+      "INSERT INTO data VALUES (1)",
+      "UPDATE data SET x = 1",
+      "INSTALL httpfs",
+      "LOAD sqlite",
+      "SET memory_limit = '1GB'",
+      "EXPLAIN ANALYZE DROP TABLE data",
+      "SELECT 1; DROP TABLE data",
+      "WITH d AS (DELETE FROM data RETURNING *) SELECT * FROM d",
+      "SELECT * FROM postgres_query('pg_db', 'DELETE FROM users')",
+      "SELECT * FROM mysql_query('mysql_db', 'DROP TABLE users')",
+      "SELECT * FROM sqlite_query('sqlite_db', 'SELECT 1')",
+      "SELECT * FROM duckdb_secrets()",
+      "SELECT getenv('HOME')",
+    ]) {
+      assert.equal(
+        validateReadOnlySql(bad).ok,
+        false,
+        `Expected rejected SQL: ${bad}`
+      );
+    }
+  });
+
+  it("coalesces and persists AI privacy notice acknowledgment", async () => {
+    const { ensureAiNoticeAcknowledged, AI_PRIVACY_NOTICE_KEY } = env.exports.ai;
+    const mockContext = createMockContext(env.mockVscode);
+
+    env.mockState.noticeDecision = undefined;
+    env.mockState.noticePromptCount = 0;
+    assert.equal(await ensureAiNoticeAcknowledged(mockContext), false);
+    assert.equal(mockContext.globalMap.get(AI_PRIVACY_NOTICE_KEY), undefined);
+    assert.equal(env.mockState.noticePromptCount, 1);
+
+    let releaseGate;
+    env.mockState.noticeGate = new Promise((resolve) => {
+      releaseGate = resolve;
+    });
+    env.mockState.noticeDecision = "Continue";
+    env.mockState.noticePromptCount = 0;
+    const pFirst = ensureAiNoticeAcknowledged(mockContext);
+    const pSecond = ensureAiNoticeAcknowledged(mockContext);
+    releaseGate();
+    env.mockState.noticeGate = null;
+    assert.deepEqual(await Promise.all([pFirst, pSecond]), [true, true]);
+    assert.equal(env.mockState.noticePromptCount, 1);
+    assert.equal(mockContext.globalMap.get(AI_PRIVACY_NOTICE_KEY), true);
+    assert.equal(await ensureAiNoticeAcknowledged(mockContext), true);
+    assert.equal(env.mockState.noticePromptCount, 1);
+  });
+
+  it("handles shared SQL, sorting, TSV/selection stats, page size, chart numbers, and table diff", () => {
+    const {
+      normalizeSqlForCopy,
+      isNumericColumnType,
+      sortRowsByColumn,
+      formatRangeAsTsv,
+      computeSelectionStats,
+      normalizePageSize,
+      parseChartNumber,
+      computeTableDiff,
+    } = env.exports;
+
+    assert.equal(normalizeSqlForCopy("  SELECT 1;; \n "), "SELECT 1");
+    assert.equal(
+      normalizeSqlForCopy("SELECT 1 -- comment\n;"),
+      "SELECT 1 -- comment"
+    );
+    assert.equal(
+      normalizeSqlForCopy("SELECT 1; -- trailing ; comment"),
+      "SELECT 1 -- trailing ; comment"
+    );
+    assert.equal(normalizeSqlForCopy("   ;  "), "");
+    assert.equal(normalizeSqlForCopy(";;"), "");
+    assert.equal(normalizeSqlForCopy("-- only comment\n;"), "");
+
+    assert.equal(isNumericColumnType("INTEGER"), true);
+    assert.equal(isNumericColumnType("DECIMAL(10,2)"), true);
+    assert.equal(isNumericColumnType("INTERVAL"), false);
+    assert.equal(isNumericColumnType("POINT"), false);
+
+    const numRows = [[10], [null], [2], [undefined], [-5]];
+    assert.deepEqual(
+      sortRowsByColumn(numRows, 0, "INTEGER", "ASC"),
+      [[-5], [2], [10], [null], [undefined]]
+    );
+    assert.deepEqual(
+      sortRowsByColumn(numRows, 0, "INTEGER", "DESC"),
+      [[10], [2], [-5], [null], [undefined]]
+    );
+    const strRows = [["b"], [null], ["a"], ["c"]];
+    assert.deepEqual(
+      sortRowsByColumn(strRows, 0, "VARCHAR", "ASC"),
+      [["a"], ["b"], ["c"], [null]]
+    );
+    assert.deepEqual(
+      sortRowsByColumn(strRows, 0, "VARCHAR", "DESC"),
+      [["c"], ["b"], ["a"], [null]]
+    );
+    const boolRows = [[true], [null], [false]];
+    assert.deepEqual(
+      sortRowsByColumn(boolRows, 0, "BOOLEAN", "ASC"),
+      [[false], [true], [null]]
+    );
+    assert.deepEqual(
+      sortRowsByColumn(boolRows, 0, "BOOLEAN", "DESC"),
+      [[true], [false], [null]]
+    );
+
+    const cols = [
+      { name: "id", type: "INTEGER" },
+      { name: "note", type: "VARCHAR" },
+      { name: "amt", type: "DOUBLE" },
+    ];
+    const sampleRows = [
+      [1, "plain", 10.5],
+      [2, 'has\ttab\nand\n"quote"', null],
+      [3, null, 20],
+    ];
+    assert.equal(
+      formatRangeAsTsv(sampleRows, cols, {
+        minRow: 0,
+        maxRow: 0,
+        minCol: 1,
+        maxCol: 1,
+      }),
+      "plain"
+    );
+    assert.equal(
+      formatRangeAsTsv(sampleRows, cols, {
+        minRow: 2,
+        maxRow: 2,
+        minCol: 1,
+        maxCol: 1,
+      }),
+      ""
+    );
+    assert.equal(
+      formatRangeAsTsv(sampleRows, cols, {
+        minRow: 0,
+        maxRow: 2,
+        minCol: 0,
+        maxCol: 2,
+      }),
+      '1\tplain\t10.5\n2\t"has\ttab\nand\n""quote"""\t\n3\t\t20'
+    );
+    assert.equal(
+      formatRangeAsTsv(
+        sampleRows,
+        cols,
+        { minRow: 0, maxRow: 1, minCol: 0, maxCol: 1 },
+        { includeHeaders: true }
+      ),
+      'id\tnote\n1\tplain\n2\t"has\ttab\nand\n""quote"""'
+    );
+
+    const mixedStats = computeSelectionStats(sampleRows, cols, {
+      minRow: 0,
+      maxRow: 2,
+      minCol: 0,
+      maxCol: 2,
+    });
+    assert.equal(mixedStats.cellCount, 9);
+    assert.equal(mixedStats.nonNullCount, 7);
+    assert.equal(mixedStats.numericCount, 5);
+    assert.equal(mixedStats.sum, 1 + 10.5 + 2 + 3 + 20);
+    assert.equal(mixedStats.min, 1);
+    assert.equal(mixedStats.max, 20);
+
+    const textStats = computeSelectionStats(sampleRows, cols, {
+      minRow: 0,
+      maxRow: 2,
+      minCol: 1,
+      maxCol: 1,
+    });
+    assert.equal(textStats.cellCount, 3);
+    assert.equal(textStats.nonNullCount, 2);
+    assert.equal(textStats.numericCount, 0);
+
+    assert.equal(normalizePageSize(undefined), 100);
+    assert.equal(normalizePageSize(50), 50);
+    assert.equal(normalizePageSize(500), 500);
+    assert.equal(normalizePageSize(5), 10);
+    assert.equal(normalizePageSize(5000), 1000);
+
+    assert.equal(parseChartNumber(null), null);
+    assert.equal(parseChartNumber(undefined), null);
+    assert.equal(parseChartNumber(""), null);
+    assert.equal(parseChartNumber("   "), null);
+    assert.equal(parseChartNumber("abc"), null);
+    assert.equal(parseChartNumber(NaN), null);
+    assert.equal(parseChartNumber(Infinity), null);
+    assert.equal(parseChartNumber(0), 0);
+    assert.equal(parseChartNumber("0"), 0);
+    assert.equal(parseChartNumber("-12.5"), -12.5);
+    assert.equal(parseChartNumber(42n), 42);
+
+    const diffCols = [
+      { name: "id", type: "INTEGER" },
+      { name: "note", type: "VARCHAR" },
+    ];
+    const unitDiff = computeTableDiff(
+      diffCols,
+      [
+        [1, null],
+        [2, ""],
+        [3, null],
+        [4, "alpha"],
+      ],
+      diffCols,
+      [
+        [1, ""],
+        [2, null],
+        [3, null],
+        [4, "NULL"],
+        [5, "extra"],
+      ]
+    );
+    assert.deepEqual(unitDiff.summary, {
+      added: 1,
+      removed: 0,
+      changed: 3,
+      unchanged: 1,
+    });
+    assert.deepEqual(unitDiff.rows[0].changedCells, [
+      { col: 1, oldVal: null, newVal: "" },
+    ]);
+    assert.deepEqual(unitDiff.rows[1].changedCells, [
+      { col: 1, oldVal: "", newVal: null },
+    ]);
+    assert.equal(unitDiff.rows[2].status, "unchanged");
+    assert.deepEqual(unitDiff.rows[3].changedCells, [
+      { col: 1, oldVal: "alpha", newVal: "NULL" },
+    ]);
+    assert.equal(unitDiff.rows[4].status, "added");
+  });
+
+  it("renders cell inspect HTML with JSON pretty-print and fieldPath/search highlights", () => {
+    const { parseFieldPath, extractHighlightSearch, renderCellInspectHtml } =
+      env.exports;
+
+    assert.deepEqual(parseFieldPath(""), []);
+    assert.deepEqual(parseFieldPath("city"), [{ kind: "key", name: "city" }]);
+    assert.deepEqual(parseFieldPath("address.city"), [
+      { kind: "key", name: "address" },
+      { kind: "key", name: "city" },
+    ]);
+    assert.deepEqual(parseFieldPath("[]"), [{ kind: "array" }]);
+    assert.deepEqual(parseFieldPath("[].name"), [
+      { kind: "array" },
+      { kind: "key", name: "name" },
+    ]);
+    assert.deepEqual(parseFieldPath("[][].city"), [
+      { kind: "array" },
+      { kind: "array" },
+      { kind: "key", name: "city" },
+    ]);
+    assert.deepEqual(parseFieldPath("[].value.city"), [
+      { kind: "array" },
+      { kind: "key", name: "value" },
+      { kind: "key", name: "city" },
+    ]);
+    assert.deepEqual(parseFieldPath("[weird].sub"), [
+      { kind: "key", name: "[weird]" },
+      { kind: "key", name: "sub" },
+    ]);
+
+    assert.deepEqual(
+      extractHighlightSearch({
+        query: { pattern: "Ber.*", isRegex: true, caseSensitive: true },
+        searchTerm: "fallback",
+        where: { column: "c", value: "w", matchCase: false },
+      }),
+      { pattern: "Ber.*", isRegex: true, caseSensitive: true }
+    );
+    assert.deepEqual(
+      extractHighlightSearch({
+        searchTerm: "Berlin",
+        where: { column: "c", value: "w", matchCase: true },
+      }),
+      { pattern: "Berlin", isRegex: false, caseSensitive: false }
+    );
+    assert.deepEqual(
+      extractHighlightSearch({
+        where: { column: "c", value: "user_1000", matchCase: true },
+      }),
+      { pattern: "user_1000", isRegex: false, caseSensitive: true }
+    );
+    assert.equal(extractHighlightSearch({}), undefined);
+
+    const stripTags = (html) =>
+      html
+        .replace(/<[^>]+>/g, "")
+        .replace(/&quot;/g, '"')
+        .replace(/&lt;/g, "<")
+        .replace(/&gt;/g, ">")
+        .replace(/&#39;/g, "'")
+        .replace(/&amp;/g, "&");
+
+    const nestedPayload = {
+      city: "Paris <not-target>",
+      address: {
+        city: "New Berlin & Co <script>",
+        zip: "10115",
+      },
+      tags: ["alpha", "Berlin"],
+    };
+    const nestedRes = renderCellInspectHtml(JSON.stringify(nestedPayload), {
+      fieldPath: "address.city",
+      search: { pattern: "Berlin", isRegex: false, caseSensitive: true },
+    });
+    assert.equal(nestedRes.isJson, true);
+    assert.equal(nestedRes.fieldMatchCount, 1);
+    assert.equal(nestedRes.searchMatchCount, 1);
+    assert.equal(
+      stripTags(nestedRes.html),
+      JSON.stringify(nestedPayload, null, 2)
+    );
+    assert.ok(nestedRes.html.includes('class="inspect-field-hit"'));
+    assert.ok(
+      nestedRes.html.includes(
+        '<mark class="inspect-search-hit" data-primary-hit="true">Berlin</mark>'
+      )
+    );
+    assert.equal(nestedRes.html.includes("<script>"), false);
+
+    const mapPayload = [
+      { key: 1, value: { city: "Munich" } },
+      { key: 2, value: { city: "Berlin" } },
+    ];
+    const mapRes = renderCellInspectHtml(JSON.stringify(mapPayload), {
+      fieldPath: "[].value.city",
+      search: { pattern: "Berlin" },
+    });
+    assert.equal(mapRes.fieldMatchCount, 2);
+    assert.equal(mapRes.searchMatchCount, 1);
+    assert.ok(
+      mapRes.html.includes(
+        '<mark class="inspect-search-hit" data-primary-hit="true">Berlin</mark>'
+      )
+    );
+
+    const invalidReRes = renderCellInspectHtml("foo [unclosed bar", {
+      search: { pattern: "[unclosed", isRegex: true, caseSensitive: false },
+    });
+    assert.equal(invalidReRes.isJson, false);
+    assert.equal(invalidReRes.searchMatchCount, 1);
+    assert.ok(invalidReRes.html.includes("[unclosed</mark>"));
+  });
+
+  it("derives host result SQL in resultState and manages ViewSource in webview state", () => {
+    const {
+      deriveActiveResultSql,
+      buildWrappedSortedSql,
+      isWrappableSelectSql,
+    } = env.exports.resultState;
+    const {
+      createInitialState,
+      applyQueryResultToState,
+      buildQueryFromClause,
+      getColWidthKey,
+      getChartDataKey,
+      canExportSource,
+      isTruncatedSource,
+      getSortState,
+    } = env.exports.webviewState;
+
+    const sampleSchema = [
+      {
+        name: "analytics.events",
+        schema: "analytics",
+        tableName: "events",
+        rowCount: 10,
+        columns: [],
+      },
+    ];
+    assert.deepEqual(
+      deriveActiveResultSql(
+        { kind: "table", table: "analytics.events" },
+        sampleSchema,
+        "duckdb"
+      ),
+      {
+        activeSql: 'SELECT * FROM "analytics"."events"',
+        exportSql: 'SELECT * FROM "analytics"."events"',
+        canExport: true,
+        canWrapSortInSql: false,
+      }
+    );
+    assert.deepEqual(
+      deriveActiveResultSql(
+        {
+          kind: "table",
+          table: "analytics.events",
+          sortColumn: "id",
+          sortDir: "DESC",
+        },
+        sampleSchema,
+        "duckdb"
+      ),
+      {
+        activeSql: 'SELECT * FROM "analytics"."events"',
+        exportSql: 'SELECT * FROM "analytics"."events" ORDER BY "id" DESC',
+        canExport: true,
+        canWrapSortInSql: false,
+      }
+    );
+    assert.deepEqual(
+      deriveActiveResultSql(
+        {
+          kind: "table",
+          table: "analytics.events",
+          sortColumn: "id",
+          sortDir: "ASC",
+        },
+        sampleSchema,
+        "native"
+      ),
+      {
+        activeSql: 'SELECT * FROM "analytics"."events"',
+        exportSql: undefined,
+        canExport: false,
+        canWrapSortInSql: false,
+      }
+    );
+
+    const semiCommentSql = "SELECT a, b FROM t; -- trailing ; note";
+    assert.equal(isWrappableSelectSql(semiCommentSql), true);
+    assert.equal(isWrappableSelectSql("SUMMARIZE t"), false);
+    assert.equal(isWrappableSelectSql("DESCRIBE t"), false);
+    assert.equal(isWrappableSelectSql("EXPLAIN SELECT 1"), false);
+
+    const unsortedQuery = deriveActiveResultSql(
+      { kind: "query", baseSql: semiCommentSql },
+      sampleSchema,
+      "duckdb"
+    );
+    assert.equal(unsortedQuery.activeSql, semiCommentSql);
+    assert.equal(unsortedQuery.exportSql, semiCommentSql);
+    assert.equal(unsortedQuery.canExport, true);
+    assert.equal(unsortedQuery.canWrapSortInSql, true);
+
+    const sortedQuery = deriveActiveResultSql(
+      {
+        kind: "query",
+        baseSql: semiCommentSql,
+        sortColumn: "a",
+        sortDir: "DESC",
+        sqlAlreadySorted: false,
+      },
+      sampleSchema,
+      "duckdb"
+    );
+    assert.equal(sortedQuery.activeSql, semiCommentSql);
+    assert.equal(
+      sortedQuery.exportSql,
+      'SELECT * FROM (\nSELECT a, b FROM t -- trailing ; note\n) AS _q\nORDER BY "a" DESC'
+    );
+    assert.equal(sortedQuery.canExport, true);
+    assert.equal(sortedQuery.canWrapSortInSql, true);
+
+    const alreadySortedQuery = deriveActiveResultSql(
+      {
+        kind: "query",
+        baseSql: sortedQuery.exportSql,
+        sortColumn: "a",
+        sortDir: "DESC",
+        sqlAlreadySorted: true,
+      },
+      sampleSchema,
+      "duckdb"
+    );
+    assert.equal(alreadySortedQuery.exportSql, sortedQuery.exportSql);
+
+    const summarizeDerived = deriveActiveResultSql(
+      {
+        kind: "query",
+        baseSql: "SUMMARIZE t",
+        sortColumn: "column_name",
+        sortDir: "ASC",
+      },
+      sampleSchema,
+      "duckdb"
+    );
+    assert.equal(summarizeDerived.canWrapSortInSql, false);
+    assert.equal(summarizeDerived.exportSql, "SUMMARIZE t");
+    assert.equal(summarizeDerived.canExport, true);
+
+    assert.deepEqual(
+      deriveActiveResultSql({ kind: "query" }, sampleSchema, "duckdb"),
+      {
+        activeSql: undefined,
+        exportSql: undefined,
+        canExport: false,
+        canWrapSortInSql: false,
+      }
+    );
+    assert.equal(buildWrappedSortedSql("   ;  ", "a", "ASC"), undefined);
+    assert.equal(buildWrappedSortedSql("   ", "a", "ASC"), undefined);
+
+    const wvState = createInitialState();
+    assert.equal(wvState.source.kind, "empty");
+    assert.equal(canExportSource(wvState.source), false);
+    assert.equal(isTruncatedSource(wvState.source), false);
+    assert.equal(buildQueryFromClause(wvState.source, sampleSchema), null);
+
+    wvState.selection.anchor = { row: 0, col: 0 };
+    wvState.selection.focus = { row: 1, col: 1 };
+    wvState.diff.pageState = {
+      totalRows: 5,
+      page: 0,
+      pageSize: 100,
+      onlyChanges: false,
+    };
+
+    applyQueryResultToState(wvState, {
+      type: "queryResult",
+      resultId: 10,
+      columns: [{ name: "id", type: "INTEGER" }],
+      rows: [[1], [2]],
+      totalRows: 2,
+      timeMs: 3,
+      table: "analytics.events",
+      sortColumn: "id",
+      sortDir: "DESC",
+      activeSql: 'SELECT * FROM "analytics"."events"',
+      exportSql: 'SELECT * FROM "analytics"."events" ORDER BY "id" DESC',
+      canExport: true,
+    });
+    assert.equal(wvState.source.kind, "table");
+    assert.equal(wvState.selection.anchor, null);
+    assert.equal(wvState.diff.pageState, null);
+    assert.deepEqual(getSortState(wvState.source), {
+      sortColumn: "id",
+      sortDir: "DESC",
+    });
+    assert.equal(canExportSource(wvState.source), true);
+    assert.equal(getColWidthKey(wvState.source, "id"), "analytics.events::id");
+    assert.equal(getChartDataKey(wvState.source), "10|analytics.events|id|DESC");
+    assert.equal(
+      buildQueryFromClause(wvState.source, sampleSchema),
+      '"analytics"."events"'
+    );
+
+    applyQueryResultToState(wvState, {
+      type: "queryResult",
+      resultId: 11,
+      columns: [{ name: "x", type: "INTEGER" }],
+      rows: [[2], [1]],
+      totalRows: 2,
+      timeMs: 4,
+      truncated: true,
+      sortColumn: "x",
+      sortDir: "DESC",
+      activeSql: "SELECT x FROM range(1, 3) t(x);",
+      exportSql:
+        'SELECT * FROM (\nSELECT x FROM range(1, 3) t(x)\n) AS _q\nORDER BY "x" DESC',
+      canExport: true,
+    });
+    assert.equal(wvState.source.kind, "query");
+    assert.equal(isTruncatedSource(wvState.source), true);
+    assert.equal(getColWidthKey(wvState.source, "x"), "__query__::x");
+    assert.equal(getChartDataKey(wvState.source), "11||x|DESC");
+    assert.equal(
+      buildQueryFromClause(wvState.source, sampleSchema),
+      "(\nSELECT x FROM range(1, 3) t(x)\n) AS _q"
+    );
+
+    applyQueryResultToState(wvState, {
+      type: "queryResult",
+      resultId: 12,
+      columns: [{ name: "column_name", type: "VARCHAR" }],
+      rows: [["id"]],
+      totalRows: 1,
+      timeMs: 2,
+      activeSql: "SUMMARIZE analytics.events",
+      exportSql: "SUMMARIZE analytics.events",
+      canExport: true,
+    });
+    assert.deepEqual(getSortState(wvState.source), {
+      sortColumn: null,
+      sortDir: "ASC",
+    });
+    assert.equal(buildQueryFromClause(wvState.source, sampleSchema), null);
+
+    applyQueryResultToState(wvState, {
+      type: "queryResult",
+      resultId: 13,
+      columns: [{ name: "id", type: "INTEGER" }],
+      rows: [[1]],
+      totalRows: 1,
+      timeMs: 1,
+      table: "analytics.events",
+      activeSql: 'SELECT * FROM "analytics"."events"',
+      exportSql: 'SELECT * FROM "analytics"."events"',
+      canExport: true,
+    });
+    assert.equal(wvState.source.kind, "table");
+    assert.deepEqual(getSortState(wvState.source), {
+      sortColumn: null,
+      sortDir: "ASC",
+    });
+  });
+
+  it("formats CSV/JSON pages, column lines, and clamped copy ranges in sessionExport", () => {
+    const {
+      formatPageAsCsv,
+      formatPageAsJson,
+      formatColumnLines,
+      clampCopyRange,
+    } = env.exports.sessionExport;
+
+    const cols = [
+      { name: "id", type: "INTEGER" },
+      { name: "note", type: "VARCHAR" },
+    ];
+    const rows = [
+      [1, 'a, "b"'],
+      [2, null],
+      [1, 'a, "b"'],
+    ];
+
+    assert.equal(
+      formatPageAsCsv(cols, rows),
+      'id,note\n1,"a, ""b"""\n2,\n1,"a, ""b"""'
+    );
+    assert.deepEqual(JSON.parse(formatPageAsJson(cols, rows)), [
+      { id: 1, note: 'a, "b"' },
+      { id: 2, note: null },
+      { id: 1, note: 'a, "b"' },
+    ]);
+    assert.deepEqual(formatColumnLines(rows, 1, false), [
+      'a, "b"',
+      "",
+      'a, "b"',
+    ]);
+    assert.deepEqual(formatColumnLines(rows, 1, true), ['a, "b"']);
+    assert.deepEqual(
+      clampCopyRange({ minRow: 5, maxRow: -2, minCol: 3, maxCol: 0 }, 3, 2),
+      { minRow: 0, maxRow: 2, minCol: 0, maxCol: 1 }
+    );
+  });
+});

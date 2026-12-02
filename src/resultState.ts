@@ -1,4 +1,4 @@
-import { quoteIdent, quoteTableRef } from "./duckdbProvider";
+import { quoteIdent, quoteTableRef } from "./duckdbFormats";
 import {
   normalizeSqlForCopy,
   type SchemaTable,

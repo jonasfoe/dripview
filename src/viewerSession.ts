@@ -1,6 +1,4 @@
-import * as fs from "fs";
 import * as vscode from "vscode";
-import * as path from "path";
 import { ensureAiNoticeAcknowledged } from "./aiNotice";
 import { validateReadOnlySql } from "./aiSqlGuard";
 import type {
@@ -8,26 +6,11 @@ import type {
   AiAttachSourceResult,
   AiRunQueryResult,
   AiSessionContext,
-  AiTableContext,
 } from "./aiTypes";
-import {
-  createProviderForUri,
-  getRemoteConnectionSchema,
-  listRemoteConnections,
-  resolveRemoteConnectionParams,
-} from "./connectionResolver";
+import { createProviderForUri } from "./connectionResolver";
 import { sessionRegistry } from "./sessionRegistry";
-import type {
-  DataConnectionSummary,
-  IDataProvider,
-  IQueryResult,
-} from "./dataProvider";
-import {
-  DuckDBProvider,
-  quoteIdent,
-  quoteTableRef,
-  stripDataExtension,
-} from "./duckdbProvider";
+import type { IDataProvider, IQueryResult } from "./dataProvider";
+import { quoteIdent, quoteTableRef } from "./duckdbFormats";
 import {
   buildWrappedSortedSql,
   deriveActiveResultSql,
@@ -35,18 +18,29 @@ import {
   type ActiveResultSource,
   type DerivedResultSql,
 } from "./resultState";
+import {
+  buildAiTables,
+  performAiAttachSource,
+  showAttachPicker,
+  type SessionAttachHost,
+} from "./sessionAttach";
+import {
+  clampCopyRange,
+  exportSqlToFile,
+  formatColumnLines,
+  formatPageAsCsv,
+  formatPageAsJson,
+  truncateAiPreviewRows,
+} from "./sessionExport";
 import { getViewerHtml } from "./viewerHtml";
 import {
-  ATTACHABLE_DATA_EXTENSIONS,
   CHART_MAX_ROWS,
-  DATABASE_FILE_EXTENSIONS,
   MAX_QUERY_ROWS,
   PAGE_SIZE,
   computeTableDiff,
   extractHighlightSearch,
   formatRangeAsTsv,
   normalizePageSize,
-  normalizeSqlForCopy,
   resolveSchemaTargetMode,
   sortRowsByColumn,
   truncateDiffCell,
@@ -1012,28 +1006,12 @@ export class DripViewSession implements vscode.Disposable {
           ) {
             break;
           }
-          const pageSize = this.currentPageSize;
-          const pageRows =
-            this.activeResult.source.kind === "query"
-              ? this.activeResult.rows.slice(
-                  this.activeResult.page * pageSize,
-                  (this.activeResult.page + 1) * pageSize
-                )
-              : this.activeResult.rows;
-          const colIdx = msg.col;
-          const lines = msg.unique
-            ? Array.from(
-                new Set(
-                  pageRows
-                    .map((row) => row[colIdx])
-                    .filter((v) => v !== null && v !== undefined)
-                    .map((v) => String(v))
-                )
-              )
-            : pageRows.map((row) => {
-                const v = row[colIdx];
-                return v === null || v === undefined ? "" : String(v);
-              });
+          const pageRows = this.getActivePageRows();
+          const lines = formatColumnLines(
+            pageRows,
+            msg.col,
+            Boolean(msg.unique)
+          );
           await vscode.env.clipboard.writeText(lines.join("\n"));
           await this.webview.postMessage({
             type: "copied",
@@ -1075,39 +1053,11 @@ export class DripViewSession implements vscode.Disposable {
             break;
           }
           const format = msg.format === "json" ? "json" : "csv";
-          const pageSize = this.currentPageSize;
-          const pageRows =
-            this.activeResult.source.kind === "query"
-              ? this.activeResult.rows.slice(
-                  this.activeResult.page * pageSize,
-                  (this.activeResult.page + 1) * pageSize
-                )
-              : this.activeResult.rows;
-          let text: string;
-          if (format === "json") {
-            const data = pageRows.map((row) => {
-              const obj: Record<string, unknown> = {};
-              this.activeResult!.columns.forEach((col, i) => {
-                obj[col.name] = row[i];
-              });
-              return obj;
-            });
-            text = JSON.stringify(data, null, 2);
-          } else {
-            const header = this.activeResult.columns
-              .map((c) => csvEscCell(c.name))
-              .join(",");
-            const lines = pageRows.map((row) =>
-              row
-                .map((cell) =>
-                  csvEscCell(
-                    cell === null || cell === undefined ? "" : String(cell)
-                  )
-                )
-                .join(",")
-            );
-            text = [header, ...lines].join("\n");
-          }
+          const pageRows = this.getActivePageRows();
+          const text =
+            format === "json"
+              ? formatPageAsJson(this.activeResult.columns, pageRows)
+              : formatPageAsCsv(this.activeResult.columns, pageRows);
           await vscode.env.clipboard.writeText(text);
           await this.webview.postMessage({
             type: "copied",
@@ -1123,40 +1073,15 @@ export class DripViewSession implements vscode.Disposable {
           ) {
             break;
           }
-          const pageSize = this.currentPageSize;
-          const pageRows =
-            this.activeResult.source.kind === "query"
-              ? this.activeResult.rows.slice(
-                  this.activeResult.page * pageSize,
-                  (this.activeResult.page + 1) * pageSize
-                )
-              : this.activeResult.rows;
+          const pageRows = this.getActivePageRows();
           const colCountTotal = this.activeResult.columns.length;
           if (pageRows.length === 0 || colCountTotal === 0) break;
 
-          const minRow = Math.max(
-            0,
-            Math.min(msg.range.minRow, msg.range.maxRow, pageRows.length - 1)
+          const clamped = clampCopyRange(
+            msg.range,
+            pageRows.length,
+            colCountTotal
           );
-          const maxRow = Math.max(
-            0,
-            Math.min(
-              Math.max(msg.range.minRow, msg.range.maxRow),
-              pageRows.length - 1
-            )
-          );
-          const minCol = Math.max(
-            0,
-            Math.min(msg.range.minCol, msg.range.maxCol, colCountTotal - 1)
-          );
-          const maxCol = Math.max(
-            0,
-            Math.min(
-              Math.max(msg.range.minCol, msg.range.maxCol),
-              colCountTotal - 1
-            )
-          );
-          const clamped = { minRow, maxRow, minCol, maxCol };
           const includeHeaders = Boolean(msg.includeHeaders);
           const tsv = formatRangeAsTsv(
             pageRows,
@@ -1165,8 +1090,8 @@ export class DripViewSession implements vscode.Disposable {
             { includeHeaders }
           );
           await vscode.env.clipboard.writeText(tsv);
-          const rowCount = maxRow - minRow + 1;
-          const colCount = maxCol - minCol + 1;
+          const rowCount = clamped.maxRow - clamped.minRow + 1;
+          const colCount = clamped.maxCol - clamped.minCol + 1;
           const message =
             rowCount === 1 && colCount === 1 && !includeHeaders
               ? "Copied cell"
@@ -1359,9 +1284,6 @@ export class DripViewSession implements vscode.Disposable {
         }
         case "exportToFile": {
           if (!this.provider) break;
-          if (this.provider.engineKind === "native") {
-            throw new Error("Exporting query results requires DuckDB engine mode.");
-          }
           if (
             msg.resultId !== undefined &&
             (!this.activeResult || this.activeResult.id !== msg.resultId)
@@ -1370,36 +1292,20 @@ export class DripViewSession implements vscode.Disposable {
           }
           const derived = this.deriveActiveSql();
           const rawSql = derived ? (derived.exportSql ?? "") : (msg.sql ?? "");
-          const cleanSql = normalizeSqlForCopy(rawSql);
-          if (!cleanSql) {
-            throw new Error("No exportable query is currently active.");
-          }
-          const format = msg.format;
-          const filterMap: Record<string, Record<string, string[]>> = {
-            csv: { "CSV Files": ["csv"] },
-            parquet: { "Parquet Files": ["parquet"] },
-            json: { "JSON Files": ["json"] },
-          };
-          const baseName =
-            this.sourceUri.scheme === "file"
-              ? stripDataExtension(this.sourceUri.fsPath)
-              : stripDataExtension(this.provider.sourceLabel);
-          const saveUri = await vscode.window.showSaveDialog({
-            filters: filterMap[format],
-            defaultUri: vscode.Uri.file(`${baseName}_export.${format}`),
+          const outcome = await exportSqlToFile({
+            provider: this.provider,
+            sourceUri: this.sourceUri,
+            rawSql,
+            format: msg.format,
           });
-          if (!saveUri) {
+          if (outcome.cancelled) {
             await this.webview.postMessage({ type: "exportCancelled" });
-            break;
+          } else {
+            await this.webview.postMessage({
+              type: "exportComplete",
+              path: outcome.path,
+            });
           }
-          const escaped = saveUri.fsPath.replace(/'/g, "''");
-          await this.provider.runQuery(
-            `COPY (\n${cleanSql}\n) TO '${escaped}' (FORMAT '${format}')`
-          );
-          await this.webview.postMessage({
-            type: "exportComplete",
-            path: saveUri.fsPath,
-          });
           break;
         }
         case "getHistory": {
@@ -1467,261 +1373,58 @@ export class DripViewSession implements vscode.Disposable {
     }
   }
 
-  private defaultDialogUri(): vscode.Uri | undefined {
-    if (this.sourceUri.scheme === "file") {
-      return vscode.Uri.file(path.dirname(this.sourceUri.fsPath));
+  private getActivePageRows(): unknown[][] {
+    if (!this.activeResult) return [];
+    if (this.activeResult.source.kind !== "query") {
+      return this.activeResult.rows;
     }
-    return vscode.workspace.workspaceFolders?.[0]?.uri;
+    const pageSize = this.currentPageSize;
+    return this.activeResult.rows.slice(
+      this.activeResult.page * pageSize,
+      (this.activeResult.page + 1) * pageSize
+    );
   }
 
-  private async refreshAttachedSchema(): Promise<void> {
-    if (!this.provider) return;
-    const updatedSchema = await this.provider.getSchema({ lazyCounts: true });
-    this.cachedSchema = updatedSchema;
-    await this.webview.postMessage({
-      type: "schemaLoaded",
-      schema: updatedSchema,
-    });
-  }
-
-  private async seedRemoteEstimatesForAlias(
-    uri: string,
-    alias: string
-  ): Promise<void> {
-    if (!(this.provider instanceof DuckDBProvider)) return;
-    try {
-      const remoteSchema = await getRemoteConnectionSchema(uri);
-      if (!remoteSchema) return;
-      const map = new Map<string, number>();
-      for (const t of remoteSchema.tables) {
-        if (t.rowCount >= 0) {
-          map.set(`${alias}.${t.name}`, t.rowCount);
+  private getAttachHost(): SessionAttachHost {
+    return {
+      provider: this.provider,
+      sourceUri: this.sourceUri,
+      attachedSourceAliases: this.attachedSourceAliases,
+      ensureCachedSchema: async () => {
+        if (!this.provider) {
+          throw new Error("DripView session is not initialized yet.");
         }
-      }
-      if (map.size > 0) {
-        this.provider.setRemoteRowEstimates(map);
-      }
-    } catch {
-      // Best-effort estimate seeding
-    }
-  }
-
-  private async attachDataFileDialog(): Promise<void> {
-    if (!this.provider) return;
-    const files = await vscode.window.showOpenDialog({
-      canSelectFiles: true,
-      canSelectFolders: false,
-      canSelectMany: false,
-      defaultUri: this.defaultDialogUri(),
-      openLabel: "Attach Data File",
-      filters: {
-        "Data Files": [...ATTACHABLE_DATA_EXTENSIONS],
+        if (!this.cachedSchema) {
+          this.cachedSchema = await this.provider.getSchema();
+        }
+        return this.cachedSchema;
       },
-    });
-    if (!files || files.length === 0) return;
-    const attachPath = files[0].fsPath;
-    const alias = stripDataExtension(path.basename(attachPath));
-    const actualAlias = await this.provider.attachFile(attachPath, alias);
-    this.attachedSourceAliases.set(`file:${path.resolve(attachPath)}`, actualAlias);
-    await this.refreshAttachedSchema();
-  }
-
-  private async attachLocalDatabaseDialog(): Promise<void> {
-    if (!this.provider) return;
-    const files = await vscode.window.showOpenDialog({
-      canSelectFiles: true,
-      canSelectFolders: false,
-      canSelectMany: false,
-      defaultUri: this.defaultDialogUri(),
-      openLabel: "Attach Database",
-      filters: {
-        "Database Files": [...DATABASE_FILE_EXTENSIONS],
+      refreshAttachedSchema: async () => {
+        if (!this.provider) {
+          throw new Error("DripView session is not initialized yet.");
+        }
+        const updatedSchema = await this.provider.getSchema({
+          lazyCounts: true,
+        });
+        this.cachedSchema = updatedSchema;
+        await this.webview.postMessage({
+          type: "schemaLoaded",
+          schema: updatedSchema,
+        });
+        return updatedSchema;
       },
-    });
-    if (!files || files.length === 0) return;
-    const dbPath = files[0].fsPath;
-    const alias = stripDataExtension(path.basename(dbPath));
-    const actualAlias = await this.provider.attachDatabase(dbPath, alias);
-    this.attachedSourceAliases.set(`file:${path.resolve(dbPath)}`, actualAlias);
-    await this.refreshAttachedSchema();
-  }
-
-  private async attachRemoteConnection(
-    conn: DataConnectionSummary
-  ): Promise<void> {
-    if (!this.provider) return;
-    const params = await resolveRemoteConnectionParams(conn.uri);
-    if (!params) {
-      throw new Error(`Database connection '${conn.name}' not found.`);
-    }
-    const alias = params.database || params.name;
-    const actualAlias = await this.provider.attachRemoteDatabase(params, alias);
-    this.attachedSourceAliases.set(`remote:${conn.uri}`, actualAlias);
-    await this.seedRemoteEstimatesForAlias(conn.uri, actualAlias);
-    await this.refreshAttachedSchema();
+      postError: async (message: string) => {
+        await this.webview.postMessage({ type: "error", message });
+      },
+    };
   }
 
   async promptAttachDatabase(): Promise<void> {
-    await this.showAttachPicker({ includeDataFiles: false });
+    await showAttachPicker(this.getAttachHost(), { includeDataFiles: false });
   }
 
   async promptAttachSource(): Promise<void> {
-    await this.showAttachPicker({ includeDataFiles: true });
-  }
-
-  private async showAttachPicker(opts: {
-    includeDataFiles: boolean;
-  }): Promise<void> {
-    if (!this.provider) return;
-    if (this.provider.engineKind === "native") {
-      const msg =
-        "Attaching files or databases requires DuckDB engine mode (unavailable in native database fallback).";
-      await this.webview.postMessage({ type: "error", message: msg });
-      void vscode.window.showErrorMessage(msg);
-      return;
-    }
-
-    try {
-      const { hasProvider, addCommand, connections } =
-        await listRemoteConnections();
-
-      type AttachItem = vscode.QuickPickItem & {
-        action?: "dataFile" | "localDb" | "remote" | "addRemote" | "installDripDb";
-        conn?: DataConnectionSummary;
-      };
-
-      const items: AttachItem[] = [];
-      if (opts.includeDataFiles) {
-        items.push({
-          label: "$(file-add) Attach Data File…",
-          description: "CSV, TSV, Parquet, Arrow, Excel (.xlsx), JSON, .gz",
-          action: "dataFile",
-        });
-      }
-      items.push({
-        label: "$(database) Attach Local Database File…",
-        description: ".duckdb, .ddb, .sqlite, .sqlite3, .db",
-        action: "localDb",
-      });
-
-      if (connections.length > 0 || hasProvider) {
-        items.push({
-          label: "Remote Databases (DripDB)",
-          kind: vscode.QuickPickItemKind.Separator,
-        });
-      }
-      for (const conn of connections) {
-        items.push({
-          label: `$(plug) ${conn.name}`,
-          description: conn.detail,
-          action: "remote",
-          conn,
-        });
-      }
-      if (hasProvider && addCommand) {
-        items.push({
-          label: "$(add) Add New Database Connection…",
-          description: "Configure a new MySQL or PostgreSQL connection in DripDB and attach it",
-          action: "addRemote",
-        });
-      } else if (!hasProvider) {
-        items.push({
-          label: "$(extensions) Install DripDB for MySQL / PostgreSQL…",
-          description: "dripgrep.dripdb",
-          action: "installDripDb",
-        });
-      }
-
-      const picked = await vscode.window.showQuickPick(items, {
-        title: opts.includeDataFiles
-          ? "Attach Data File or Database"
-          : "Attach Database to DripView",
-        placeHolder: opts.includeDataFiles
-          ? "Choose a data file, local database, or DripDB connection to attach"
-          : "Choose a local database file or DripDB connection to attach",
-      });
-      if (!picked || !picked.action) return;
-
-      switch (picked.action) {
-        case "dataFile":
-          await this.attachDataFileDialog();
-          break;
-        case "localDb":
-          await this.attachLocalDatabaseDialog();
-          break;
-        case "remote":
-          if (picked.conn) {
-            await this.attachRemoteConnection(picked.conn);
-          }
-          break;
-        case "addRemote": {
-          if (!addCommand) break;
-          const prevIds = new Set(connections.map((c) => c.id));
-          const created = await vscode.commands.executeCommand<
-            { id?: string } | undefined
-          >(addCommand);
-          const refreshed = await listRemoteConnections();
-          const targetConn =
-            (created?.id &&
-              refreshed.connections.find((c) => c.id === created.id)) ||
-            refreshed.connections.find((c) => !prevIds.has(c.id));
-          if (targetConn) {
-            await this.attachRemoteConnection(targetConn);
-          }
-          break;
-        }
-        case "installDripDb":
-          await vscode.commands.executeCommand(
-            "extension.open",
-            "dripgrep.dripdb"
-          );
-          break;
-      }
-    } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : String(err);
-      await this.webview.postMessage({ type: "error", message });
-      void vscode.window.showErrorMessage(`Attach failed: ${message}`);
-    }
-  }
-
-  private buildAiTables(schema?: SchemaInfo | null): AiTableContext[] {
-    const tables = schema?.tables ?? [];
-    return tables.map((t) => ({
-      name: t.name,
-      tableRef: quoteTableRef(t.name, tables),
-      catalog: t.catalog,
-      schema: t.schema,
-      tableName: t.tableName,
-      rowCount: t.rowCount,
-      columns: t.columns,
-    }));
-  }
-
-  private resolveAttachPath(rawPath: string): string {
-    const trimmed = rawPath.trim();
-    if (!trimmed) {
-      throw new Error("File path is required.");
-    }
-    if (path.isAbsolute(trimmed)) {
-      if (!fs.existsSync(trimmed)) {
-        throw new Error(`File not found: ${trimmed}`);
-      }
-      return path.resolve(trimmed);
-    }
-    const candidates: string[] = [];
-    if (this.sourceUri.scheme === "file") {
-      candidates.push(path.dirname(this.sourceUri.fsPath));
-    }
-    for (const folder of vscode.workspace.workspaceFolders ?? []) {
-      candidates.push(folder.uri.fsPath);
-    }
-    for (const base of candidates) {
-      const candidate = path.resolve(base, trimmed);
-      if (fs.existsSync(candidate)) {
-        return candidate;
-      }
-    }
-    throw new Error(`File not found: ${trimmed}`);
+    await showAttachPicker(this.getAttachHost(), { includeDataFiles: true });
   }
 
   async getAiContext(opts?: {
@@ -1734,7 +1437,7 @@ export class DripViewSession implements vscode.Disposable {
     if (!this.cachedSchema) {
       this.cachedSchema = await this.provider.getSchema();
     }
-    const tables = this.buildAiTables(this.cachedSchema);
+    const tables = buildAiTables(this.cachedSchema);
     const includeSampleRows = opts?.includeSampleRows !== false;
     const maxSampleRows = Math.max(
       0,
@@ -1773,92 +1476,7 @@ export class DripViewSession implements vscode.Disposable {
   async aiAttachSource(
     input: AiAttachSourceInput
   ): Promise<AiAttachSourceResult> {
-    if (!this.provider) {
-      throw new Error("DripView session is not initialized yet.");
-    }
-    if (this.provider.engineKind !== "duckdb") {
-      throw new Error(
-        "Attaching files or databases requires DuckDB engine mode (unavailable in native database fallback)."
-      );
-    }
-    if (!this.cachedSchema) {
-      this.cachedSchema = await this.provider.getSchema();
-    }
-    const beforeNames = new Set(this.cachedSchema.tables.map((t) => t.name));
-
-    let attachedAlias: string;
-    if (input.kind === "dataFile" || input.kind === "localDb") {
-      if (!input.path?.trim()) {
-        throw new Error(`'path' is required when attaching a ${input.kind}.`);
-      }
-      const resolvedPath = this.resolveAttachPath(input.path);
-      const sourceKey = `file:${resolvedPath}`;
-      const existingAlias = this.attachedSourceAliases.get(sourceKey);
-      if (existingAlias) {
-        return {
-          attachedAlias: existingAlias,
-          alreadyAttached: true,
-          newTables: [],
-          allTables: this.buildAiTables(this.cachedSchema),
-        };
-      }
-      const desiredAlias =
-        input.alias?.trim() || stripDataExtension(path.basename(resolvedPath));
-      attachedAlias =
-        input.kind === "dataFile"
-          ? await this.provider.attachFile(resolvedPath, desiredAlias)
-          : await this.provider.attachDatabase(resolvedPath, desiredAlias);
-      this.attachedSourceAliases.set(sourceKey, attachedAlias);
-    } else if (input.kind === "remote") {
-      const target = input.connection?.trim();
-      if (!target) {
-        throw new Error(
-          "'connection' (name, id, or dripdb:// URI) is required when attaching a remote database."
-        );
-      }
-      const { connections } = await listRemoteConnections();
-      const targetLower = target.toLowerCase();
-      const conn =
-        connections.find((c) => c.uri === target || c.id === target) ??
-        connections.find((c) => c.name.toLowerCase() === targetLower);
-      if (!conn) {
-        throw new Error(`DripDB connection '${target}' not found.`);
-      }
-      const sourceKey = `remote:${conn.uri}`;
-      const existingAlias = this.attachedSourceAliases.get(sourceKey);
-      if (existingAlias) {
-        return {
-          attachedAlias: existingAlias,
-          alreadyAttached: true,
-          newTables: [],
-          allTables: this.buildAiTables(this.cachedSchema),
-        };
-      }
-      const params = await resolveRemoteConnectionParams(conn.uri);
-      if (!params) {
-        throw new Error(`DripDB connection '${conn.name}' could not be resolved.`);
-      }
-      const desiredAlias =
-        input.alias?.trim() || params.database || params.name;
-      attachedAlias = await this.provider.attachRemoteDatabase(
-        params,
-        desiredAlias
-      );
-      this.attachedSourceAliases.set(sourceKey, attachedAlias);
-      await this.seedRemoteEstimatesForAlias(conn.uri, attachedAlias);
-    } else {
-      throw new Error(`Unsupported attachment kind: ${String(input.kind)}`);
-    }
-
-    await this.refreshAttachedSchema();
-    const allTables = this.buildAiTables(this.cachedSchema);
-    const newTables = allTables.filter((t) => !beforeNames.has(t.name));
-    return {
-      attachedAlias,
-      alreadyAttached: false,
-      newTables,
-      allTables,
-    };
+    return performAiAttachSource(this.getAttachHost(), input);
   }
 
   async aiRunQuery(
@@ -1920,26 +1538,4 @@ export class DripViewSession implements vscode.Disposable {
     }
     this.disposables.length = 0;
   }
-}
-
-function truncateAiPreviewRows(rows: unknown[][], maxChars = 200): unknown[][] {
-  return rows.map((row) =>
-    row.map((cell) =>
-      typeof cell === "string" && cell.length > maxChars
-        ? cell.slice(0, maxChars) + "…"
-        : cell
-    )
-  );
-}
-
-function csvEscCell(str: string): string {
-  if (
-    str.includes(",") ||
-    str.includes('"') ||
-    str.includes("\n") ||
-    str.includes("\r")
-  ) {
-    return '"' + str.replace(/"/g, '""') + '"';
-  }
-  return str;
 }

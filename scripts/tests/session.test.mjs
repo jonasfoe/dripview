@@ -1,0 +1,660 @@
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { after, before, describe, it } from "node:test";
+import {
+  createMockContext,
+  createMockWebview,
+  loadTestEnv,
+} from "./harness.mjs";
+
+let env;
+let sessionDir;
+let tracksCsv;
+let tracksUri;
+
+before(async () => {
+  env = await loadTestEnv();
+  sessionDir = join(env.workDir, "session-tests");
+  mkdirSync(sessionDir, { recursive: true });
+  tracksCsv = join(sessionDir, "tracks.csv");
+  writeFileSync(
+    tracksCsv,
+    "track_id,name,album_id\n1,For Those About To Rock,1\n2,Balls to the Wall,2\n3,Fast As a Shark,2\n",
+    "utf8"
+  );
+  tracksUri = env.mockVscode.Uri.file(tracksCsv);
+});
+
+after(() => {
+  env?.dispose();
+});
+
+describe("DripViewSession host behavior and single-source-of-truth", () => {
+  it("handles Batch 1-5 session flows (export, copyPage, refresh, sort, copyRange, pageSize, cancel, charts, diff)", async () => {
+    const { MAX_GRID_CELL_CHARS, CHART_MAX_ROWS, ai } = env.exports;
+    const { DripViewSession } = ai;
+    const mockContext = createMockContext(env.mockVscode);
+    const { webview, postedMessages, dispatch } = createMockWebview();
+    const session = new DripViewSession(mockContext, webview, tracksUri);
+
+    try {
+      await session.initialize();
+      await dispatch({ type: "ready" });
+
+      // Batch 1: export cancel, trailing ; + comment, sorted table export, summarize/describe export, untruncated copyPage, refresh
+      env.mockState.saveDialogUri = undefined;
+      const beforeCancel = postedMessages.length;
+      await dispatch({
+        type: "runQuery",
+        sql: "SELECT track_id, name FROM data ORDER BY track_id; -- trailing comment",
+      });
+      await dispatch({ type: "exportToFile", format: "csv" });
+      assert.ok(
+        postedMessages
+          .slice(beforeCancel)
+          .some((m) => m.type === "exportCancelled")
+      );
+
+      const commentExportPath = join(sessionDir, "comment_export.csv");
+      env.mockState.saveDialogUri = env.mockVscode.Uri.file(commentExportPath);
+      await dispatch({ type: "exportToFile", format: "csv" });
+      assert.ok(
+        readFileSync(commentExportPath, "utf8").includes(
+          "For Those About To Rock"
+        )
+      );
+
+      await dispatch({
+        type: "selectTable",
+        table: "data",
+        page: 0,
+        sortColumn: "track_id",
+        sortDir: "DESC",
+      });
+      const sortedResultMsg = postedMessages[postedMessages.length - 1];
+      assert.equal(sortedResultMsg.canExport, true);
+      assert.ok(sortedResultMsg.exportSql.includes('ORDER BY "track_id" DESC'));
+      const sortedExportPath = join(sessionDir, "sorted_export.csv");
+      env.mockState.saveDialogUri = env.mockVscode.Uri.file(sortedExportPath);
+      await dispatch({ type: "exportToFile", format: "csv" });
+      const sortedLines = readFileSync(sortedExportPath, "utf8")
+        .trim()
+        .split("\n");
+      assert.ok(sortedLines[1].startsWith("3,"));
+
+      await dispatch({ type: "summarize", table: "data" });
+      const sumExportPath = join(sessionDir, "summarize_export.csv");
+      env.mockState.saveDialogUri = env.mockVscode.Uri.file(sumExportPath);
+      await dispatch({ type: "exportToFile", format: "csv" });
+      assert.ok(readFileSync(sumExportPath, "utf8").includes("column_name"));
+
+      await dispatch({ type: "describeTable", table: "data" });
+      const descExportPath = join(sessionDir, "describe_export.csv");
+      env.mockState.saveDialogUri = env.mockVscode.Uri.file(descExportPath);
+      await dispatch({ type: "exportToFile", format: "csv" });
+      assert.ok(readFileSync(descExportPath, "utf8").includes("column_type"));
+
+      const longStr = "Z".repeat(MAX_GRID_CELL_CHARS + 250);
+      await dispatch({
+        type: "runQuery",
+        sql: `SELECT '${longStr}' AS big_col`,
+      });
+      const longMsg = postedMessages[postedMessages.length - 1];
+      assert.ok(longMsg.rows[0][0].endsWith("…"));
+      await dispatch({
+        type: "copyPage",
+        resultId: longMsg.resultId,
+        format: "csv",
+      });
+      assert.ok(env.mockState.lastClipboardText.includes(longStr));
+      assert.equal(postedMessages[postedMessages.length - 1].type, "copied");
+
+      await dispatch({
+        type: "selectTable",
+        table: "data",
+        page: 0,
+        sortColumn: "track_id",
+        sortDir: "DESC",
+      });
+      const beforeRefresh = postedMessages.length;
+      await dispatch({ type: "refresh" });
+      const refreshSlice = postedMessages.slice(beforeRefresh);
+      assert.ok(refreshSlice.some((m) => m.type === "schemaLoaded"));
+      const refreshedGrid = refreshSlice.find((m) => m.type === "queryResult");
+      assert.ok(refreshedGrid);
+      assert.equal(refreshedGrid.table, "data");
+      assert.equal(refreshedGrid.sortColumn, "track_id");
+      assert.equal(refreshedGrid.sortDir, "DESC");
+      assert.equal(refreshedGrid.rows[0][0], 3);
+
+      // Batch 2: custom-SQL host sorting across pages + wrapInSql + copyColumn
+      await dispatch({
+        type: "runQuery",
+        sql: "SELECT i AS id, CASE WHEN i % 2 = 0 THEN 'even' ELSE 'odd' END AS parity FROM range(1, 151) t(i)",
+      });
+      const multiInit = postedMessages[postedMessages.length - 1];
+      assert.equal(multiInit.totalRows, 150);
+      assert.equal(multiInit.rows[0][0], 1);
+
+      await dispatch({
+        type: "sortQueryResult",
+        resultId: multiInit.resultId,
+        sortColumn: "id",
+        sortDir: "DESC",
+      });
+      const sortedPage0 = postedMessages[postedMessages.length - 1];
+      assert.equal(sortedPage0.page, 0);
+      assert.equal(sortedPage0.sortColumn, "id");
+      assert.equal(sortedPage0.sortDir, "DESC");
+      assert.equal(sortedPage0.rows[0][0], 150);
+
+      await dispatch({
+        type: "getQueryPage",
+        resultId: multiInit.resultId,
+        page: 1,
+      });
+      const sortedPage1 = postedMessages[postedMessages.length - 1];
+      assert.equal(sortedPage1.page, 1);
+      assert.equal(sortedPage1.sortColumn, "id");
+      assert.equal(sortedPage1.sortDir, "DESC");
+      assert.equal(sortedPage1.rows[0][0], 50);
+
+      await dispatch({
+        type: "sortQueryResult",
+        resultId: multiInit.resultId,
+        sortColumn: null,
+      });
+      const clearedPage0 = postedMessages[postedMessages.length - 1];
+      assert.equal(clearedPage0.sortColumn, "");
+      assert.equal(clearedPage0.rows[0][0], 1);
+
+      await dispatch({
+        type: "sortQueryResult",
+        resultId: multiInit.resultId,
+        sortColumn: "id",
+        sortDir: "DESC",
+        wrapInSql: true,
+      });
+      const wrappedMsg = postedMessages[postedMessages.length - 1];
+      assert.ok(wrappedMsg.executedSql?.includes('ORDER BY "id" DESC'));
+      assert.equal(wrappedMsg.sortColumn, "id");
+      assert.equal(wrappedMsg.rows[0][0], 150);
+
+      const bigA = "A".repeat(MAX_GRID_CELL_CHARS + 50);
+      const bigB = "B".repeat(MAX_GRID_CELL_CHARS + 50);
+      await dispatch({
+        type: "runQuery",
+        sql: `SELECT v FROM (VALUES ('${bigA}'), ('${bigA}'), (NULL), ('${bigB}')) t(v)`,
+      });
+      const colCopyQueryMsg = postedMessages[postedMessages.length - 1];
+      await dispatch({
+        type: "copyColumn",
+        resultId: colCopyQueryMsg.resultId,
+        col: 0,
+        unique: false,
+      });
+      assert.equal(env.mockState.lastClipboardText, `${bigA}\n${bigA}\n\n${bigB}`);
+      assert.equal(postedMessages[postedMessages.length - 1].type, "copied");
+
+      await dispatch({
+        type: "copyColumn",
+        resultId: colCopyQueryMsg.resultId,
+        col: 0,
+        unique: true,
+      });
+      assert.equal(env.mockState.lastClipboardText, `${bigA}\n${bigB}`);
+
+      // Batch 3: paged copyRange untruncated TSV
+      const bigPrefix = "X".repeat(MAX_GRID_CELL_CHARS + 30);
+      await dispatch({
+        type: "runQuery",
+        sql: `SELECT i AS id, '${bigPrefix}_' || i AS label FROM range(1, 151) t(i)`,
+      });
+      const pagedMsg = postedMessages[postedMessages.length - 1];
+      await dispatch({
+        type: "getQueryPage",
+        resultId: pagedMsg.resultId,
+        page: 1,
+      });
+      const page1Msg = postedMessages[postedMessages.length - 1];
+      assert.equal(page1Msg.page, 1);
+      assert.ok(page1Msg.rows[0][1].endsWith("…"));
+
+      await dispatch({
+        type: "copyRange",
+        resultId: pagedMsg.resultId,
+        range: { minRow: 0, maxRow: 1, minCol: 0, maxCol: 1 },
+        includeHeaders: true,
+      });
+      assert.equal(
+        env.mockState.lastClipboardText,
+        `id\tlabel\n101\t${bigPrefix}_101\n102\t${bigPrefix}_102`
+      );
+      assert.equal(
+        postedMessages[postedMessages.length - 1].message,
+        "Copied 2×2 cells + headers as TSV"
+      );
+
+      await dispatch({
+        type: "copyRange",
+        resultId: pagedMsg.resultId,
+        range: { minRow: 0, maxRow: 0, minCol: 1, maxCol: 1 },
+        includeHeaders: false,
+      });
+      assert.equal(env.mockState.lastClipboardText, `${bigPrefix}_101`);
+      assert.equal(
+        postedMessages[postedMessages.length - 1].message,
+        "Copied cell"
+      );
+
+      // Batch 4: dynamic pageSize, maxQueryRows setting, cancelQuery
+      await dispatch({
+        type: "runQuery",
+        sql: "SELECT i AS id FROM range(1, 151) t(i)",
+      });
+      const qMsg = postedMessages[postedMessages.length - 1];
+      await dispatch({
+        type: "getQueryPage",
+        resultId: qMsg.resultId,
+        page: 2,
+        pageSize: 50,
+      });
+      const p2Msg = postedMessages[postedMessages.length - 1];
+      assert.equal(p2Msg.page, 2);
+      assert.equal(p2Msg.pageSize, 50);
+      assert.equal(p2Msg.rows.length, 50);
+      assert.equal(p2Msg.rows[0][0], 101);
+
+      await dispatch({
+        type: "copyRange",
+        resultId: qMsg.resultId,
+        range: { minRow: 0, maxRow: 1, minCol: 0, maxCol: 0 },
+        includeHeaders: false,
+      });
+      assert.equal(env.mockState.lastClipboardText, "101\n102");
+
+      await dispatch({
+        type: "selectTable",
+        table: "data",
+        page: 0,
+        pageSize: 2,
+      });
+      const selMsg = postedMessages[postedMessages.length - 1];
+      assert.equal(selMsg.pageSize, 10);
+      await dispatch({
+        type: "selectTable",
+        table: "data",
+        page: 0,
+        pageSize: 100,
+      });
+
+      env.mockState.maxQueryRows = 120;
+      await dispatch({
+        type: "runQuery",
+        sql: "SELECT i AS id FROM range(1, 201) t(i)",
+      });
+      const cappedMsg = postedMessages[postedMessages.length - 1];
+      assert.equal(cappedMsg.totalRows, 120);
+      assert.equal(cappedMsg.truncated, true);
+      env.mockState.maxQueryRows = undefined;
+
+      await dispatch({ type: "cancelQuery" });
+      await dispatch({ type: "runQuery", sql: "SELECT 42 AS ok" });
+      assert.equal(postedMessages[postedMessages.length - 1].rows[0][0], 42);
+
+      // Batch 5: host getChartData (>100 rows) + untruncated Snapshot/Compare + paginated diff
+      assert.ok(CHART_MAX_ROWS >= 2000);
+      await dispatch({
+        type: "runQuery",
+        sql: "SELECT i AS id, (i * 2) AS val FROM range(1, 251) t(i)",
+      });
+      const chartQueryMsg = postedMessages[postedMessages.length - 1];
+      assert.equal(chartQueryMsg.rows.length, 100);
+      await dispatch({
+        type: "getChartData",
+        resultId: chartQueryMsg.resultId,
+      });
+      const chartDataMsg = postedMessages[postedMessages.length - 1];
+      assert.equal(chartDataMsg.type, "chartData");
+      assert.equal(chartDataMsg.rows.length, 250);
+      assert.equal(chartDataMsg.totalRows, 250);
+      assert.equal(chartDataMsg.truncated, false);
+      await dispatch({
+        type: "getQueryPage",
+        resultId: chartQueryMsg.resultId,
+        page: 1,
+      });
+      const afterChartPageMsg = postedMessages[postedMessages.length - 1];
+      assert.equal(afterChartPageMsg.page, 1);
+      assert.equal(afterChartPageMsg.rows[0][0], 101);
+
+      const bigCsvPath = join(sessionDir, "big_chart_source.csv");
+      const csvLines = ["id,metric"];
+      for (let i = 1; i <= 250; i++) {
+        csvLines.push(`${i},${i * 3}`);
+      }
+      writeFileSync(bigCsvPath, csvLines.join("\n") + "\n", "utf8");
+      const attachRes = await session.aiAttachSource({
+        kind: "dataFile",
+        path: bigCsvPath,
+      });
+      const attachedTable = attachRes.allTables.find((t) =>
+        t.name.includes("big_chart_source")
+      );
+      assert.ok(attachedTable);
+      await dispatch({
+        type: "selectTable",
+        table: attachedTable.name,
+        page: 0,
+        pageSize: 100,
+      });
+      const tableBrowseMsg = [...postedMessages]
+        .reverse()
+        .find((m) => m.type === "queryResult");
+      assert.equal(tableBrowseMsg.rows.length, 100);
+      assert.equal(tableBrowseMsg.totalRows, 250);
+      await dispatch({
+        type: "getChartData",
+        resultId: tableBrowseMsg.resultId,
+      });
+      const tableChartMsg = postedMessages[postedMessages.length - 1];
+      assert.equal(tableChartMsg.type, "chartData");
+      assert.equal(tableChartMsg.rows.length, 250);
+      assert.equal(tableChartMsg.truncated, false);
+
+      const sharedPrefix = "M".repeat(MAX_GRID_CELL_CHARS + 20);
+      await dispatch({
+        type: "runQuery",
+        sql: `SELECT i AS id, CASE WHEN i = 150 THEN NULL ELSE '' END AS empty_or_null, CASE WHEN i = 180 THEN '${sharedPrefix}_OLD' ELSE 'ok' END AS payload FROM range(1, 251) t(i)`,
+      });
+      const snapQueryMsg = postedMessages[postedMessages.length - 1];
+      await dispatch({
+        type: "takeSnapshot",
+        resultId: snapQueryMsg.resultId,
+      });
+      const snapSavedMsg = postedMessages[postedMessages.length - 1];
+      assert.equal(snapSavedMsg.type, "snapshotSaved");
+      assert.equal(snapSavedMsg.rowCount, 250);
+      assert.equal(snapSavedMsg.truncated, false);
+
+      await dispatch({
+        type: "runQuery",
+        sql: `SELECT i AS id, CASE WHEN i = 150 THEN '' ELSE '' END AS empty_or_null, CASE WHEN i = 180 THEN '${sharedPrefix}_NEW' ELSE 'ok' END AS payload FROM range(1, 256) t(i)`,
+      });
+      const currQueryMsg = postedMessages[postedMessages.length - 1];
+      await dispatch({
+        type: "compareSnapshot",
+        resultId: currQueryMsg.resultId,
+      });
+      const diffPage0 = postedMessages[postedMessages.length - 1];
+      assert.equal(diffPage0.type, "diffResult");
+      assert.deepEqual(diffPage0.summary, {
+        added: 5,
+        removed: 0,
+        changed: 2,
+        unchanged: 248,
+      });
+      assert.equal(diffPage0.page, 0);
+      assert.equal(diffPage0.totalRows, 255);
+      assert.equal(diffPage0.rows.length, 100);
+
+      await dispatch({ type: "getDiffPage", page: 1 });
+      const diffPage1 = postedMessages[postedMessages.length - 1];
+      assert.equal(diffPage1.page, 1);
+      const row150 = diffPage1.rows.find((r) => r.rowIndex === 149);
+      assert.ok(row150 && row150.status === "changed");
+      assert.deepEqual(row150.changedCells, [
+        { col: 1, oldVal: null, newVal: "" },
+      ]);
+      const row180 = diffPage1.rows.find((r) => r.rowIndex === 179);
+      assert.ok(row180 && row180.status === "changed");
+
+      await dispatch({ type: "getDiffPage", page: 0, onlyChanges: true });
+      const diffOnlyChanged = postedMessages[postedMessages.length - 1];
+      assert.equal(diffOnlyChanged.onlyChanges, true);
+      assert.equal(diffOnlyChanged.totalRows, 7);
+      assert.equal(diffOnlyChanged.rows.length, 7);
+    } finally {
+      env.mockState.saveDialogUri = undefined;
+      env.mockState.maxQueryRows = undefined;
+      session.dispose();
+    }
+  });
+
+  it("defers auto-query on remote DripDB sessions and supports on-demand exact counts", async () => {
+    const { DripViewSession } = env.exports.ai;
+    const mockContext = createMockContext(env.mockVscode);
+    const { webview, postedMessages, dispatch } = createMockWebview();
+
+    env.mockState.remoteEngine = "native";
+    env.mockState.largeRemoteMode = true;
+    env.mockState.remoteGetTableDataCount = 0;
+    env.mockState.remoteCountCalls = 0;
+    const remoteSession = new DripViewSession(
+      mockContext,
+      webview,
+      env.mockVscode.Uri.parse("dripdb://mysql/conn-1")
+    );
+    try {
+      await remoteSession.initialize();
+      await dispatch({ type: "ready" });
+      assert.equal(env.mockState.remoteGetTableDataCount, 0);
+      const remoteSchemaMsg = postedMessages.find(
+        (m) => m.type === "schemaLoaded"
+      );
+      assert.equal(remoteSchemaMsg?.schema.tables[0].rowCount, 5_000_000);
+      assert.equal(remoteSchemaMsg?.schema.tables[0].rowCountEstimated, true);
+      assert.equal(
+        postedMessages.some((m) => m.type === "queryResult"),
+        false
+      );
+
+      await dispatch({
+        type: "selectTable",
+        table: "huge_events",
+        page: 0,
+        pageSize: 100,
+      });
+      const selMsg = postedMessages[postedMessages.length - 1];
+      assert.equal(selMsg.type, "queryResult");
+      assert.equal(selMsg.totalRows, 5_000_000);
+      assert.equal(selMsg.totalRowsEstimated, true);
+      assert.equal(selMsg.hasMore, true);
+      assert.equal(env.mockState.remoteCountCalls, 0);
+
+      await dispatch({
+        type: "countTableRows",
+        table: "huge_events",
+        resultId: selMsg.resultId,
+      });
+      assert.equal(env.mockState.remoteCountCalls, 1);
+      const countMsg = postedMessages[postedMessages.length - 1];
+      assert.equal(countMsg.type, "tableCountUpdated");
+      assert.equal(countMsg.table, "huge_events");
+      assert.equal(countMsg.rowCount, 4_987_654);
+      assert.equal(countMsg.rowCountEstimated, false);
+    } finally {
+      env.mockState.largeRemoteMode = false;
+      env.mockState.remoteEngine = "auto";
+      remoteSession.dispose();
+    }
+  });
+
+  it("forwards highlightFieldPath and highlightSearch via applyTarget", async () => {
+    const { DripViewSession } = env.exports.ai;
+    const mockContext = createMockContext(env.mockVscode);
+    const { webview, postedMessages, dispatch } = createMockWebview();
+    const deepLinkSession = new DripViewSession(
+      mockContext,
+      webview,
+      tracksUri
+    );
+    try {
+      await deepLinkSession.initialize();
+      await dispatch({ type: "ready" });
+      postedMessages.length = 0;
+      await deepLinkSession.applyTarget({
+        version: 1,
+        kind: "value",
+        table: "data",
+        row: 0,
+        column: "name",
+        fieldPath: "address.city",
+        query: { pattern: "Track", isRegex: false, caseSensitive: false },
+      });
+      const dlMsg = postedMessages.find((m) => m.type === "queryResult");
+      assert.equal(dlMsg?.highlightColumn, "name");
+      assert.equal(dlMsg?.highlightFieldPath, "address.city");
+      assert.deepEqual(dlMsg?.highlightSearch, {
+        pattern: "Track",
+        isRegex: false,
+        caseSensitive: false,
+      });
+    } finally {
+      deepLinkSession.dispose();
+    }
+  });
+
+  it("enforces host single-source-of-truth for export, error preservation, refresh sort, and wrapInSql", async () => {
+    const { DripViewSession } = env.exports.ai;
+    const mockContext = createMockContext(env.mockVscode);
+    const { webview, postedMessages, dispatch } = createMockWebview();
+    const ssotSession = new DripViewSession(mockContext, webview, tracksUri);
+
+    try {
+      await ssotSession.initialize();
+      await dispatch({ type: "ready" });
+
+      await dispatch({
+        type: "runQuery",
+        sql: "SELECT i AS id FROM range(1, 5) t(i)",
+      });
+      const qBase = postedMessages[postedMessages.length - 1];
+      assert.equal(qBase.activeSql, "SELECT i AS id FROM range(1, 5) t(i)");
+      assert.equal(qBase.exportSql, "SELECT i AS id FROM range(1, 5) t(i)");
+      assert.equal(qBase.canExport, true);
+
+      const bogusOverrideExport = join(sessionDir, "ssot_ignore_sql.csv");
+      env.mockState.saveDialogUri = env.mockVscode.Uri.file(
+        bogusOverrideExport
+      );
+      await dispatch({
+        type: "exportToFile",
+        format: "csv",
+        resultId: qBase.resultId,
+        sql: "SELECT 999 AS tampered",
+      });
+      const overrideCsv = readFileSync(bogusOverrideExport, "utf8")
+        .trim()
+        .split("\n");
+      assert.deepEqual(overrideCsv, ["id", "1", "2", "3", "4"]);
+
+      const staleExportPath = join(sessionDir, "ssot_stale.csv");
+      env.mockState.saveDialogUri = env.mockVscode.Uri.file(staleExportPath);
+      const beforeStaleCount = postedMessages.length;
+      await dispatch({
+        type: "exportToFile",
+        format: "csv",
+        resultId: qBase.resultId + 999,
+      });
+      assert.equal(existsSync(staleExportPath), false);
+      assert.equal(postedMessages.length, beforeStaleCount);
+
+      await dispatch({
+        type: "runQuery",
+        sql: "SELECT * FROM nonexistent_table_xyz",
+      });
+      const errMsg = postedMessages[postedMessages.length - 1];
+      assert.equal(errMsg.type, "error");
+      const aiCtxAfterErr = await ssotSession.getAiContext();
+      assert.equal(
+        aiCtxAfterErr.lastExecutedSql,
+        "SELECT i AS id FROM range(1, 5) t(i)"
+      );
+
+      const afterErrExport = join(sessionDir, "ssot_after_err.csv");
+      env.mockState.saveDialogUri = env.mockVscode.Uri.file(afterErrExport);
+      await dispatch({
+        type: "exportToFile",
+        format: "csv",
+        resultId: qBase.resultId,
+      });
+      assert.deepEqual(
+        readFileSync(afterErrExport, "utf8").trim().split("\n"),
+        ["id", "1", "2", "3", "4"]
+      );
+
+      await dispatch({
+        type: "sortQueryResult",
+        resultId: qBase.resultId,
+        sortColumn: "id",
+        sortDir: "DESC",
+      });
+      const sortedPage = postedMessages[postedMessages.length - 1];
+      assert.equal(
+        sortedPage.activeSql,
+        "SELECT i AS id FROM range(1, 5) t(i)"
+      );
+      assert.ok(sortedPage.exportSql.includes('ORDER BY "id" DESC'));
+      assert.deepEqual(sortedPage.rows, [[4], [3], [2], [1]]);
+
+      const sortedExport = join(sessionDir, "ssot_sorted.csv");
+      env.mockState.saveDialogUri = env.mockVscode.Uri.file(sortedExport);
+      await dispatch({
+        type: "exportToFile",
+        format: "csv",
+        resultId: qBase.resultId,
+      });
+      assert.deepEqual(
+        readFileSync(sortedExport, "utf8").trim().split("\n"),
+        ["id", "4", "3", "2", "1"]
+      );
+
+      const beforeRefreshIdx = postedMessages.length;
+      await dispatch({ type: "refresh" });
+      const refreshedQueryMsg = postedMessages
+        .slice(beforeRefreshIdx)
+        .find((m) => m.type === "queryResult");
+      assert.ok(refreshedQueryMsg);
+      assert.equal(refreshedQueryMsg.sortColumn, "id");
+      assert.equal(refreshedQueryMsg.sortDir, "DESC");
+      assert.deepEqual(refreshedQueryMsg.rows, [[4], [3], [2], [1]]);
+      assert.equal(
+        refreshedQueryMsg.activeSql,
+        "SELECT i AS id FROM range(1, 5) t(i)"
+      );
+      assert.ok(refreshedQueryMsg.exportSql.includes('ORDER BY "id" DESC'));
+
+      await dispatch({
+        type: "sortQueryResult",
+        resultId: refreshedQueryMsg.resultId,
+        sortColumn: null,
+      });
+      const clearedAfterRefresh = postedMessages[postedMessages.length - 1];
+      assert.equal(clearedAfterRefresh.sortColumn, "");
+      assert.deepEqual(clearedAfterRefresh.rows, [[1], [2], [3], [4]]);
+      assert.equal(
+        clearedAfterRefresh.exportSql,
+        "SELECT i AS id FROM range(1, 5) t(i)"
+      );
+
+      await dispatch({
+        type: "sortQueryResult",
+        resultId: clearedAfterRefresh.resultId,
+        sortColumn: "id",
+        sortDir: "DESC",
+        wrapInSql: true,
+      });
+      const wrappedRes = postedMessages[postedMessages.length - 1];
+      assert.equal(wrappedRes.sortColumn, "id");
+      assert.equal(wrappedRes.sortDir, "DESC");
+      assert.equal(wrappedRes.activeSql, wrappedRes.executedSql);
+      assert.equal(wrappedRes.exportSql, wrappedRes.executedSql);
+      assert.equal((wrappedRes.exportSql.match(/AS _q/g) ?? []).length, 1);
+    } finally {
+      env.mockState.saveDialogUri = undefined;
+      ssotSession.dispose();
+    }
+  });
+});

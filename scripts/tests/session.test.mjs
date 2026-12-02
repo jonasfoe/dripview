@@ -7,6 +7,7 @@ import {
   createMockContext,
   createMockWebview,
   loadTestEnv,
+  writeMinimalXlsx,
 } from "./harness.mjs";
 
 let env;
@@ -656,6 +657,71 @@ describe("DripViewSession host behavior and single-source-of-truth", () => {
     } finally {
       env.mockState.saveDialogUri = undefined;
       ssotSession.dispose();
+    }
+  });
+
+  it("populates XLSX sheet estimates immediately and warms remaining sheets asynchronously", async (t) => {
+    const { DripViewSession } = env.exports.ai;
+    const xlsxPath = join(sessionDir, "warmup-dim.xlsx");
+    writeMinimalXlsx(xlsxPath, { withDimensions: true });
+
+    const mockContext = createMockContext(env.mockVscode);
+    const { webview, postedMessages, dispatch } = createMockWebview();
+    const xlsxSession = new DripViewSession(
+      mockContext,
+      webview,
+      env.mockVscode.Uri.file(xlsxPath)
+    );
+
+    try {
+      await xlsxSession.initialize();
+      await dispatch({ type: "ready" });
+
+      const errMsg = postedMessages.find((m) => m.type === "error");
+      if (
+        errMsg &&
+        String(errMsg.message).includes("Failed to load DuckDB 'excel' extension")
+      ) {
+        t.skip(`excel extension unavailable offline: ${errMsg.message}`);
+        return;
+      }
+
+      const firstSchema = postedMessages.find((m) => m.type === "schemaLoaded");
+      assert.ok(firstSchema, "Expected initial schemaLoaded message");
+      const initOrders = firstSchema.schema.tables.find(
+        (tbl) => tbl.name === "Orders"
+      );
+      assert.ok(initOrders, "Expected Orders sheet in initial schema");
+      assert.equal(initOrders.rowCount, 1);
+      assert.equal(initOrders.rowCountEstimated, true);
+
+      let warmed = false;
+      const deadline = Date.now() + 3000;
+      while (Date.now() < deadline) {
+        const latestSchema = [...postedMessages]
+          .reverse()
+          .find((m) => m.type === "schemaLoaded");
+        const orders = latestSchema?.schema.tables.find(
+          (tbl) => tbl.name === "Orders"
+        );
+        if (
+          orders &&
+          orders.rowCount === 1 &&
+          !orders.rowCountEstimated &&
+          orders.columns.some((c) => c.name === "order_id")
+        ) {
+          warmed = true;
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      assert.equal(
+        warmed,
+        true,
+        "Expected background XLSX warmup to populate Orders exact rowCount and columns"
+      );
+    } finally {
+      xlsxSession.dispose();
     }
   });
 

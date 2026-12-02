@@ -1,4 +1,4 @@
-import type { SchemaInfo, SortDir } from "./shared/types";
+import type { SchemaInfo, SchemaTable, SortDir } from "./shared/types";
 
 export interface RemoteConnectionParams {
   id: string;
@@ -106,6 +106,8 @@ export interface IDataProvider {
   ): Promise<IQueryResult>;
   describeTable?(table: string): Promise<IQueryResult>;
   countTableRows?(table: string): Promise<number>;
+  getUnloadedXlsxSheets?(): string[];
+  warmXlsxSheet?(sheet: string): Promise<SchemaTable | null>;
   runQuery(sql: string, maxRows?: number): Promise<IQueryResult>;
   interrupt?(): void;
   attachFile(filePath: string, alias: string): Promise<string>;

@@ -384,6 +384,12 @@ describe("DripView format engines and DuckDBProvider", () => {
         assert.ok(
           invEntry && invEntry.rowCount === 412 && invEntry.columns.length > 0
         );
+        const warmedArtist = await xlsxProvider.warmXlsxSheet("Artist");
+        assert.ok(
+          warmedArtist &&
+            warmedArtist.rowCount === 275 &&
+            warmedArtist.columns.length > 0
+        );
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         if (msg.includes("Failed to load DuckDB 'excel' extension")) {

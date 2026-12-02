@@ -55,6 +55,7 @@ import {
   type HighlightSearch,
   type QueryResultMsg,
   type SchemaInfo,
+  type SchemaTable,
   type SnapshotSavedMsg,
   type SortDir,
 } from "./shared/types";
@@ -78,6 +79,8 @@ export class DripViewSession implements vscode.Disposable {
   private pendingTarget: DeepLinkTarget | undefined;
   private initError: string | null = null;
   private hasSentInitialTable = false;
+  private disposed = false;
+  private xlsxWarmGen = 0;
   private readonly attachedSourceAliases = new Map<string, string>();
   private activeResult: {
     id: number;
@@ -145,6 +148,7 @@ export class DripViewSession implements vscode.Disposable {
   }
 
   async initialize(initialTarget?: DeepLinkTarget): Promise<void> {
+    this.xlsxWarmGen++;
     this.pendingTarget = initialTarget;
     this.initError = null;
     this.activeResult = null;
@@ -196,6 +200,66 @@ export class DripViewSession implements vscode.Disposable {
       this.hasSentInitialTable = true;
       await this.applyTarget({ table: this.cachedSchema.tables[0].name });
     }
+    this.scheduleXlsxSheetWarmup();
+  }
+
+  private scheduleXlsxSheetWarmup(): void {
+    const provider = this.provider;
+    if (
+      !provider?.getUnloadedXlsxSheets ||
+      !provider?.warmXlsxSheet ||
+      this.disposed
+    ) {
+      return;
+    }
+    const remaining = provider.getUnloadedXlsxSheets();
+    if (remaining.length === 0) return;
+
+    const gen = this.xlsxWarmGen;
+    void (async () => {
+      for (const sheet of remaining) {
+        await new Promise((r) => setTimeout(r, 0));
+        if (
+          this.disposed ||
+          this.xlsxWarmGen !== gen ||
+          this.provider !== provider ||
+          !this.cachedSchema
+        ) {
+          return;
+        }
+        let loaded: SchemaTable | null = null;
+        try {
+          loaded = await provider.warmXlsxSheet!(sheet);
+        } catch {
+          continue;
+        }
+        if (
+          !loaded ||
+          this.disposed ||
+          this.xlsxWarmGen !== gen ||
+          this.provider !== provider ||
+          !this.cachedSchema
+        ) {
+          return;
+        }
+        const entry = this.cachedSchema.tables.find((t) => t.name === sheet);
+        if (entry) {
+          entry.rowCount = loaded.rowCount;
+          entry.rowCountEstimated = undefined;
+          if (loaded.columns.length > 0) {
+            entry.columns = loaded.columns;
+          }
+          try {
+            await this.webview.postMessage({
+              type: "schemaLoaded",
+              schema: this.cachedSchema,
+            });
+          } catch {
+            return;
+          }
+        }
+      }
+    })();
   }
 
   private async maybeUpdateLazySchema(
@@ -1536,6 +1600,8 @@ export class DripViewSession implements vscode.Disposable {
   }
 
   dispose(): void {
+    this.disposed = true;
+    this.xlsxWarmGen++;
     this.activeResult = null;
     this.snapshot = null;
     this.activeDiff = null;

@@ -268,12 +268,23 @@ describe("DripView pure unit tests", () => {
     );
   });
 
-  it("discovers synthetic XLSX sheet names", () => {
+  it("discovers synthetic XLSX sheet names and <dimension> row estimates", () => {
     const synthXlsx = join(env.workDir, "synthetic-unit.xlsx");
     writeMinimalXlsx(synthXlsx);
     assert.deepEqual(env.exports.readXlsxSheetNames(synthXlsx), [
       "Users",
       "Orders",
+    ]);
+    assert.deepEqual(env.exports.readXlsxSheetMetadata(synthXlsx), [
+      { name: "Users", estimatedRows: -1 },
+      { name: "Orders", estimatedRows: -1 },
+    ]);
+
+    const dimXlsx = join(env.workDir, "synthetic-dim-unit.xlsx");
+    writeMinimalXlsx(dimXlsx, { withDimensions: true });
+    assert.deepEqual(env.exports.readXlsxSheetMetadata(dimXlsx), [
+      { name: "Users", estimatedRows: 1 },
+      { name: "Orders", estimatedRows: 1 },
     ]);
   });
 

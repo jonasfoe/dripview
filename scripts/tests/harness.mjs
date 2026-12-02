@@ -24,7 +24,9 @@ function crc32(buf) {
   return (crc ^ 0xffffffff) >>> 0;
 }
 
-export function writeMinimalXlsx(outPath) {
+export function writeMinimalXlsx(outPath, opts = {}) {
+  const sheet1Dim = opts.withDimensions ? '<dimension ref="A1:B2"/>' : "";
+  const sheet2Dim = opts.withDimensions ? '<dimension ref="A1:A2"/>' : "";
   const files = [
     [
       "[Content_Types].xml",
@@ -44,11 +46,11 @@ export function writeMinimalXlsx(outPath) {
     ],
     [
       "xl/worksheets/sheet1.xml",
-      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>id</t></is></c><c r="B1" t="inlineStr"><is><t>name</t></is></c></row><row r="2"><c r="A2"><v>1</v></c><c r="B2" t="inlineStr"><is><t>Alice</t></is></c></row></sheetData></worksheet>',
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">${sheet1Dim}<sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>id</t></is></c><c r="B1" t="inlineStr"><is><t>name</t></is></c></row><row r="2"><c r="A2"><v>1</v></c><c r="B2" t="inlineStr"><is><t>Alice</t></is></c></row></sheetData></worksheet>`,
     ],
     [
       "xl/worksheets/sheet2.xml",
-      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>order_id</t></is></c></row><row r="2"><c r="A2"><v>10</v></c></row></sheetData></worksheet>',
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">${sheet2Dim}<sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>order_id</t></is></c></row><row r="2"><c r="A2"><v>10</v></c></row></sheetData></worksheet>`,
     ],
   ];
 

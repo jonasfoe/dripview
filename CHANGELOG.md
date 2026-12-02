@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Background `.xlsx` sheet row counts & instant estimates:** Multi-sheet Excel workbooks now extract `<dimension>` row-count estimates immediately on open and asynchronously load remaining sheets (up to 10 MB / 25 sheets) in the background so Sidebar row counts and columns populate without clicking every tab.
+
 ### Fixed
 - **Clean recovery after an initial tab open failure:** Re-opening a file via deep-link (`dripview.openAt`) now re-initializes the session instead of reusing a failed panel state, and string URIs are resolved to absolute paths defensively.
 

@@ -40,7 +40,11 @@ import {
   type SchemaQueryContext,
   type TableCatalogEntry,
 } from "./duckdbSchema";
-import { readXlsxSheetNames } from "./xlsxSheets";
+import {
+  readXlsxSheetMetadata,
+  readXlsxSheetNames,
+  type XlsxSheetMeta,
+} from "./xlsxSheets";
 import {
   MAX_QUERY_ROWS,
   PAGE_SIZE,
@@ -52,6 +56,7 @@ import {
 } from "./shared/types";
 
 export {
+  readXlsxSheetMetadata,
   readXlsxSheetNames,
   stripDataExtension,
   isSqliteFile,
@@ -62,7 +67,7 @@ export {
   safeJsonStringify,
 };
 
-export type { ColumnInfo, SchemaInfo, SchemaTable, SchemaColumn };
+export type { ColumnInfo, SchemaInfo, SchemaTable, SchemaColumn, XlsxSheetMeta };
 
 export interface QueryResult {
   columns: ColumnInfo[];
@@ -81,6 +86,8 @@ export interface TableInfo {
 
 export class DuckDBProvider implements IDataProvider {
   private static readonly IDLE_CLOSE_MS = 1000;
+  private static readonly XLSX_AUTO_WARM_MAX_BYTES = 10 * 1024 * 1024;
+  private static readonly XLSX_AUTO_WARM_MAX_SHEETS = 25;
   private instance: DuckDBInstance | null = null;
   private connection: DuckDBConnection | null = null;
   private readonly loadedExtensions = new Set<DuckDBExtensionName>();
@@ -94,6 +101,7 @@ export class DuckDBProvider implements IDataProvider {
   private isXlsxMode: boolean;
   private isSqliteMode: boolean;
   private xlsxSheets: string[] = [];
+  private readonly xlsxSheetEstimates = new Map<string, number>();
   private loadedXlsxSheets = new Set<string>();
   private tableCatalog = new Map<string, TableCatalogEntry>();
   private readonly tableRowCountCache = new Map<string, RowCountCacheEntry>();
@@ -255,7 +263,14 @@ export class DuckDBProvider implements IDataProvider {
           this.loadedExtensions,
           "excel"
         );
-        this.xlsxSheets = readXlsxSheetNames(this.filePath);
+        const sheetMeta = readXlsxSheetMetadata(this.filePath);
+        this.xlsxSheets = sheetMeta.map((s) => s.name);
+        this.xlsxSheetEstimates.clear();
+        for (const s of sheetMeta) {
+          if (s.estimatedRows >= 0) {
+            this.xlsxSheetEstimates.set(s.name, s.estimatedRows);
+          }
+        }
         this.loadedXlsxSheets.clear();
         if (this.xlsxSheets.length === 0) {
           await loadXlsxTableOrFallback(this.connection, this.filePath, "data");
@@ -321,6 +336,66 @@ export class DuckDBProvider implements IDataProvider {
     }
     await loadXlsxTableOrFallback(conn, this.filePath, sheet, sheet);
     this.loadedXlsxSheets.add(sheet);
+  }
+
+  getUnloadedXlsxSheets(): string[] {
+    if (
+      !this.isXlsxMode ||
+      this.xlsxSheets.length === 0 ||
+      this.xlsxSheets.length > DuckDBProvider.XLSX_AUTO_WARM_MAX_SHEETS
+    ) {
+      return [];
+    }
+    try {
+      if (
+        fs.statSync(this.filePath).size > DuckDBProvider.XLSX_AUTO_WARM_MAX_BYTES
+      ) {
+        return [];
+      }
+    } catch {
+      return [];
+    }
+    return this.xlsxSheets.filter((s) => !this.loadedXlsxSheets.has(s));
+  }
+
+  async warmXlsxSheet(sheet: string): Promise<SchemaTable | null> {
+    if (!this.isXlsxMode || !this.xlsxSheets.includes(sheet)) {
+      return null;
+    }
+    return this.withConnection(async (conn) => {
+      await this.ensureXlsxSheetLoaded(conn, sheet);
+      let rowCount = -1;
+      const cached = this.tableRowCountCache.get(sheet);
+      if (cached && !cached.estimated) {
+        rowCount = cached.count;
+      } else {
+        const countReader = await conn.runAndReadAll(
+          `SELECT COUNT(*)::BIGINT FROM ${quoteIdent(sheet)}`
+        );
+        rowCount = Number(countReader.getRows()[0][0]);
+        this.tableRowCountCache.set(sheet, {
+          count: rowCount,
+          estimated: false,
+        });
+      }
+      const descReader = await conn.runAndReadAll(
+        `DESCRIBE ${quoteIdent(sheet)}`
+      );
+      const columns: SchemaColumn[] = descReader.getRows().map((r) => ({
+        name: String(r[0] ?? ""),
+        type: String(r[1] ?? "VARCHAR"),
+      }));
+      if (!this.tableCatalog.has(sheet)) {
+        this.tableCatalog.set(sheet, { schema: "main", table: sheet });
+      }
+      return {
+        name: sheet,
+        schema: "main",
+        tableName: sheet,
+        rowCount,
+        columns,
+      };
+    });
   }
 
   private closeHandles(): void {
@@ -468,10 +543,20 @@ export class DuckDBProvider implements IDataProvider {
                 ).map((t) => [t.name, t])
               )
             : new Map<string, SchemaTable>();
-        const tables: SchemaTable[] = this.xlsxSheets.map(
-          (sheet) =>
-            loadedMap.get(sheet) ?? { name: sheet, rowCount: -1, columns: [] }
-        );
+        const tables: SchemaTable[] = this.xlsxSheets.map((sheet) => {
+          const loaded = loadedMap.get(sheet);
+          if (loaded) return loaded;
+          const est = this.xlsxSheetEstimates.get(sheet);
+          if (est !== undefined && est >= 0) {
+            return {
+              name: sheet,
+              rowCount: est,
+              rowCountEstimated: true,
+              columns: [],
+            };
+          }
+          return { name: sheet, rowCount: -1, columns: [] };
+        });
         const attached = await queryAttachedSchemaTables(
           conn,
           this.attachedSources,

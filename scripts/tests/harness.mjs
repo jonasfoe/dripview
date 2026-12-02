@@ -177,6 +177,12 @@ export function createDefaultMockState() {
   return {
     remoteEngine: "auto",
     maxQueryRows: undefined,
+    semanticTypeColoring: undefined,
+    columnHoverHighlight: undefined,
+    defaultPageSize: undefined,
+    maxAutoColumnWidth: undefined,
+    configListeners: [],
+    fireConfigurationChange: null,
     allowCredentialDelivery: true,
     deliverCredentialsCallCount: 0,
     lastNativeWhereCall: null,
@@ -470,11 +476,43 @@ export function createMockVscode(state = createDefaultMockState()) {
           get(key, fallback) {
             if (key === "remoteEngine") return state.remoteEngine ?? fallback;
             if (key === "maxQueryRows") return state.maxQueryRows ?? fallback;
+            if (key === "semanticTypeColoring") {
+              return state.semanticTypeColoring ?? fallback;
+            }
+            if (key === "columnHoverHighlight") {
+              return state.columnHoverHighlight ?? fallback;
+            }
+            if (key === "defaultPageSize") {
+              return state.defaultPageSize ?? fallback;
+            }
+            if (key === "maxAutoColumnWidth") {
+              return state.maxAutoColumnWidth ?? fallback;
+            }
             return fallback;
           },
         };
       },
+      onDidChangeConfiguration(listener) {
+        state.configListeners.push(listener);
+        return {
+          dispose() {
+            const idx = state.configListeners.indexOf(listener);
+            if (idx >= 0) state.configListeners.splice(idx, 1);
+          },
+        };
+      },
     },
+  };
+
+  state.fireConfigurationChange = (section = "dripview") => {
+    const evt = {
+      affectsConfiguration(target) {
+        return target === section || target.startsWith(`${section}.`);
+      },
+    };
+    for (const listener of [...state.configListeners]) {
+      listener(evt);
+    }
   };
 
   return { mockVscode, mockApi, mockParams, mockSummary };

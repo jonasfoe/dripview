@@ -268,6 +268,9 @@ bridge.onMessage((msg: WebviewIncomingMessage) => {
       state.hasDripGrep = msg.hasDripGrep;
       els.askAiBtn.style.display = msg.hasAiChat ? "" : "none";
       break;
+    case "settingsUpdated":
+      grid.applySettings(msg.settings);
+      break;
     case "schemaLoaded":
       state.schemaTables = msg.schema.tables;
       sidebar.renderSchemaTree();

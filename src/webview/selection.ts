@@ -9,6 +9,7 @@ import {
 
 export interface SelectionController {
   resetSelectionVisuals(): void;
+  setEnsureRowVisible(fn: (ri: number) => HTMLTableRowElement | null): void;
   getSelectionRange(): CellRange | null;
   isCellInSelection(ri: number, ci: number): boolean;
   clearCellSelection(): void;
@@ -35,6 +36,14 @@ export function createSelectionController(deps: {
     onShowCellContextMenu,
   } = deps;
   let touchedSelectionEls: HTMLElement[] = [];
+  let ensureRowVisible: ((ri: number) => HTMLTableRowElement | null) | null =
+    null;
+
+  function setEnsureRowVisible(
+    fn: (ri: number) => HTMLTableRowElement | null
+  ): void {
+    ensureRowVisible = fn;
+  }
 
   function resetSelectionVisuals(): void {
     touchedSelectionEls = [];
@@ -124,9 +133,12 @@ export function createSelectionController(deps: {
       return;
     }
 
-    for (let r = range.minRow; r <= range.maxRow; r++) {
-      const tr = tbody.rows[r];
-      if (!tr) continue;
+    for (let i = 0; i < tbody.rows.length; i++) {
+      const tr = tbody.rows[i];
+      const rawRow = tr.getAttribute("data-row");
+      if (rawRow === null) continue;
+      const r = parseInt(rawRow, 10);
+      if (r < range.minRow || r > range.maxRow) continue;
       const rowNumTd = tr.cells[0];
       if (rowNumTd) {
         rowNumTd.classList.add("row-num-selected");
@@ -408,16 +420,19 @@ export function createSelectionController(deps: {
       }
     }
     applySelectionVisuals();
-    const tbody = els.dataGrid.querySelector("tbody");
-    const targetCell =
-      tbody?.rows[state.selection.focus.row]?.cells[
-        state.selection.focus.col + 1
-      ];
+    const focusRow = state.selection.focus.row;
+    const targetTr = ensureRowVisible
+      ? ensureRowVisible(focusRow)
+      : (els.dataGrid.querySelector(
+          `tbody tr[data-row="${focusRow}"]`
+        ) as HTMLTableRowElement | null);
+    const targetCell = targetTr?.cells[state.selection.focus.col + 1];
     targetCell?.scrollIntoView({ block: "nearest", inline: "nearest" });
   });
 
   return {
     resetSelectionVisuals,
+    setEnsureRowVisible,
     getSelectionRange,
     isCellInSelection,
     clearCellSelection,

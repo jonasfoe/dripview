@@ -24,18 +24,43 @@ export interface ColumnInfo {
 
 export type SortDir = "ASC" | "DESC";
 
-export const PAGE_SIZE = 100;
-export const PAGE_SIZE_OPTIONS = [50, 100, 500] as const;
+export const PAGE_SIZE = 500;
+export const PAGE_SIZE_OPTIONS = [100, 500, 1000, 5000] as const;
 export const MAX_QUERY_ROWS = 10_000;
 export const MAX_GRID_CELL_CHARS = 1_000;
 export const CHART_MAX_ROWS = 2_000;
 export const MAX_DIFF_CELL_CHARS = 300;
+export const DEFAULT_MAX_AUTO_COL_WIDTH = 380;
+export const MIN_AUTO_COL_WIDTH = 120;
+export const MAX_AUTO_COL_WIDTH = 1200;
+
+export interface ViewerSettings {
+  semanticTypeColoring: boolean;
+  columnHoverHighlight: boolean;
+  maxAutoColumnWidth: number;
+}
+
+export const DEFAULT_VIEWER_SETTINGS: ViewerSettings = {
+  semanticTypeColoring: true,
+  columnHoverHighlight: true,
+  maxAutoColumnWidth: DEFAULT_MAX_AUTO_COL_WIDTH,
+};
+
+export function normalizeMaxAutoColWidth(raw: unknown): number {
+  if (typeof raw !== "number" || !Number.isFinite(raw)) {
+    return DEFAULT_MAX_AUTO_COL_WIDTH;
+  }
+  return Math.max(
+    MIN_AUTO_COL_WIDTH,
+    Math.min(MAX_AUTO_COL_WIDTH, Math.floor(raw))
+  );
+}
 
 export function normalizePageSize(n?: number): number {
   if (typeof n !== "number" || !Number.isFinite(n) || n <= 0) {
     return PAGE_SIZE;
   }
-  return Math.max(10, Math.min(1000, Math.floor(n)));
+  return Math.max(10, Math.min(5000, Math.floor(n)));
 }
 
 export function truncatePageRows(
@@ -107,6 +132,8 @@ export interface HighlightSearch {
 export interface DeepLinkTarget {
   version?: 1;
   kind?: "schema" | "value" | "metadata";
+  archivePath?: string[];
+  innerFormat?: string;
   table?: string;
   row?: number;
   rows?: number[];
@@ -882,6 +909,11 @@ export interface CapabilitiesMsg {
   hasAiChat?: boolean;
 }
 
+export interface SettingsUpdatedMsg {
+  type: "settingsUpdated";
+  settings: ViewerSettings;
+}
+
 export type WebviewIncomingMessage =
   | QueryResultMsg
   | TableCountUpdatedMsg
@@ -896,4 +928,5 @@ export type WebviewIncomingMessage =
   | ExportCancelledMsg
   | QueryCancelledMsg
   | CopiedMsg
-  | CapabilitiesMsg;
+  | CapabilitiesMsg
+  | SettingsUpdatedMsg;

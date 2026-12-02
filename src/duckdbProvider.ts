@@ -41,6 +41,7 @@ import {
   type TableCatalogEntry,
 } from "./duckdbSchema";
 import {
+  countXmlWorksheetRows,
   readXlsxSheetMetadata,
   readXlsxSheetNames,
   type XlsxSheetMeta,
@@ -56,6 +57,7 @@ import {
 } from "./shared/types";
 
 export {
+  countXmlWorksheetRows,
   readXlsxSheetMetadata,
   readXlsxSheetNames,
   stripDataExtension,
@@ -86,8 +88,6 @@ export interface TableInfo {
 
 export class DuckDBProvider implements IDataProvider {
   private static readonly IDLE_CLOSE_MS = 1000;
-  private static readonly XLSX_AUTO_WARM_MAX_BYTES = 10 * 1024 * 1024;
-  private static readonly XLSX_AUTO_WARM_MAX_SHEETS = 25;
   private instance: DuckDBInstance | null = null;
   private connection: DuckDBConnection | null = null;
   private readonly loadedExtensions = new Set<DuckDBExtensionName>();
@@ -336,66 +336,6 @@ export class DuckDBProvider implements IDataProvider {
     }
     await loadXlsxTableOrFallback(conn, this.filePath, sheet, sheet);
     this.loadedXlsxSheets.add(sheet);
-  }
-
-  getUnloadedXlsxSheets(): string[] {
-    if (
-      !this.isXlsxMode ||
-      this.xlsxSheets.length === 0 ||
-      this.xlsxSheets.length > DuckDBProvider.XLSX_AUTO_WARM_MAX_SHEETS
-    ) {
-      return [];
-    }
-    try {
-      if (
-        fs.statSync(this.filePath).size > DuckDBProvider.XLSX_AUTO_WARM_MAX_BYTES
-      ) {
-        return [];
-      }
-    } catch {
-      return [];
-    }
-    return this.xlsxSheets.filter((s) => !this.loadedXlsxSheets.has(s));
-  }
-
-  async warmXlsxSheet(sheet: string): Promise<SchemaTable | null> {
-    if (!this.isXlsxMode || !this.xlsxSheets.includes(sheet)) {
-      return null;
-    }
-    return this.withConnection(async (conn) => {
-      await this.ensureXlsxSheetLoaded(conn, sheet);
-      let rowCount = -1;
-      const cached = this.tableRowCountCache.get(sheet);
-      if (cached && !cached.estimated) {
-        rowCount = cached.count;
-      } else {
-        const countReader = await conn.runAndReadAll(
-          `SELECT COUNT(*)::BIGINT FROM ${quoteIdent(sheet)}`
-        );
-        rowCount = Number(countReader.getRows()[0][0]);
-        this.tableRowCountCache.set(sheet, {
-          count: rowCount,
-          estimated: false,
-        });
-      }
-      const descReader = await conn.runAndReadAll(
-        `DESCRIBE ${quoteIdent(sheet)}`
-      );
-      const columns: SchemaColumn[] = descReader.getRows().map((r) => ({
-        name: String(r[0] ?? ""),
-        type: String(r[1] ?? "VARCHAR"),
-      }));
-      if (!this.tableCatalog.has(sheet)) {
-        this.tableCatalog.set(sheet, { schema: "main", table: sheet });
-      }
-      return {
-        name: sheet,
-        schema: "main",
-        tableName: sheet,
-        rowCount,
-        columns,
-      };
-    });
   }
 
   private closeHandles(): void {

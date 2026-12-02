@@ -1,4 +1,5 @@
 import {
+  DEFAULT_VIEWER_SETTINGS,
   PAGE_SIZE,
   getColumnTypeFamily,
   normalizeSqlForCopy,
@@ -8,6 +9,7 @@ import {
   type QueryResultMsg,
   type SchemaTable,
   type SortDir,
+  type ViewerSettings,
 } from "../shared/types";
 
 export type ViewSource =
@@ -110,6 +112,7 @@ export interface ViewerState {
   sidebarCollapsed: boolean;
   editorDirty: boolean;
   hasDripGrep: boolean;
+  settings: ViewerSettings;
   highlight: HighlightTarget | null;
   selection: SelectionState;
   layout: GridLayoutState;
@@ -141,6 +144,7 @@ export function createInitialState(): ViewerState {
     sidebarCollapsed: false,
     editorDirty: false,
     hasDripGrep: false,
+    settings: { ...DEFAULT_VIEWER_SETTINGS },
     highlight: null,
     selection: {
       anchor: null,
@@ -505,6 +509,48 @@ export function getCategoryColorIndex(value: string): number {
   return (h >>> 0) % CATEGORY_PILL_COUNT;
 }
 
+export const VIRTUAL_ROW_HEIGHT = 27;
+export const VIRTUAL_OVERSCAN = 15;
+export const VIRTUAL_THRESHOLD = 150;
+
+export interface VirtualWindow {
+  start: number;
+  end: number;
+  topSpacerPx: number;
+  bottomSpacerPx: number;
+  virtualized: boolean;
+}
+
+export function computeVirtualWindow(
+  totalRows: number,
+  scrollTop: number,
+  viewportHeight: number,
+  rowHeight = VIRTUAL_ROW_HEIGHT,
+  overscan = VIRTUAL_OVERSCAN,
+  threshold = VIRTUAL_THRESHOLD
+): VirtualWindow {
+  if (totalRows <= threshold || viewportHeight <= 0) {
+    return {
+      start: 0,
+      end: totalRows,
+      topSpacerPx: 0,
+      bottomSpacerPx: 0,
+      virtualized: false,
+    };
+  }
+  const firstVisible = Math.max(0, Math.floor(scrollTop / rowHeight));
+  const visibleCount = Math.max(1, Math.ceil(viewportHeight / rowHeight));
+  const start = Math.max(0, firstVisible - overscan);
+  const end = Math.min(totalRows, firstVisible + visibleCount + overscan);
+  return {
+    start,
+    end,
+    topSpacerPx: start * rowHeight,
+    bottomSpacerPx: Math.max(0, (totalRows - end) * rowHeight),
+    virtualized: true,
+  };
+}
+
 export type ColumnTextMeasurer = (
   text: string,
   role: "header" | "type" | "cell"
@@ -517,11 +563,12 @@ export function computeColWidth(
   maxWidth: number,
   measureText?: ColumnTextMeasurer
 ): number {
+  const sampleCount = Math.min(rows.length, 500);
   if (measureText) {
     const headerW = measureText(col.name || "", "header") + 28;
     const typeW = measureText((col.type || "").toLowerCase(), "type") + 20;
     let maxCellPx = 0;
-    for (let i = 0; i < rows.length; i++) {
+    for (let i = 0; i < sampleCount; i++) {
       const val = rows[i]?.[colIdx];
       const raw = val === null || val === undefined ? "NULL" : String(val);
       const sample = raw.length > 120 ? raw.slice(0, 120) : raw;
@@ -542,7 +589,7 @@ export function computeColWidth(
     )
   );
   let maxDataLen = 0;
-  for (let i = 0; i < rows.length; i++) {
+  for (let i = 0; i < sampleCount; i++) {
     const val = rows[i]?.[colIdx];
     const len = val === null || val === undefined ? 4 : String(val).length;
     if (len > maxDataLen) maxDataLen = len;

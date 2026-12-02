@@ -854,7 +854,22 @@ body.vscode-high-contrast-light .btn-ai {
   border-right: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.2));
 }
 
-.data-grid tbody tr:nth-child(even) td.row-num {
+.data-grid tbody tr:not(.virtual-spacer) {
+  height: 27px;
+}
+
+.data-grid tbody tr.virtual-spacer td {
+  padding: 0;
+  border: none;
+  background: transparent !important;
+  pointer-events: none;
+}
+
+.data-grid tbody tr.virtual-spacer:hover td {
+  background: transparent !important;
+}
+
+.data-grid tbody tr.row-even td.row-num {
   background-color: var(--vscode-editor-background);
   background-image: linear-gradient(
     var(--vscode-list-hoverBackground, rgba(128, 128, 128, 0.04)),
@@ -896,7 +911,7 @@ body.vscode-high-contrast-light .btn-ai {
   border-right: none;
 }
 
-.data-grid tbody tr:nth-child(even) td {
+.data-grid tbody tr.row-even td {
   background: var(--vscode-list-hoverBackground, rgba(128, 128, 128, 0.04));
 }
 
@@ -1105,6 +1120,27 @@ body.vscode-high-contrast-light .btn-ai {
   background: color-mix(in srgb, var(--vscode-terminal-ansiMagenta, #d670d6) 16%, transparent);
   border-color: color-mix(in srgb, var(--vscode-terminal-ansiMagenta, #d670d6) 28%, transparent);
   color: color-mix(in srgb, var(--vscode-terminal-ansiMagenta, #d670d6) 78%, var(--vscode-editor-foreground));
+}
+
+.data-grid.no-type-coloring .cell-number,
+.data-grid.no-type-coloring .cell-bool-true,
+.data-grid.no-type-coloring .cell-date,
+.data-grid.no-type-coloring .cell-complex {
+  color: inherit;
+}
+
+.data-grid.no-type-coloring .cell-bool-false {
+  color: inherit;
+  opacity: 1;
+}
+
+.data-grid.no-type-coloring .col-type-dot {
+  display: none;
+}
+
+.data-grid.no-type-coloring .null-pill {
+  background: transparent;
+  padding: 0;
 }
 
 /* ─── Cell Preview Modal ─── */

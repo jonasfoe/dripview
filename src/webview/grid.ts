@@ -5,6 +5,7 @@ import {
   type ColumnInfo,
   type SortDir,
   type TableCountUpdatedMsg,
+  type ViewerSettings,
 } from "../shared/types";
 import type { HostBridge } from "./bridge";
 import type { CellPreviewController } from "./cellPreview";
@@ -12,6 +13,8 @@ import { esc, formatTime, type UiChrome, type WebviewElements } from "./dom";
 import type { EditorController } from "./editor";
 import type { SelectionController } from "./selection";
 import {
+  VIRTUAL_ROW_HEIGHT,
+  VIRTUAL_THRESHOLD,
   buildQueryFromClause,
   canExportSource,
   canSortSource,
@@ -19,6 +22,7 @@ import {
   computeCellBarGeometry,
   computeColWidth,
   computeColumnBarScale,
+  computeVirtualWindow,
   getActiveTable,
   getCategoryColorIndex,
   getCellClass,
@@ -31,11 +35,15 @@ import {
   isTruncatedSource,
   quoteIdentSql,
   quoteTableSql,
+  type ColumnBarScale,
   type ColumnTextMeasurer,
+  type ColumnVisualMode,
   type ViewerState,
+  type VirtualWindow,
 } from "./state";
 
 export interface GridController {
+  applySettings(settings: ViewerSettings): void;
   renderGrid(): void;
   renderStatusBar(): void;
   renderPagination(): void;
@@ -74,6 +82,17 @@ export function createGridController(deps: {
 
   let measureCtx: CanvasRenderingContext2D | null | undefined;
   let hoveredColIdx: number | null = null;
+  let renderedWindow: VirtualWindow = {
+    start: 0,
+    end: 0,
+    topSpacerPx: 0,
+    bottomSpacerPx: 0,
+    virtualized: false,
+  };
+  let cachedColVisuals: (ColumnVisualMode | undefined)[] = [];
+  let cachedColBarScales: (ColumnBarScale | null)[] = [];
+  let cachedRowOffset = 0;
+  let scrollRafId: number | null = null;
 
   function setHoveredColumn(nextIdx: number | null): void {
     if (nextIdx === hoveredColIdx) return;
@@ -91,6 +110,10 @@ export function createGridController(deps: {
   }
 
   els.dataGrid.addEventListener("mouseover", (e: MouseEvent) => {
+    if (!state.settings.columnHoverHighlight) {
+      setHoveredColumn(null);
+      return;
+    }
     const target = (e.target as HTMLElement | null)?.closest(
       "td[data-col], th[data-col-idx]"
     ) as HTMLElement | null;
@@ -140,7 +163,29 @@ export function createGridController(deps: {
     colIdx: number,
     measurer?: ColumnTextMeasurer
   ): number {
-    return computeColWidth(col, colIdx, state.rows, 380, measurer);
+    return computeColWidth(
+      col,
+      colIdx,
+      state.rows,
+      state.settings.maxAutoColumnWidth,
+      measurer
+    );
+  }
+
+  function applySettings(settings: ViewerSettings): void {
+    const widthChanged =
+      state.settings.maxAutoColumnWidth !== settings.maxAutoColumnWidth;
+    state.settings = { ...settings };
+    els.dataGrid.classList.toggle(
+      "no-type-coloring",
+      !settings.semanticTypeColoring
+    );
+    if (!settings.columnHoverHighlight) {
+      setHoveredColumn(null);
+    }
+    if (widthChanged && state.columns.length > 0 && state.activeView === "table") {
+      renderGrid();
+    }
   }
 
   function fitColWidth(col: ColumnInfo, colIdx: number): number {
@@ -564,11 +609,167 @@ export function createGridController(deps: {
     ui.mountContextMenu(menu, { x: e.clientX, y: e.clientY }, true);
   }
 
+  function renderRowsRangeHtml(
+    start: number,
+    end: number,
+    topSpacerPx: number,
+    bottomSpacerPx: number
+  ): string {
+    const totalColSpan = state.columns.length + 2;
+    const highlightRow = state.highlight?.row ?? null;
+    let html = "";
+    if (topSpacerPx > 0) {
+      html += `<tr class="virtual-spacer" aria-hidden="true"><td colspan="${totalColSpan}" style="height:${topSpacerPx}px"></td></tr>`;
+    }
+    for (let ri = start; ri < end; ri++) {
+      const row = state.rows[ri] as unknown[];
+      const isHighlightedRow = highlightRow !== null && ri === highlightRow;
+      const classes: string[] = [];
+      if (ri % 2 === 1) classes.push("row-even");
+      if (isHighlightedRow) classes.push("row-highlight");
+      const classAttr = classes.length > 0 ? ` class="${classes.join(" ")}"` : "";
+
+      html += `<tr data-row="${ri}"${classAttr}>`;
+      html += `<td class="row-num" data-row="${ri}">${cachedRowOffset + ri + 1}</td>`;
+      for (let ci = 0; ci < row.length; ci++) {
+        const cell = row[ci];
+        const dataAttrs = `data-row="${ri}" data-col="${ci}"`;
+        const isHighlightedCol = isHighlightedCell(state, ri, ci);
+        const hiClass = isHighlightedCol ? " cell-highlight" : "";
+        const truncated = isCellTruncated(state, ri, ci);
+        const truncClass = truncated ? " cell-truncated" : "";
+        const truncTitle = truncated
+          ? ' title="Truncated — double-click to inspect full value"'
+          : "";
+        if (cell === null || cell === undefined) {
+          html += `<td class="cell-null cell-clickable${hiClass}" ${dataAttrs}><span class="null-pill">NULL</span></td>`;
+        } else {
+          const cls = getCellClass(cell, state.columns[ci]);
+          const text = String(cell);
+          const visual = cachedColVisuals[ci];
+          const barScale = cachedColBarScales[ci];
+          if (visual === "bars" && barScale) {
+            const geom = computeCellBarGeometry(cell, barScale);
+            if (geom) {
+              const barCls = geom.negative ? "cell-bar-neg" : "cell-bar-pos";
+              const zeroLine = barScale.diverging
+                ? `<span class="cell-bar-zero" style="left:${barScale.zeroPct.toFixed(2)}%" aria-hidden="true"></span>`
+                : "";
+              html += `<td class="${cls} cell-has-bar cell-clickable${hiClass}${truncClass}" ${dataAttrs}${truncTitle}><span class="cell-bar ${barCls}" style="left:${geom.leftPct.toFixed(2)}%;width:${geom.widthPct.toFixed(2)}%" aria-hidden="true"></span>${zeroLine}<span class="cell-bar-val">${esc(text)}</span></td>`;
+              continue;
+            }
+          }
+          if (visual === "pills" && text.length > 0) {
+            const pillIdx = getCategoryColorIndex(text);
+            html += `<td class="${cls} cell-has-pill cell-clickable${hiClass}${truncClass}" ${dataAttrs}${truncTitle}><span class="cat-pill cat-pill-${pillIdx}">${esc(text)}</span></td>`;
+            continue;
+          }
+          html += `<td class="${cls} cell-clickable${hiClass}${truncClass}" ${dataAttrs}${truncTitle}>${esc(text)}</td>`;
+        }
+      }
+      html += '<td class="col-spacer" aria-hidden="true"></td>';
+      html += "</tr>";
+    }
+    if (bottomSpacerPx > 0) {
+      html += `<tr class="virtual-spacer" aria-hidden="true"><td colspan="${totalColSpan}" style="height:${bottomSpacerPx}px"></td></tr>`;
+    }
+    return html;
+  }
+
+  function updateVirtualRows(force = false): void {
+    if (
+      state.activeView !== "table" ||
+      state.rows.length <= VIRTUAL_THRESHOLD ||
+      state.columns.length === 0
+    ) {
+      return;
+    }
+    const next = computeVirtualWindow(
+      state.rows.length,
+      els.gridContainer.scrollTop,
+      els.gridContainer.clientHeight
+    );
+    if (
+      !force &&
+      next.start === renderedWindow.start &&
+      next.end === renderedWindow.end &&
+      next.virtualized === renderedWindow.virtualized
+    ) {
+      return;
+    }
+    const tbody = els.dataGrid.querySelector("tbody");
+    if (!tbody) return;
+    tbody.innerHTML = renderRowsRangeHtml(
+      next.start,
+      next.end,
+      next.topSpacerPx,
+      next.bottomSpacerPx
+    );
+    renderedWindow = next;
+    selection.applySelectionVisuals();
+  }
+
+  function scheduleVirtualUpdate(): void {
+    if (scrollRafId !== null) return;
+    scrollRafId = requestAnimationFrame(() => {
+      scrollRafId = null;
+      updateVirtualRows(false);
+    });
+  }
+
+  function ensureRowVisible(rowIdx: number): HTMLTableRowElement | null {
+    if (rowIdx < 0 || rowIdx >= state.rows.length) return null;
+    if (renderedWindow.virtualized) {
+      const rowTop = rowIdx * VIRTUAL_ROW_HEIGHT;
+      const headerH =
+        (els.dataGrid.querySelector("thead") as HTMLElement | null)
+          ?.offsetHeight ?? 44;
+      const viewH = Math.max(
+        VIRTUAL_ROW_HEIGHT,
+        els.gridContainer.clientHeight - headerH
+      );
+      if (rowTop < els.gridContainer.scrollTop) {
+        els.gridContainer.scrollTop = rowTop;
+      } else if (
+        rowTop + VIRTUAL_ROW_HEIGHT >
+        els.gridContainer.scrollTop + viewH
+      ) {
+        els.gridContainer.scrollTop = rowTop + VIRTUAL_ROW_HEIGHT - viewH;
+      }
+      if (rowIdx < renderedWindow.start || rowIdx >= renderedWindow.end) {
+        updateVirtualRows(true);
+      }
+    }
+    return els.dataGrid.querySelector(
+      `tbody tr[data-row="${rowIdx}"]`
+    ) as HTMLTableRowElement | null;
+  }
+
+  selection.setEnsureRowVisible(ensureRowVisible);
+  els.gridContainer.addEventListener("scroll", scheduleVirtualUpdate, {
+    passive: true,
+  });
+  if (typeof ResizeObserver !== "undefined") {
+    const ro = new ResizeObserver(() => {
+      if (state.rows.length > VIRTUAL_THRESHOLD) {
+        scheduleVirtualUpdate();
+      }
+    });
+    ro.observe(els.gridContainer);
+  }
+
   function renderGrid(): void {
     setHoveredColumn(null);
     selection.resetSelectionVisuals();
 
     if (state.columns.length === 0) {
+      renderedWindow = {
+        start: 0,
+        end: 0,
+        topSpacerPx: 0,
+        bottomSpacerPx: 0,
+        virtualized: false,
+      };
       els.dataGrid.style.removeProperty("--grid-cols-w");
       els.dataGrid.innerHTML =
         '<tbody><tr><td style="padding:20px;color:var(--vscode-descriptionForeground)">Query returned no columns.</td></tr></tbody>';
@@ -576,6 +777,7 @@ export function createGridController(deps: {
     }
 
     const rowOffset = state.page * state.pageSize;
+    cachedRowOffset = rowOffset;
     const maxRowNumDigits = String(
       rowOffset + Math.max(state.rows.length, 1)
     ).length;
@@ -616,11 +818,11 @@ export function createGridController(deps: {
       ? "Click to sort · Right-click for column actions"
       : "Right-click for column actions";
 
-    const colVisuals = state.columns.map((col) =>
+    cachedColVisuals = state.columns.map((col) =>
       state.layout.columnVisuals.get(getColWidthKey(state.source, col.name))
     );
-    const colBarScales = state.columns.map((col, i) =>
-      colVisuals[i] === "bars" && getColumnTypeFamily(col.type) === "number"
+    cachedColBarScales = state.columns.map((col, i) =>
+      cachedColVisuals[i] === "bars" && getColumnTypeFamily(col.type) === "number"
         ? computeColumnBarScale(state.rows, i)
         : null
     );
@@ -644,48 +846,27 @@ export function createGridController(deps: {
     html += "</tr></thead><tbody>";
 
     const highlightRow = state.highlight?.row ?? null;
-    state.rows.forEach((row, ri) => {
-      const isHighlightedRow = highlightRow !== null && ri === highlightRow;
-      html += `<tr${isHighlightedRow ? ' class="row-highlight"' : ""}>`;
-      html += `<td class="row-num" data-row="${ri}">${rowOffset + ri + 1}</td>`;
-      (row as unknown[]).forEach((cell, ci) => {
-        const dataAttrs = `data-row="${ri}" data-col="${ci}"`;
-        const isHighlightedCol = isHighlightedCell(state, ri, ci);
-        const hiClass = isHighlightedCol ? " cell-highlight" : "";
-        const truncated = isCellTruncated(state, ri, ci);
-        const truncClass = truncated ? " cell-truncated" : "";
-        const truncTitle = truncated
-          ? ' title="Truncated — double-click to inspect full value"'
-          : "";
-        if (cell === null || cell === undefined) {
-          html += `<td class="cell-null cell-clickable${hiClass}" ${dataAttrs}><span class="null-pill">NULL</span></td>`;
-        } else {
-          const cls = getCellClass(cell, state.columns[ci]);
-          const text = String(cell);
-          const visual = colVisuals[ci];
-          const barScale = colBarScales[ci];
-          if (visual === "bars" && barScale) {
-            const geom = computeCellBarGeometry(cell, barScale);
-            if (geom) {
-              const barCls = geom.negative ? "cell-bar-neg" : "cell-bar-pos";
-              const zeroLine = barScale.diverging
-                ? `<span class="cell-bar-zero" style="left:${barScale.zeroPct.toFixed(2)}%" aria-hidden="true"></span>`
-                : "";
-              html += `<td class="${cls} cell-has-bar cell-clickable${hiClass}${truncClass}" ${dataAttrs}${truncTitle}><span class="cell-bar ${barCls}" style="left:${geom.leftPct.toFixed(2)}%;width:${geom.widthPct.toFixed(2)}%" aria-hidden="true"></span>${zeroLine}<span class="cell-bar-val">${esc(text)}</span></td>`;
-              return;
-            }
-          }
-          if (visual === "pills" && text.length > 0) {
-            const pillIdx = getCategoryColorIndex(text);
-            html += `<td class="${cls} cell-has-pill cell-clickable${hiClass}${truncClass}" ${dataAttrs}${truncTitle}><span class="cat-pill cat-pill-${pillIdx}">${esc(text)}</span></td>`;
-            return;
-          }
-          html += `<td class="${cls} cell-clickable${hiClass}${truncClass}" ${dataAttrs}${truncTitle}>${esc(text)}</td>`;
-        }
-      });
-      html += '<td class="col-spacer" aria-hidden="true"></td>';
-      html += "</tr>";
-    });
+    if (highlightRow !== null && state.rows.length > VIRTUAL_THRESHOLD) {
+      els.gridContainer.scrollTop = Math.max(
+        0,
+        highlightRow * VIRTUAL_ROW_HEIGHT -
+          Math.floor(els.gridContainer.clientHeight / 2)
+      );
+    } else if (highlightRow === null) {
+      els.gridContainer.scrollTop = 0;
+    }
+
+    renderedWindow = computeVirtualWindow(
+      state.rows.length,
+      els.gridContainer.scrollTop,
+      els.gridContainer.clientHeight
+    );
+    html += renderRowsRangeHtml(
+      renderedWindow.start,
+      renderedWindow.end,
+      renderedWindow.topSpacerPx,
+      renderedWindow.bottomSpacerPx
+    );
     html += "</tbody>";
 
     els.dataGrid.innerHTML = html;
@@ -693,6 +874,9 @@ export function createGridController(deps: {
     initSortHeaders();
     initColumnHeaderContextMenu();
     selection.bindGridSelection();
+    if (state.selection.anchor || state.selection.focus) {
+      selection.applySelectionVisuals();
+    }
 
     const highlightedCell = els.dataGrid.querySelector("td.cell-highlight");
     const highlightedRow = els.dataGrid.querySelector("tr.row-highlight");
@@ -1016,6 +1200,7 @@ export function createGridController(deps: {
   }
 
   return {
+    applySettings,
     renderGrid,
     renderStatusBar,
     renderPagination,

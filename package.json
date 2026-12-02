@@ -320,6 +320,29 @@
           "minimum": 100,
           "maximum": 1000000,
           "description": "Maximum number of rows buffered in extension-host memory for custom SQL queries (table browsing and file exports are uncapped)."
+        },
+        "dripview.semanticTypeColoring": {
+          "type": "boolean",
+          "default": true,
+          "description": "Tint grid cells and column-header type dots by data type family (numbers, booleans, dates, nested types) and render NULL values as subtle pills."
+        },
+        "dripview.columnHoverHighlight": {
+          "type": "boolean",
+          "default": true,
+          "description": "Highlight the active column header when hovering over cells in that column."
+        },
+        "dripview.defaultPageSize": {
+          "type": "integer",
+          "enum": [100, 500, 1000, 5000],
+          "default": 500,
+          "description": "Default number of rows per page when opening a DripView tab."
+        },
+        "dripview.maxAutoColumnWidth": {
+          "type": "integer",
+          "default": 380,
+          "minimum": 120,
+          "maximum": 1200,
+          "description": "Maximum auto-fitted column width (in pixels) before cell text truncates with an ellipsis."
         }
       }
     }

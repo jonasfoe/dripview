@@ -155,6 +155,7 @@ describe("DripViewSession host behavior and single-source-of-truth", () => {
         type: "getQueryPage",
         resultId: multiInit.resultId,
         page: 1,
+        pageSize: 100,
       });
       const sortedPage1 = postedMessages[postedMessages.length - 1];
       assert.equal(sortedPage1.page, 1);
@@ -660,10 +661,10 @@ describe("DripViewSession host behavior and single-source-of-truth", () => {
     }
   });
 
-  it("populates XLSX sheet estimates immediately and warms remaining sheets asynchronously", async (t) => {
+  it("populates XLSX sheet row counts immediately via XML scan without background read_xlsx", async (t) => {
     const { DripViewSession } = env.exports.ai;
-    const xlsxPath = join(sessionDir, "warmup-dim.xlsx");
-    writeMinimalXlsx(xlsxPath, { withDimensions: true });
+    const xlsxPath = join(sessionDir, "instant-xml-counts.xlsx");
+    writeMinimalXlsx(xlsxPath);
 
     const mockContext = createMockContext(env.mockVscode);
     const { webview, postedMessages, dispatch } = createMockWebview();
@@ -694,32 +695,7 @@ describe("DripViewSession host behavior and single-source-of-truth", () => {
       assert.ok(initOrders, "Expected Orders sheet in initial schema");
       assert.equal(initOrders.rowCount, 1);
       assert.equal(initOrders.rowCountEstimated, true);
-
-      let warmed = false;
-      const deadline = Date.now() + 3000;
-      while (Date.now() < deadline) {
-        const latestSchema = [...postedMessages]
-          .reverse()
-          .find((m) => m.type === "schemaLoaded");
-        const orders = latestSchema?.schema.tables.find(
-          (tbl) => tbl.name === "Orders"
-        );
-        if (
-          orders &&
-          orders.rowCount === 1 &&
-          !orders.rowCountEstimated &&
-          orders.columns.some((c) => c.name === "order_id")
-        ) {
-          warmed = true;
-          break;
-        }
-        await new Promise((r) => setTimeout(r, 20));
-      }
-      assert.equal(
-        warmed,
-        true,
-        "Expected background XLSX warmup to populate Orders exact rowCount and columns"
-      );
+      assert.equal(initOrders.columns.length, 0);
     } finally {
       xlsxSession.dispose();
     }
@@ -768,6 +744,58 @@ describe("DripViewSession host behavior and single-source-of-truth", () => {
       assert.deepEqual(recoveredResult.rows, [[42, "ok"]]);
     } finally {
       retrySession.dispose();
+    }
+  });
+
+  it("applies defaultPageSize and live settingsUpdated events", async () => {
+    const { DripViewSession } = env.exports.ai;
+    env.mockState.defaultPageSize = 100;
+    env.mockState.semanticTypeColoring = false;
+    env.mockState.columnHoverHighlight = false;
+    env.mockState.maxAutoColumnWidth = 260;
+
+    const mockContext = createMockContext(env.mockVscode);
+    const { webview, postedMessages, dispatch } = createMockWebview();
+    const cfgSession = new DripViewSession(mockContext, webview, tracksUri);
+
+    try {
+      await cfgSession.initialize();
+      await dispatch({ type: "ready" });
+
+      const initSettings = postedMessages.find(
+        (m) => m.type === "settingsUpdated"
+      );
+      assert.ok(initSettings, "Expected settingsUpdated on ready");
+      assert.deepEqual(initSettings.settings, {
+        semanticTypeColoring: false,
+        columnHoverHighlight: false,
+        maxAutoColumnWidth: 260,
+      });
+
+      const firstQuery = postedMessages.find((m) => m.type === "queryResult");
+      assert.ok(firstQuery, "Expected initial queryResult");
+      assert.equal(firstQuery.pageSize, 100);
+
+      env.mockState.semanticTypeColoring = true;
+      env.mockState.columnHoverHighlight = true;
+      env.mockState.maxAutoColumnWidth = 420;
+      const beforeChangeIdx = postedMessages.length;
+      env.mockState.fireConfigurationChange("dripview");
+      const updatedMsg = postedMessages
+        .slice(beforeChangeIdx)
+        .find((m) => m.type === "settingsUpdated");
+      assert.ok(updatedMsg, "Expected live settingsUpdated after config change");
+      assert.deepEqual(updatedMsg.settings, {
+        semanticTypeColoring: true,
+        columnHoverHighlight: true,
+        maxAutoColumnWidth: 420,
+      });
+    } finally {
+      cfgSession.dispose();
+      env.mockState.defaultPageSize = undefined;
+      env.mockState.semanticTypeColoring = undefined;
+      env.mockState.columnHoverHighlight = undefined;
+      env.mockState.maxAutoColumnWidth = undefined;
     }
   });
 });

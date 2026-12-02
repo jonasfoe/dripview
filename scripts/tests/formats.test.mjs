@@ -370,8 +370,23 @@ describe("DripView format engines and DuckDBProvider", () => {
         assert.equal(schema.tables.length, 11);
         assert.ok(
           schema.tables.every(
-            (tbl) => tbl.rowCount === -1 && tbl.columns.length === 0
+            (tbl) =>
+              tbl.rowCount > 0 &&
+              tbl.rowCountEstimated === true &&
+              tbl.columns.length === 0
           )
+        );
+        assert.equal(
+          schema.tables.find((tbl) => tbl.name === "Artist")?.rowCount,
+          275
+        );
+        assert.equal(
+          schema.tables.find((tbl) => tbl.name === "PlaylistTrack")?.rowCount,
+          8715
+        );
+        assert.equal(
+          schema.tables.find((tbl) => tbl.name === "Track")?.rowCount,
+          3503
         );
         const invoiceData = await xlsxProvider.getTableData("Invoice", 0);
         assert.ok(
@@ -382,13 +397,10 @@ describe("DripView format engines and DuckDBProvider", () => {
           (tbl) => tbl.name === "Invoice"
         );
         assert.ok(
-          invEntry && invEntry.rowCount === 412 && invEntry.columns.length > 0
-        );
-        const warmedArtist = await xlsxProvider.warmXlsxSheet("Artist");
-        assert.ok(
-          warmedArtist &&
-            warmedArtist.rowCount === 275 &&
-            warmedArtist.columns.length > 0
+          invEntry &&
+            invEntry.rowCount === 412 &&
+            !invEntry.rowCountEstimated &&
+            invEntry.columns.length > 0
         );
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);

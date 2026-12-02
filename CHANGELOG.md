@@ -8,8 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- **Background `.xlsx` sheet row counts & instant estimates:** Multi-sheet Excel workbooks now extract `<dimension>` row-count estimates immediately on open and asynchronously load remaining sheets (up to 10 MB / 25 sheets) in the background so Sidebar row counts and columns populate without clicking every tab.
+- **Instant `.xlsx` sheet row counts:** Multi-sheet Excel workbooks now populate estimated sheet row counts immediately on open via `<dimension>` headers or a fast XML `<row>` scan without background `read_xlsx` parsing.
+- **Virtualized grid rows & larger page sizes (`100 / 500 / 1,000 / 5,000`, default `500`):** Fixed-height virtual scrolling keeps DOM nodes bounded on wide/large pages while preserving `Ctrl+A`, range selection stats, `Ctrl+C` copy, and keyboard navigation.
 - **Semantic type tinting, data bars, category pills & column hover highlight:** Grid cells and column type headers now tint subtly by theme-safe type family (numbers, booleans, dates, nested types, plus `NULL` pills), hovering highlights the active column header, and column right-click menus add per-column **Show data bars** (including diverging negative/positive bars) and **Color by value (pills)** toggles.
+- **New grid settings (`dripview.*`):** Exposed live-updating settings for `dripview.semanticTypeColoring` (turn semantic cell/dot tinting and `NULL` pills on/off), `dripview.columnHoverHighlight`, `dripview.defaultPageSize` (`100` / `500` / `1000` / `5000`, default `500`), and `dripview.maxAutoColumnWidth` (`120`–`1200` px).
 
 ### Changed
 - **Tighter content-fitting column widths:** Grid column sizing now measures actual font glyph widths via Canvas (with tighter fallback heuristics) and slims down row-number column widths so columns hug their headers and cell values cleanly.

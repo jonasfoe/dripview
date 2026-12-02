@@ -7,9 +7,10 @@ const CD_SIGNATURE = 0x02014b50;
 const LOCAL_HEADER_SIGNATURE = 0x04034b50;
 
 const MAX_XLSX_STAT_BYTES = 50 * 1024 * 1024;
-const MAX_SHEET_UNCOMPRESSED_BYTES = 8 * 1024 * 1024;
+const MAX_SHEET_UNCOMPRESSED_BYTES = 16 * 1024 * 1024;
 const MAX_SHEET_UNKNOWN_COMPRESSED_BYTES = 2 * 1024 * 1024;
-const DIMENSION_SCAN_PREFIX_BYTES = 8192;
+const DIMENSION_SCAN_PREFIX_BYTES = 16384;
+const ROW_TAG_NEEDLE = Buffer.from("<row");
 
 export interface XlsxSheetMeta {
   name: string;
@@ -160,6 +161,22 @@ export function parseDimensionEstimatedRows(ref: string): number {
 }
 
 /**
+ * Count `<row ...>` elements in a worksheet XML buffer (minus 1 header row).
+ */
+export function countXmlWorksheetRows(sheetBuf: Buffer): number {
+  let count = 0;
+  let pos = 0;
+  while ((pos = sheetBuf.indexOf(ROW_TAG_NEEDLE, pos)) !== -1) {
+    const nextByte = sheetBuf[pos + 4];
+    if (nextByte === 0x20 || nextByte === 0x3e || nextByte === 0x2f) {
+      count++;
+    }
+    pos += 4;
+  }
+  return count === 0 ? 0 : Math.max(0, count - 1);
+}
+
+/**
  * Extract ordered worksheet names and instant `<dimension ref="..."/>` row-count
  * estimates from an `.xlsx` ZIP archive without running a full workbook parse.
  * Returns `[]` if parsing fails so callers can gracefully fall back to DuckDB's default sheet.
@@ -234,6 +251,9 @@ export function readXlsxSheetMetadata(filePath: string): XlsxSheetMeta[] {
               );
               if (dimMatch) {
                 estimatedRows = parseDimensionEstimatedRows(dimMatch[1]);
+              }
+              if (estimatedRows < 0) {
+                estimatedRows = countXmlWorksheetRows(sheetBuf);
               }
             }
           } catch {

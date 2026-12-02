@@ -268,7 +268,7 @@ describe("DripView pure unit tests", () => {
     );
   });
 
-  it("discovers synthetic XLSX sheet names and <dimension> row estimates", () => {
+  it("discovers synthetic XLSX sheet names, <dimension>, and XML <row> counts", () => {
     const synthXlsx = join(env.workDir, "synthetic-unit.xlsx");
     writeMinimalXlsx(synthXlsx);
     assert.deepEqual(env.exports.readXlsxSheetNames(synthXlsx), [
@@ -276,8 +276,8 @@ describe("DripView pure unit tests", () => {
       "Orders",
     ]);
     assert.deepEqual(env.exports.readXlsxSheetMetadata(synthXlsx), [
-      { name: "Users", estimatedRows: -1 },
-      { name: "Orders", estimatedRows: -1 },
+      { name: "Users", estimatedRows: 1 },
+      { name: "Orders", estimatedRows: 1 },
     ]);
 
     const dimXlsx = join(env.workDir, "synthetic-dim-unit.xlsx");
@@ -286,6 +286,12 @@ describe("DripView pure unit tests", () => {
       { name: "Users", estimatedRows: 1 },
       { name: "Orders", estimatedRows: 1 },
     ]);
+
+    const xmlBuf = Buffer.from(
+      '<worksheet><sheetData><row r="1"></row><row r="2"/><row r="3"></row></sheetData><rowBreaks count="1"/><rowItems/></worksheet>',
+      "utf8"
+    );
+    assert.equal(env.exports.countXmlWorksheetRows(xmlBuf), 2);
   });
 
   it("validates read-only SQL in aiSqlGuard", () => {
@@ -490,11 +496,12 @@ describe("DripView pure unit tests", () => {
     assert.equal(textStats.nonNullCount, 2);
     assert.equal(textStats.numericCount, 0);
 
-    assert.equal(normalizePageSize(undefined), 100);
-    assert.equal(normalizePageSize(50), 50);
+    assert.equal(normalizePageSize(undefined), 500);
+    assert.equal(normalizePageSize(100), 100);
     assert.equal(normalizePageSize(500), 500);
+    assert.equal(normalizePageSize(5000), 5000);
     assert.equal(normalizePageSize(5), 10);
-    assert.equal(normalizePageSize(5000), 1000);
+    assert.equal(normalizePageSize(99999), 5000);
 
     assert.equal(parseChartNumber(null), null);
     assert.equal(parseChartNumber(undefined), null);
@@ -1124,5 +1131,35 @@ describe("DripView pure unit tests", () => {
     const p2 = getCategoryColorIndex("PRAME");
     assert.equal(p1, p2);
     assert.ok(p1 >= 0 && p1 < CATEGORY_PILL_COUNT);
+
+    const { normalizeMaxAutoColWidth } = env.exports;
+    assert.equal(normalizeMaxAutoColWidth(undefined), 380);
+    assert.equal(normalizeMaxAutoColWidth(Number.NaN), 380);
+    assert.equal(normalizeMaxAutoColWidth(40), 120);
+    assert.equal(normalizeMaxAutoColWidth(2500), 1200);
+    assert.equal(normalizeMaxAutoColWidth(412.9), 412);
+
+    const { computeVirtualWindow } = env.exports.webviewState;
+    assert.deepEqual(computeVirtualWindow(120, 0, 540), {
+      start: 0,
+      end: 120,
+      topSpacerPx: 0,
+      bottomSpacerPx: 0,
+      virtualized: false,
+    });
+
+    const midWin = computeVirtualWindow(5000, 2700, 540, 27, 15, 150);
+    assert.deepEqual(midWin, {
+      start: 85,
+      end: 135,
+      topSpacerPx: 85 * 27,
+      bottomSpacerPx: (5000 - 135) * 27,
+      virtualized: true,
+    });
+
+    const endWin = computeVirtualWindow(5000, 5000 * 27, 540, 27, 15, 150);
+    assert.equal(endWin.end, 5000);
+    assert.equal(endWin.bottomSpacerPx, 0);
+    assert.equal(endWin.virtualized, true);
   });
 });

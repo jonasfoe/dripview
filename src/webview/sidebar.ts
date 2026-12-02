@@ -1,0 +1,332 @@
+import type { SchemaTable } from "../shared/types";
+import type { HostBridge } from "./bridge";
+import { formatNumber, type UiChrome, type WebviewElements } from "./dom";
+import type { EditorController } from "./editor";
+import {
+  clearHighlightTarget,
+  getActiveTable,
+  getContextTable,
+  quoteIdentSql,
+  type ViewerState,
+} from "./state";
+
+export interface SidebarController {
+  renderSchemaTree(): void;
+  syncSidebarActiveState(): void;
+  setSidebarCollapsed(collapsed: boolean): void;
+}
+
+export function createSidebarController(deps: {
+  state: ViewerState;
+  els: WebviewElements;
+  bridge: HostBridge;
+  editor: EditorController;
+  ui: UiChrome;
+  onSelectTable: (table: string) => void;
+  onShowColumnContextMenu: (
+    pos: { x: number; y: number },
+    colName: string,
+    colIdx?: number
+  ) => void;
+}): SidebarController {
+  const {
+    state,
+    els,
+    bridge,
+    editor,
+    ui,
+    onSelectTable,
+    onShowColumnContextMenu,
+  } = deps;
+
+  function setSidebarCollapsed(collapsed: boolean): void {
+    state.sidebarCollapsed = collapsed;
+    els.sidebar.style.display = collapsed ? "none" : "flex";
+    els.sidebarResizer.style.display = collapsed ? "none" : "block";
+    els.sidebarExpandBtn.style.display = collapsed ? "flex" : "none";
+  }
+
+  function showTableContextMenu(e: MouseEvent, tableName: string): void {
+    ui.closeContextMenu();
+    const menu = document.createElement("div");
+    menu.className = "context-menu";
+
+    ui.addContextMenuItem(menu, "Describe", () => {
+      clearHighlightTarget(state);
+      ui.showLoading();
+      ui.clearError();
+      bridge.postMessage({ type: "describeTable", table: tableName });
+    });
+
+    ui.addContextMenuItem(menu, "Profile", () => {
+      clearHighlightTarget(state);
+      ui.showLoading();
+      ui.clearError();
+      bridge.postMessage({ type: "summarize", table: tableName });
+    });
+
+    ui.mountContextMenu(menu, { x: e.clientX, y: e.clientY }, false);
+  }
+
+  function createSchemaTableItem(
+    t: SchemaTable,
+    displayLabel: string,
+    filterNeedle?: string
+  ): HTMLLIElement {
+    const li = document.createElement("li");
+    li.className = "tree-item";
+
+    const activeTable = getActiveTable(state.source);
+    const contextTable = getContextTable(state.source);
+    const isActive = activeTable === t.name;
+    const isContextActive = !activeTable && contextTable === t.name;
+
+    const row = document.createElement("div");
+    row.className =
+      "tree-table" +
+      (isActive ? " active" : isContextActive ? " context-active" : "");
+    row.setAttribute("data-table", t.name);
+    if (isContextActive) {
+      row.title = `Showing query results from ${t.name} — click to browse full table`;
+    }
+
+    const matchingCols = filterNeedle
+      ? t.columns.filter((c) => c.name.toLowerCase().includes(filterNeedle))
+      : t.columns;
+    const tableMatches = filterNeedle
+      ? t.name.toLowerCase().includes(filterNeedle) ||
+        (t.catalog?.toLowerCase().includes(filterNeedle) ?? false) ||
+        (t.schema?.toLowerCase().includes(filterNeedle) ?? false)
+      : true;
+    const isExpanded =
+      state.expandedTables.has(t.name) ||
+      Boolean(filterNeedle && !tableMatches && matchingCols.length > 0);
+
+    const toggle = document.createElement("span");
+    toggle.className = "tree-toggle" + (isExpanded ? " expanded" : "");
+    toggle.textContent = "▶";
+    toggle.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (state.expandedTables.has(t.name)) {
+        state.expandedTables.delete(t.name);
+      } else {
+        state.expandedTables.add(t.name);
+      }
+      renderSchemaTree();
+    });
+
+    const name = document.createElement("span");
+    name.className = "tree-table-name";
+    name.textContent = displayLabel;
+    name.title = t.name;
+
+    const badge = document.createElement("span");
+    badge.className = "table-badge";
+    if (t.rowCount < 0) {
+      badge.textContent = "";
+      badge.title = "Row count loads when opened";
+    } else if (t.rowCountEstimated) {
+      badge.textContent = `~${formatNumber(t.rowCount)}`;
+      badge.title = `~${t.rowCount.toLocaleString()} rows (estimated)`;
+    } else {
+      badge.textContent = formatNumber(t.rowCount);
+      badge.title = t.rowCount.toLocaleString() + " rows";
+    }
+
+    row.appendChild(toggle);
+    row.appendChild(name);
+    row.appendChild(badge);
+    row.addEventListener("click", () => onSelectTable(t.name));
+    row.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      showTableContextMenu(e as MouseEvent, t.name);
+    });
+    li.appendChild(row);
+
+    if (isExpanded) {
+      const colsToShow =
+        filterNeedle && !tableMatches && matchingCols.length > 0
+          ? matchingCols
+          : t.columns;
+      const colList = document.createElement("ul");
+      colList.className = "tree-columns";
+      colsToShow.forEach((col) => {
+        const colItem = document.createElement("li");
+        colItem.className = "tree-column";
+
+        const colName = document.createElement("span");
+        colName.className = "tree-col-name";
+        colName.textContent = col.name;
+        colName.title = `Click to insert ${quoteIdentSql(col.name)} into editor`;
+        colName.addEventListener("click", (e) => {
+          e.stopPropagation();
+          editor.insertAtCursor(quoteIdentSql(col.name));
+        });
+
+        colItem.addEventListener("contextmenu", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          const me = e as MouseEvent;
+          onShowColumnContextMenu({ x: me.clientX, y: me.clientY }, col.name);
+        });
+
+        const colType = document.createElement("span");
+        colType.className = "tree-col-type";
+        colType.textContent = col.type.toLowerCase();
+
+        colItem.appendChild(colName);
+        colItem.appendChild(colType);
+        colList.appendChild(colItem);
+      });
+      li.appendChild(colList);
+    }
+
+    return li;
+  }
+
+  function renderSchemaTree(): void {
+    els.tableList.innerHTML = "";
+    if (state.schemaTables.length === 0) {
+      const li = document.createElement("li");
+      li.className = "table-empty";
+      li.textContent = "No tables found";
+      els.tableList.appendChild(li);
+      return;
+    }
+
+    const needle = state.schemaFilterText.trim().toLowerCase();
+    const filteredTables = needle
+      ? state.schemaTables.filter(
+          (t) =>
+            t.name.toLowerCase().includes(needle) ||
+            (t.catalog?.toLowerCase().includes(needle) ?? false) ||
+            (t.schema?.toLowerCase().includes(needle) ?? false) ||
+            t.columns.some((c) => c.name.toLowerCase().includes(needle))
+        )
+      : state.schemaTables;
+
+    if (filteredTables.length === 0) {
+      const li = document.createElement("li");
+      li.className = "table-empty";
+      li.textContent = "No matching tables or columns";
+      els.tableList.appendChild(li);
+      return;
+    }
+
+    const hasGroups = filteredTables.some((t) =>
+      Boolean(t.catalog || (t.schema && t.schema !== "main"))
+    );
+    if (!hasGroups) {
+      filteredTables.forEach((t) => {
+        els.tableList.appendChild(
+          createSchemaTableItem(t, t.name, needle || undefined)
+        );
+      });
+      return;
+    }
+
+    const groups = new Map<string, SchemaTable[]>();
+    for (const t of filteredTables) {
+      const groupName =
+        t.catalog === "temp"
+          ? "attached"
+          : t.catalog
+            ? t.schema && t.schema !== "main"
+              ? `${t.catalog}.${t.schema}`
+              : t.catalog
+            : t.schema ?? "main";
+      if (!groups.has(groupName)) groups.set(groupName, []);
+      groups.get(groupName)!.push(t);
+    }
+
+    for (const [groupName, tables] of groups) {
+      const header = document.createElement("li");
+      header.className = "tree-schema-header";
+      header.textContent = groupName;
+      header.title = `Schema: ${groupName}`;
+      els.tableList.appendChild(header);
+      for (const t of tables) {
+        els.tableList.appendChild(
+          createSchemaTableItem(t, t.tableName ?? t.name, needle || undefined)
+        );
+      }
+    }
+  }
+
+  function syncSidebarActiveState(): void {
+    const activeTable = getActiveTable(state.source);
+    const contextTable = getContextTable(state.source);
+    let sidebarTargetEl: Element | null = null;
+    document.querySelectorAll(".tree-table").forEach((el) => {
+      const tName = el.getAttribute("data-table");
+      const isActive = Boolean(activeTable && tName === activeTable);
+      const isContextActive = Boolean(
+        !activeTable && contextTable && tName === contextTable
+      );
+      el.classList.toggle("active", isActive);
+      el.classList.toggle("context-active", isContextActive);
+      if (el instanceof HTMLElement) {
+        if (isContextActive && tName) {
+          el.title = `Showing query results from ${tName} — click to browse full table`;
+        } else {
+          el.removeAttribute("title");
+        }
+      }
+      if (isActive || isContextActive) {
+        sidebarTargetEl = el;
+      }
+    });
+    if (sidebarTargetEl) {
+      (sidebarTargetEl as HTMLElement).scrollIntoView({ block: "nearest" });
+    }
+  }
+
+  els.sidebarCollapseBtn.addEventListener("click", () =>
+    setSidebarCollapsed(true)
+  );
+  els.sidebarExpandBtn.addEventListener("click", () =>
+    setSidebarCollapsed(false)
+  );
+
+  els.sidebarResizer.addEventListener("mousedown", (e) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startWidth = els.sidebar.offsetWidth;
+    els.sidebarResizer.classList.add("active");
+
+    function onMove(ev: MouseEvent): void {
+      const newWidth = Math.max(
+        150,
+        Math.min(480, startWidth + (ev.clientX - startX))
+      );
+      els.sidebar.style.width = `${newWidth}px`;
+    }
+    function onUp(): void {
+      els.sidebarResizer.classList.remove("active");
+      document.removeEventListener("mousemove", onMove);
+      document.removeEventListener("mouseup", onUp);
+    }
+    document.addEventListener("mousemove", onMove);
+    document.addEventListener("mouseup", onUp);
+  });
+
+  els.sidebarResizer.addEventListener("dblclick", () => {
+    els.sidebar.style.width = "240px";
+  });
+
+  els.schemaFilterInput.addEventListener("input", () => {
+    state.schemaFilterText = els.schemaFilterInput.value;
+    renderSchemaTree();
+  });
+
+  els.attachFileBtn.addEventListener("click", () => {
+    bridge.postMessage({ type: "requestAttachFile" });
+  });
+
+  return {
+    renderSchemaTree,
+    syncSidebarActiveState,
+    setSidebarCollapsed,
+  };
+}

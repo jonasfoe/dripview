@@ -29,6 +29,14 @@ import {
   stripDataExtension,
 } from "./duckdbProvider";
 import {
+  buildWrappedSortedSql,
+  deriveActiveResultSql,
+  isWrappableSelectSql,
+  type ActiveResultSource,
+  type DerivedResultSql,
+} from "./resultState";
+import { getViewerHtml } from "./viewerHtml";
+import {
   ATTACHABLE_DATA_EXTENSIONS,
   CHART_MAX_ROWS,
   DATABASE_FILE_EXTENSIONS,
@@ -57,6 +65,14 @@ import {
   type SortDir,
 } from "./shared/types";
 
+export { getViewerHtml };
+export {
+  buildWrappedSortedSql,
+  deriveActiveResultSql,
+  isWrappableSelectSql,
+  type ActiveResultSource,
+};
+
 const HISTORY_KEY = "dripview.queryHistory";
 const MAX_HISTORY = 50;
 
@@ -68,27 +84,19 @@ export class DripViewSession implements vscode.Disposable {
   private pendingTarget: DeepLinkTarget | undefined;
   private initError: string | null = null;
   private hasSentInitialTable = false;
-  private lastExecutedSql: string | undefined;
   private readonly attachedSourceAliases = new Map<string, string>();
   private activeResult: {
     id: number;
+    source: ActiveResultSource;
     columns: ColumnInfo[];
     rows: unknown[][];
     originalRows: unknown[][];
-    hostPaginated: boolean;
     totalRows: number;
     totalRowsEstimated?: boolean;
     hasMore?: boolean;
     truncated: boolean;
     timeMs: number;
     page: number;
-    table?: string;
-    contextTable?: string;
-    sortColumn?: string;
-    sortDir?: SortDir;
-    querySql?: string;
-    exportSql?: string;
-    baseExportSql?: string;
   } | null = null;
   private nextResultId = 1;
   private currentPageSize = PAGE_SIZE;
@@ -145,7 +153,7 @@ export class DripViewSession implements vscode.Disposable {
   async initialize(initialTarget?: DeepLinkTarget): Promise<void> {
     this.pendingTarget = initialTarget;
     this.initError = null;
-    this.lastExecutedSql = undefined;
+    this.activeResult = null;
     this.attachedSourceAliases.clear();
     this.snapshot = null;
     this.activeDiff = null;
@@ -246,66 +254,72 @@ export class DripViewSession implements vscode.Disposable {
     return requested;
   }
 
+  private deriveActiveSql(): DerivedResultSql | null {
+    if (!this.activeResult) return null;
+    return deriveActiveResultSql(
+      this.activeResult.source,
+      this.cachedSchema?.tables,
+      this.provider?.engineKind
+    );
+  }
+
   private async postQueryResult(
     result: IQueryResult,
     opts: {
-      hostPaginated: boolean;
+      source: ActiveResultSource;
       page?: number;
-      table?: string;
-      contextTable?: string;
-      sortColumn?: string;
-      sortDir?: SortDir;
       highlightRow?: number;
       highlightColumn?: string;
       highlightFieldPath?: string;
       highlightSearch?: HighlightSearch;
       executedSql?: string;
-      querySql?: string;
-      exportSql?: string;
+      initialSort?: { colIdx: number; dir: SortDir };
     }
   ): Promise<void> {
+    const hostPaginated = opts.source.kind === "query";
     const maxRows = this.getMaxQueryRows();
     const cappedByHost =
-      opts.hostPaginated && result.rows.length > maxRows;
+      hostPaginated && result.rows.length > maxRows;
     const storedRows = cappedByHost
       ? result.rows.slice(0, maxRows)
       : result.rows;
+    const displayRows = opts.initialSort
+      ? sortRowsByColumn(
+          storedRows,
+          opts.initialSort.colIdx,
+          result.columns[opts.initialSort.colIdx].type,
+          opts.initialSort.dir
+        )
+      : storedRows;
     const truncated = Boolean(result.truncated || cappedByHost);
-    const totalRows = opts.hostPaginated ? storedRows.length : result.totalRows;
+    const totalRows = hostPaginated ? storedRows.length : result.totalRows;
     const page = opts.page ?? 0;
     const pageSize = this.currentPageSize;
     const id = this.nextResultId++;
-    const canExport =
-      this.provider?.engineKind === "duckdb" && Boolean(opts.exportSql);
-    if (opts.exportSql ?? opts.executedSql) {
-      this.lastExecutedSql = opts.exportSql ?? opts.executedSql;
-    }
+    const derived = deriveActiveResultSql(
+      opts.source,
+      this.cachedSchema?.tables,
+      this.provider?.engineKind
+    );
 
     this.activeDiff = null;
     this.activeResult = {
       id,
+      source: opts.source,
       columns: result.columns,
-      rows: storedRows,
+      rows: displayRows,
       originalRows: storedRows,
-      hostPaginated: opts.hostPaginated,
       totalRows,
       totalRowsEstimated: result.totalRowsEstimated,
       hasMore: result.hasMore,
       truncated,
       timeMs: result.timeMs,
       page,
-      table: opts.table,
-      contextTable: opts.contextTable,
-      sortColumn: opts.sortColumn,
-      sortDir: opts.sortDir,
-      querySql: opts.querySql,
-      exportSql: canExport ? opts.exportSql : undefined,
-      baseExportSql: canExport ? opts.exportSql : undefined,
     };
 
-    const pageRows = opts.hostPaginated
-      ? storedRows.slice(page * pageSize, (page + 1) * pageSize)
-      : storedRows;
+    const pageRows = hostPaginated
+      ? displayRows.slice(page * pageSize, (page + 1) * pageSize)
+      : displayRows;
     const { rows: wireRows, truncatedCells } = truncatePageRows(pageRows);
 
     const msg: QueryResultMsg = {
@@ -319,25 +333,27 @@ export class DripViewSession implements vscode.Disposable {
       truncated: truncated || undefined,
       truncatedCells: truncatedCells.length > 0 ? truncatedCells : undefined,
       timeMs: result.timeMs,
-      table: opts.table,
-      contextTable: opts.contextTable,
+      table: opts.source.kind === "table" ? opts.source.table : undefined,
+      contextTable:
+        opts.source.kind === "query" ? opts.source.contextTable : undefined,
       page,
       pageSize,
-      sortColumn: opts.sortColumn,
-      sortDir: opts.sortDir,
+      sortColumn: opts.source.sortColumn,
+      sortDir: opts.source.sortDir,
       highlightRow: opts.highlightRow,
       highlightColumn: opts.highlightColumn,
       highlightFieldPath: opts.highlightFieldPath,
       highlightSearch: opts.highlightSearch,
       executedSql: opts.executedSql,
-      exportSql: canExport ? opts.exportSql : undefined,
-      canExport,
+      activeSql: derived.activeSql,
+      exportSql: derived.exportSql,
+      canExport: derived.canExport,
     };
     await this.webview.postMessage(msg);
   }
 
   private async postHostPaginatedPage(requestedPage: number): Promise<void> {
-    if (!this.activeResult || !this.activeResult.hostPaginated) return;
+    if (!this.activeResult || this.activeResult.source.kind !== "query") return;
     const pageSize = this.currentPageSize;
     const totalPages = Math.max(
       1,
@@ -348,9 +364,11 @@ export class DripViewSession implements vscode.Disposable {
     const start = page * pageSize;
     const pageRows = this.activeResult.rows.slice(start, start + pageSize);
     const { rows: wireRows, truncatedCells } = truncatePageRows(pageRows);
-    const canExport =
-      this.provider?.engineKind === "duckdb" &&
-      Boolean(this.activeResult.exportSql);
+    const derived = deriveActiveResultSql(
+      this.activeResult.source,
+      this.cachedSchema?.tables,
+      this.provider?.engineKind
+    );
     await this.webview.postMessage({
       type: "queryResult",
       resultId: this.activeResult.id,
@@ -360,13 +378,14 @@ export class DripViewSession implements vscode.Disposable {
       truncated: this.activeResult.truncated || undefined,
       truncatedCells: truncatedCells.length > 0 ? truncatedCells : undefined,
       timeMs: this.activeResult.timeMs,
-      contextTable: this.activeResult.contextTable,
+      contextTable: this.activeResult.source.contextTable,
       page,
       pageSize,
-      sortColumn: this.activeResult.sortColumn ?? "",
-      sortDir: this.activeResult.sortDir,
-      exportSql: canExport ? this.activeResult.exportSql : undefined,
-      canExport,
+      sortColumn: this.activeResult.source.sortColumn ?? "",
+      sortDir: this.activeResult.source.sortDir,
+      activeSql: derived.activeSql,
+      exportSql: derived.exportSql,
+      canExport: derived.canExport,
     });
   }
 
@@ -380,13 +399,15 @@ export class DripViewSession implements vscode.Disposable {
   } | null> {
     if (!this.activeResult || !this.provider) return null;
     const active = this.activeResult;
+    const source = active.source;
     const label =
-      active.table ??
-      (active.contextTable
-        ? `query (${active.contextTable})`
-        : "query result");
+      source.kind === "table"
+        ? source.table
+        : source.contextTable
+          ? `query (${source.contextTable})`
+          : "query result";
 
-    if (active.hostPaginated) {
+    if (source.kind === "query") {
       const rows = active.rows.slice(0, limit);
       const truncated = Boolean(active.truncated || active.rows.length > limit);
       return {
@@ -418,18 +439,13 @@ export class DripViewSession implements vscode.Disposable {
       };
     }
 
-    if (this.provider.engineKind === "duckdb" && active.table) {
-      const quotedTable = quoteTableRef(
-        active.table,
-        this.cachedSchema?.tables
-      );
-      const orderClause = active.sortColumn
-        ? ` ORDER BY ${quoteIdent(active.sortColumn)} ${active.sortDir === "DESC" ? "DESC" : "ASC"}`
-        : "";
-      const res = await this.provider.runQuery(
-        `SELECT * FROM ${quotedTable}${orderClause}`,
-        limit
-      );
+    if (this.provider.engineKind === "duckdb") {
+      const fullTableSql = deriveActiveResultSql(
+        source,
+        this.cachedSchema?.tables,
+        "duckdb"
+      ).exportSql!;
+      const res = await this.provider.runQuery(fullTableSql, limit);
       const truncated = Boolean(
         res.truncated || active.totalRows > res.rows.length
       );
@@ -443,32 +459,21 @@ export class DripViewSession implements vscode.Disposable {
       };
     }
 
-    if (active.table) {
-      const fetchSize = Math.min(limit, 1000);
-      const res = await this.provider.getTableData(
-        active.table,
-        0,
-        active.sortColumn,
-        active.sortDir,
-        undefined,
-        fetchSize
-      );
-      return {
-        resultId: active.id,
-        columns: res.columns.length > 0 ? res.columns : active.columns,
-        rows: res.rows,
-        totalRows: res.totalRows,
-        truncated: res.totalRows > res.rows.length,
-        label,
-      };
-    }
-
+    const fetchSize = Math.min(limit, 1000);
+    const res = await this.provider.getTableData(
+      source.table,
+      0,
+      source.sortColumn,
+      source.sortDir,
+      undefined,
+      fetchSize
+    );
     return {
       resultId: active.id,
-      columns: active.columns,
-      rows: active.rows.slice(0, limit),
-      totalRows: active.totalRows,
-      truncated: active.rows.length > limit,
+      columns: res.columns.length > 0 ? res.columns : active.columns,
+      rows: res.rows,
+      totalRows: res.totalRows,
+      truncated: res.totalRows > res.rows.length,
       label,
     };
   }
@@ -531,11 +536,12 @@ export class DripViewSession implements vscode.Disposable {
           ? this.resolveTargetTable(target.table)
           : undefined;
         await this.postQueryResult(result, {
-          hostPaginated: true,
-          contextTable: ctxTable,
+          source: {
+            kind: "query",
+            baseSql: target.filterSql,
+            contextTable: ctxTable,
+          },
           executedSql: target.filterSql,
-          querySql: target.filterSql,
-          exportSql: isDuckDb ? target.filterSql : undefined,
           highlightColumn: target.column,
           highlightFieldPath,
           highlightSearch,
@@ -558,8 +564,7 @@ export class DripViewSession implements vscode.Disposable {
           pageSize
         );
         await this.postQueryResult(result, {
-          hostPaginated: true,
-          contextTable: table,
+          source: { kind: "query", contextTable: table },
           highlightColumn: target.column,
           highlightFieldPath,
           highlightSearch,
@@ -581,18 +586,20 @@ export class DripViewSession implements vscode.Disposable {
           undefined,
           pageSize
         );
-        const quotedTable = quoteTableRef(table, this.cachedSchema?.tables);
-        const exportSql = `SELECT * FROM ${quotedTable}`;
+        const source: ActiveResultSource = { kind: "table", table };
+        const derived = deriveActiveResultSql(
+          source,
+          this.cachedSchema?.tables,
+          this.provider.engineKind
+        );
         await this.postQueryResult(result, {
-          hostPaginated: false,
-          table,
+          source,
           page,
           highlightRow,
           highlightColumn: target.column,
           highlightFieldPath,
           highlightSearch,
-          executedSql: `${exportSql} LIMIT ${pageSize}${offsetClause}`,
-          exportSql: isDuckDb ? exportSql : undefined,
+          executedSql: `${derived.activeSql} LIMIT ${pageSize}${offsetClause}`,
         });
         await this.maybeUpdateLazySchema(table, result);
         return;
@@ -612,11 +619,14 @@ export class DripViewSession implements vscode.Disposable {
             undefined,
             pageSize
           );
-          const quotedTable = quoteTableRef(table, this.cachedSchema?.tables);
-          const exportSql = `SELECT * FROM ${quotedTable}`;
+          const source: ActiveResultSource = { kind: "table", table };
+          const derived = deriveActiveResultSql(
+            source,
+            this.cachedSchema?.tables,
+            this.provider.engineKind
+          );
           await this.postQueryResult(result, {
-            hostPaginated: false,
-            table,
+            source,
             page: 0,
             highlightColumn: schemaMode.highlightColumn,
             highlightFieldPath: schemaMode.highlightColumn
@@ -625,8 +635,7 @@ export class DripViewSession implements vscode.Disposable {
             highlightSearch: schemaMode.highlightColumn
               ? highlightSearch
               : undefined,
-            executedSql: `${exportSql} LIMIT ${pageSize}`,
-            exportSql: isDuckDb ? exportSql : undefined,
+            executedSql: `${derived.activeSql} LIMIT ${pageSize}`,
           });
           await this.maybeUpdateLazySchema(table, result);
           return;
@@ -640,11 +649,12 @@ export class DripViewSession implements vscode.Disposable {
           this.addToHistory(target.sql);
           const result = await this.provider.runQuery(target.sql, maxRows);
           await this.postQueryResult(result, {
-            hostPaginated: true,
-            contextTable: table,
+            source: {
+              kind: "query",
+              baseSql: target.sql,
+              contextTable: table,
+            },
             executedSql: target.sql,
-            querySql: target.sql,
-            exportSql: isDuckDb ? target.sql : undefined,
             highlightColumn: target.column,
             highlightFieldPath,
             highlightSearch,
@@ -663,11 +673,12 @@ export class DripViewSession implements vscode.Disposable {
           this.addToHistory(rowsSql);
           const result = await this.provider.runQuery(rowsSql, maxRows);
           await this.postQueryResult(result, {
-            hostPaginated: true,
-            contextTable: table,
+            source: {
+              kind: "query",
+              baseSql: rowsSql,
+              contextTable: table,
+            },
             executedSql: rowsSql,
-            querySql: rowsSql,
-            exportSql: isDuckDb ? rowsSql : undefined,
             highlightColumn: target.column,
             highlightFieldPath,
             highlightSearch,
@@ -686,17 +697,19 @@ export class DripViewSession implements vscode.Disposable {
         undefined,
         pageSize
       );
-      const quotedTable = quoteTableRef(table, this.cachedSchema?.tables);
-      const exportSql = `SELECT * FROM ${quotedTable}`;
+      const source: ActiveResultSource = { kind: "table", table };
+      const derived = deriveActiveResultSql(
+        source,
+        this.cachedSchema?.tables,
+        this.provider.engineKind
+      );
       await this.postQueryResult(result, {
-        hostPaginated: false,
-        table,
+        source,
         page: 0,
         highlightColumn: target.column,
         highlightFieldPath,
         highlightSearch,
-        executedSql: `${exportSql} LIMIT ${pageSize}`,
-        exportSql: isDuckDb ? exportSql : undefined,
+        executedSql: `${derived.activeSql} LIMIT ${pageSize}`,
       });
       await this.maybeUpdateLazySchema(table, result);
     } catch (err: unknown) {
@@ -739,12 +752,8 @@ export class DripViewSession implements vscode.Disposable {
           const prev =
             msg.type === "refresh" && this.activeResult
               ? {
-                  table: this.activeResult.table,
+                  source: { ...this.activeResult.source },
                   page: this.activeResult.page,
-                  sortColumn: this.activeResult.sortColumn,
-                  sortDir: this.activeResult.sortDir,
-                  querySql: this.activeResult.querySql,
-                  contextTable: this.activeResult.contextTable,
                 }
               : null;
           if (msg.type === "refresh") {
@@ -760,14 +769,17 @@ export class DripViewSession implements vscode.Disposable {
             schema,
           });
           if (msg.type === "refresh") {
-            const isDuckDb = this.provider.engineKind === "duckdb";
-            if (prev?.table && schema.tables.some((t) => t.name === prev.table)) {
-              let page = prev.page;
+            const prevSource = prev?.source;
+            if (
+              prevSource?.kind === "table" &&
+              schema.tables.some((t) => t.name === prevSource.table)
+            ) {
+              let page = prev!.page;
               let result = await this.provider.getTableData(
-                prev.table,
+                prevSource.table,
                 page,
-                prev.sortColumn,
-                prev.sortDir,
+                prevSource.sortColumn,
+                prevSource.sortDir,
                 undefined,
                 this.currentPageSize
               );
@@ -777,44 +789,77 @@ export class DripViewSession implements vscode.Disposable {
                   Math.ceil(result.totalRows / this.currentPageSize) - 1
                 );
                 result = await this.provider.getTableData(
-                  prev.table,
+                  prevSource.table,
                   page,
-                  prev.sortColumn,
-                  prev.sortDir,
+                  prevSource.sortColumn,
+                  prevSource.sortDir,
                   undefined,
                   this.currentPageSize
                 );
               }
-              const quotedTable = quoteTableRef(prev.table, schema.tables);
-              const orderClause = prev.sortColumn
-                ? ` ORDER BY ${quoteIdent(prev.sortColumn)} ${prev.sortDir === "DESC" ? "DESC" : "ASC"}`
-                : "";
-              const exportSql = `SELECT * FROM ${quotedTable}${orderClause}`;
               await this.postQueryResult(result, {
-                hostPaginated: false,
-                table: prev.table,
+                source: prevSource,
                 page,
-                sortColumn: prev.sortColumn,
-                sortDir: prev.sortDir,
-                exportSql: isDuckDb ? exportSql : undefined,
               });
-              await this.maybeUpdateLazySchema(prev.table, result);
-            } else if (prev?.querySql) {
+              await this.maybeUpdateLazySchema(prevSource.table, result);
+            } else if (prevSource?.kind === "query" && prevSource.baseSql) {
+              const baseSql = prevSource.baseSql;
               const result = await this.provider.runQuery(
-                prev.querySql,
+                baseSql,
                 this.getMaxQueryRows()
               );
               const ctxTable =
-                prev.contextTable &&
-                schema.tables.some((t) => t.name === prev.contextTable)
-                  ? prev.contextTable
+                prevSource.contextTable &&
+                schema.tables.some((t) => t.name === prevSource.contextTable)
+                  ? prevSource.contextTable
                   : undefined;
-              await this.postQueryResult(result, {
-                hostPaginated: true,
-                contextTable: ctxTable,
-                querySql: prev.querySql,
-                exportSql: isDuckDb ? prev.querySql : undefined,
-              });
+
+              if (prevSource.sortColumn && !prevSource.sqlAlreadySorted) {
+                const colIdx = result.columns.findIndex(
+                  (c) => c.name === prevSource.sortColumn
+                );
+                if (colIdx !== -1) {
+                  const dir: SortDir = prevSource.sortDir ?? "ASC";
+                  await this.postQueryResult(result, {
+                    source: {
+                      kind: "query",
+                      baseSql,
+                      contextTable: ctxTable,
+                      sortColumn: prevSource.sortColumn,
+                      sortDir: dir,
+                      sqlAlreadySorted: false,
+                    },
+                    initialSort: { colIdx, dir },
+                  });
+                } else {
+                  await this.postQueryResult(result, {
+                    source: {
+                      kind: "query",
+                      baseSql,
+                      contextTable: ctxTable,
+                    },
+                  });
+                }
+              } else if (prevSource.sortColumn && prevSource.sqlAlreadySorted) {
+                await this.postQueryResult(result, {
+                  source: {
+                    kind: "query",
+                    baseSql,
+                    contextTable: ctxTable,
+                    sortColumn: prevSource.sortColumn,
+                    sortDir: prevSource.sortDir,
+                    sqlAlreadySorted: true,
+                  },
+                });
+              } else {
+                await this.postQueryResult(result, {
+                  source: {
+                    kind: "query",
+                    baseSql,
+                    contextTable: ctxTable,
+                  },
+                });
+              }
             } else if (schema.tables.length > 0) {
               await this.applyTarget({ table: schema.tables[0].name });
             }
@@ -836,22 +881,14 @@ export class DripViewSession implements vscode.Disposable {
             undefined,
             this.currentPageSize
           );
-          const quotedTable = quoteTableRef(
-            msg.table!,
-            this.cachedSchema?.tables
-          );
-          const orderClause = sortColumn
-            ? ` ORDER BY ${quoteIdent(sortColumn)} ${sortDir === "DESC" ? "DESC" : "ASC"}`
-            : "";
-          const exportSql = `SELECT * FROM ${quotedTable}${orderClause}`;
           await this.postQueryResult(result, {
-            hostPaginated: false,
-            table: msg.table,
+            source: {
+              kind: "table",
+              table: msg.table!,
+              sortColumn,
+              sortDir,
+            },
             page: msg.page ?? 0,
-            sortColumn,
-            sortDir,
-            exportSql:
-              this.provider.engineKind === "duckdb" ? exportSql : undefined,
           });
           if (msg.table) {
             await this.maybeUpdateLazySchema(msg.table, result);
@@ -860,17 +897,13 @@ export class DripViewSession implements vscode.Disposable {
         }
         case "runQuery": {
           if (!this.provider) break;
-          this.lastExecutedSql = msg.sql!;
           this.addToHistory(msg.sql!);
           const result = await this.provider.runQuery(
             msg.sql!,
             this.getMaxQueryRows()
           );
           await this.postQueryResult(result, {
-            hostPaginated: true,
-            querySql: msg.sql!,
-            exportSql:
-              this.provider.engineKind === "duckdb" ? msg.sql! : undefined,
+            source: { kind: "query", baseSql: msg.sql! },
           });
           break;
         }
@@ -881,7 +914,7 @@ export class DripViewSession implements vscode.Disposable {
         case "getQueryPage": {
           if (
             !this.activeResult ||
-            !this.activeResult.hostPaginated ||
+            this.activeResult.source.kind !== "query" ||
             this.activeResult.id !== msg.resultId
           ) {
             break;
@@ -897,45 +930,55 @@ export class DripViewSession implements vscode.Disposable {
         case "sortQueryResult": {
           if (
             !this.activeResult ||
-            !this.activeResult.hostPaginated ||
+            this.activeResult.source.kind !== "query" ||
             this.activeResult.id !== msg.resultId
           ) {
             break;
           }
+          const querySource = this.activeResult.source;
           if (msg.wrapInSql && msg.sortColumn) {
             if (!this.provider || this.provider.engineKind !== "duckdb") {
               break;
             }
-            const baseSql = normalizeSqlForCopy(
-              this.activeResult.querySql ??
-                this.activeResult.baseExportSql ??
-                ""
+            const derived = deriveActiveResultSql(
+              querySource,
+              this.cachedSchema?.tables,
+              "duckdb"
             );
-            if (!baseSql) break;
+            if (!derived.canWrapSortInSql || !querySource.baseSql) {
+              break;
+            }
             const dir: SortDir = msg.sortDir === "DESC" ? "DESC" : "ASC";
-            const wrappedSql = `SELECT * FROM (\n${baseSql}\n) AS _q\nORDER BY ${quoteIdent(msg.sortColumn)} ${dir}`;
+            const wrappedSql = buildWrappedSortedSql(
+              querySource.baseSql,
+              msg.sortColumn,
+              dir
+            );
+            if (!wrappedSql) break;
             this.addToHistory(wrappedSql);
             const result = await this.provider.runQuery(
               wrappedSql,
               this.getMaxQueryRows()
             );
             await this.postQueryResult(result, {
-              hostPaginated: true,
-              contextTable: this.activeResult.contextTable,
+              source: {
+                kind: "query",
+                baseSql: wrappedSql,
+                contextTable: querySource.contextTable,
+                sortColumn: msg.sortColumn,
+                sortDir: dir,
+                sqlAlreadySorted: true,
+              },
               executedSql: wrappedSql,
-              querySql: wrappedSql,
-              exportSql: wrappedSql,
-              sortColumn: msg.sortColumn,
-              sortDir: dir,
             });
             break;
           }
 
           if (!msg.sortColumn) {
             this.activeResult.rows = this.activeResult.originalRows;
-            this.activeResult.sortColumn = undefined;
-            this.activeResult.sortDir = undefined;
-            this.activeResult.exportSql = this.activeResult.baseExportSql;
+            querySource.sortColumn = undefined;
+            querySource.sortDir = undefined;
+            querySource.sqlAlreadySorted = false;
           } else {
             const colIdx = this.activeResult.columns.findIndex(
               (c) => c.name === msg.sortColumn
@@ -948,19 +991,9 @@ export class DripViewSession implements vscode.Disposable {
               this.activeResult.columns[colIdx].type,
               dir
             );
-            this.activeResult.sortColumn = msg.sortColumn;
-            this.activeResult.sortDir = dir;
-            if (
-              this.activeResult.baseExportSql &&
-              isWrappableSelectSql(this.activeResult.baseExportSql)
-            ) {
-              const cleanBase = normalizeSqlForCopy(
-                this.activeResult.baseExportSql
-              );
-              this.activeResult.exportSql = `SELECT * FROM (\n${cleanBase}\n) AS _q\nORDER BY ${quoteIdent(msg.sortColumn)} ${dir}`;
-            } else {
-              this.activeResult.exportSql = this.activeResult.baseExportSql;
-            }
+            querySource.sortColumn = msg.sortColumn;
+            querySource.sortDir = dir;
+            querySource.sqlAlreadySorted = false;
           }
           await this.postHostPaginatedPage(0);
           break;
@@ -980,12 +1013,13 @@ export class DripViewSession implements vscode.Disposable {
             break;
           }
           const pageSize = this.currentPageSize;
-          const pageRows = this.activeResult.hostPaginated
-            ? this.activeResult.rows.slice(
-                this.activeResult.page * pageSize,
-                (this.activeResult.page + 1) * pageSize
-              )
-            : this.activeResult.rows;
+          const pageRows =
+            this.activeResult.source.kind === "query"
+              ? this.activeResult.rows.slice(
+                  this.activeResult.page * pageSize,
+                  (this.activeResult.page + 1) * pageSize
+                )
+              : this.activeResult.rows;
           const colIdx = msg.col;
           const lines = msg.unique
             ? Array.from(
@@ -1018,9 +1052,10 @@ export class DripViewSession implements vscode.Disposable {
           ) {
             break;
           }
-          const fullRowIdx = this.activeResult.hostPaginated
-            ? this.activeResult.page * this.currentPageSize + msg.row
-            : msg.row;
+          const fullRowIdx =
+            this.activeResult.source.kind === "query"
+              ? this.activeResult.page * this.currentPageSize + msg.row
+              : msg.row;
           const val = this.activeResult.rows[fullRowIdx]?.[msg.col];
           await this.webview.postMessage({
             type: "cellValue",
@@ -1041,12 +1076,13 @@ export class DripViewSession implements vscode.Disposable {
           }
           const format = msg.format === "json" ? "json" : "csv";
           const pageSize = this.currentPageSize;
-          const pageRows = this.activeResult.hostPaginated
-            ? this.activeResult.rows.slice(
-                this.activeResult.page * pageSize,
-                (this.activeResult.page + 1) * pageSize
-              )
-            : this.activeResult.rows;
+          const pageRows =
+            this.activeResult.source.kind === "query"
+              ? this.activeResult.rows.slice(
+                  this.activeResult.page * pageSize,
+                  (this.activeResult.page + 1) * pageSize
+                )
+              : this.activeResult.rows;
           let text: string;
           if (format === "json") {
             const data = pageRows.map((row) => {
@@ -1088,12 +1124,13 @@ export class DripViewSession implements vscode.Disposable {
             break;
           }
           const pageSize = this.currentPageSize;
-          const pageRows = this.activeResult.hostPaginated
-            ? this.activeResult.rows.slice(
-                this.activeResult.page * pageSize,
-                (this.activeResult.page + 1) * pageSize
-              )
-            : this.activeResult.rows;
+          const pageRows =
+            this.activeResult.source.kind === "query"
+              ? this.activeResult.rows.slice(
+                  this.activeResult.page * pageSize,
+                  (this.activeResult.page + 1) * pageSize
+                )
+              : this.activeResult.rows;
           const colCountTotal = this.activeResult.columns.length;
           if (pageRows.length === 0 || colCountTotal === 0) break;
 
@@ -1166,8 +1203,8 @@ export class DripViewSession implements vscode.Disposable {
           }
           if (
             this.activeResult &&
-            !this.activeResult.hostPaginated &&
-            this.activeResult.table === table
+            this.activeResult.source.kind === "table" &&
+            this.activeResult.source.table === table
           ) {
             this.activeResult.totalRows = count;
             this.activeResult.totalRowsEstimated = false;
@@ -1291,13 +1328,13 @@ export class DripViewSession implements vscode.Disposable {
             throw new Error("SUMMARIZE requires DuckDB engine mode.");
           }
           const sql = `SUMMARIZE ${quoteTableRef(msg.table!, this.cachedSchema?.tables)}`;
-          this.lastExecutedSql = sql;
           const result = await this.provider.runQuery(sql, this.getMaxQueryRows());
           await this.postQueryResult(result, {
-            hostPaginated: true,
-            contextTable: msg.table,
-            querySql: sql,
-            exportSql: sql,
+            source: {
+              kind: "query",
+              baseSql: sql,
+              contextTable: msg.table,
+            },
           });
           break;
         }
@@ -1308,17 +1345,15 @@ export class DripViewSession implements vscode.Disposable {
           const sql = isNative
             ? undefined
             : `DESCRIBE ${quoteTableRef(msg.table!, this.cachedSchema?.tables)}`;
-          if (sql) {
-            this.lastExecutedSql = sql;
-          }
           const result = isNative
             ? await this.provider.describeTable!(msg.table!)
             : await this.provider.runQuery(sql!, this.getMaxQueryRows());
           await this.postQueryResult(result, {
-            hostPaginated: true,
-            contextTable: msg.table,
-            querySql: sql,
-            exportSql: sql,
+            source: {
+              kind: "query",
+              baseSql: sql,
+              contextTable: msg.table,
+            },
           });
           break;
         }
@@ -1327,8 +1362,14 @@ export class DripViewSession implements vscode.Disposable {
           if (this.provider.engineKind === "native") {
             throw new Error("Exporting query results requires DuckDB engine mode.");
           }
-          const rawSql =
-            this.activeResult?.exportSql ?? msg.sql ?? this.lastExecutedSql ?? "";
+          if (
+            msg.resultId !== undefined &&
+            (!this.activeResult || this.activeResult.id !== msg.resultId)
+          ) {
+            break;
+          }
+          const derived = this.deriveActiveSql();
+          const rawSql = derived ? (derived.exportSql ?? "") : (msg.sql ?? "");
           const cleanSql = normalizeSqlForCopy(rawSql);
           if (!cleanSql) {
             throw new Error("No exportable query is currently active.");
@@ -1712,6 +1753,7 @@ export class DripViewSession implements vscode.Disposable {
           }
         : undefined;
 
+    const derived = this.deriveActiveSql();
     return {
       sourceLabel: this.provider.sourceLabel,
       sourceUri: this.sourceUri.toString(),
@@ -1721,7 +1763,9 @@ export class DripViewSession implements vscode.Disposable {
       dialect: this.provider.dialect,
       canAttach: this.provider.engineKind === "duckdb",
       tables,
-      lastExecutedSql: this.lastExecutedSql,
+      lastExecutedSql: derived
+        ? (derived.exportSql ?? derived.activeSql)
+        : undefined,
       activeResultPreview,
     };
   }
@@ -1830,19 +1874,13 @@ export class DripViewSession implements vscode.Disposable {
     }
     try {
       this.addToHistory(check.normalizedSql);
-      this.lastExecutedSql = check.normalizedSql;
       const result = await this.provider.runQuery(
         check.normalizedSql,
         this.getMaxQueryRows()
       );
       await this.postQueryResult(result, {
-        hostPaginated: true,
+        source: { kind: "query", baseSql: check.normalizedSql },
         executedSql: check.normalizedSql,
-        querySql: check.normalizedSql,
-        exportSql:
-          this.provider.engineKind === "duckdb"
-            ? check.normalizedSql
-            : undefined,
       });
       const limit = Math.max(
         0,
@@ -1884,246 +1922,6 @@ export class DripViewSession implements vscode.Disposable {
   }
 }
 
-export function getViewerHtml(
-  wv: vscode.Webview,
-  extensionUri: vscode.Uri,
-  filePath: string
-): string {
-  const styleUri = wv.asWebviewUri(
-    vscode.Uri.joinPath(extensionUri, "src", "webview", "style.css")
-  );
-  const scriptUri = wv.asWebviewUri(
-    vscode.Uri.joinPath(extensionUri, "dist", "webview.js")
-  );
-  const nonce = getNonce();
-  const fileName = path.basename(filePath);
-  const modKey = process.platform === "darwin" ? "Cmd" : "Ctrl";
-
-  return /*html*/ `<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8">
-  <meta http-equiv="Content-Security-Policy"
-    content="default-src 'none'; style-src ${wv.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}';">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <link href="${styleUri}" rel="stylesheet">
-  <title>DripView: ${esc(fileName)}</title>
-</head>
-<body>
-  <div class="app">
-    <aside class="sidebar" id="sidebar">
-      <div class="sidebar-header">
-        <span class="sidebar-title">Schema</span>
-        <div class="sidebar-header-actions">
-          <button class="icon-btn" id="attach-file-btn" title="Attach a data file or database">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M12 5v14"/><path d="M5 12h14"/>
-            </svg>
-          </button>
-          <button class="icon-btn" id="refresh-btn" title="Refresh (reconnect &amp; reload)">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/>
-              <path d="M21 3v5h-5"/>
-              <path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/>
-              <path d="M8 16H3v5"/>
-            </svg>
-          </button>
-          <button class="icon-btn" id="sidebar-collapse-btn" title="Collapse schema sidebar" aria-label="Collapse schema sidebar">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/><path d="m16 15-3-3 3-3"/>
-            </svg>
-          </button>
-        </div>
-      </div>
-      <div class="sidebar-filter">
-        <input type="text" id="schema-filter" class="sidebar-filter-input" placeholder="Filter tables or columns…" autocomplete="off" spellcheck="false" />
-      </div>
-      <ul class="table-list" id="table-list"></ul>
-      <div class="sidebar-footer">
-        <span class="db-name" title="${esc(filePath)}">${esc(fileName)}</span>
-      </div>
-    </aside>
-    <div class="sidebar-resizer" id="sidebar-resizer" title="Drag to resize sidebar (double-click to reset)"></div>
-
-    <main class="main">
-      <div class="query-bar">
-        <button class="icon-btn sidebar-expand-btn" id="sidebar-expand-btn" style="display:none" title="Show schema sidebar" aria-label="Show schema sidebar">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/><path d="m14 9 3 3-3 3"/>
-          </svg>
-        </button>
-        <div class="query-editor-wrapper" id="query-editor-wrapper">
-          <div id="query-editor"></div>
-        </div>
-        <div class="query-actions">
-          <button class="btn btn-primary" id="run-btn" title="${modKey}+Enter (runs selection if highlighted)">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" stroke="none">
-              <polygon points="6 3 20 12 6 21 6 3"/>
-            </svg>
-            Run
-          </button>
-          <button class="btn btn-ai" id="ask-ai-btn" style="display:none" title="Ask AI about this data in VS Code Chat (@dripview)">
-            <svg class="ai-sparkle-icon" width="14" height="14" viewBox="0 0 24 24" fill="currentColor" stroke="none" aria-hidden="true">
-              <path d="M11 2l2.1 5.9L19 10l-5.9 2.1L11 18l-2.1-5.9L3 10l5.9-2.1L11 2z"/>
-              <path d="M19 14.5l1 2.5 2.5 1-2.5 1-1 2.5-1-2.5-2.5-1 2.5-1 1-2.5z" opacity="0.85"/>
-            </svg>
-            Ask AI
-          </button>
-          <button class="icon-btn" id="more-btn" title="More actions">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <circle cx="12" cy="5" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="12" cy="19" r="1"/>
-            </svg>
-          </button>
-          <div class="actions-dropdown" id="actions-dropdown" style="display:none">
-            <button class="dropdown-item" id="csv-btn" disabled>
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M8 13h2"/><path d="M14 13h2"/><path d="M8 17h2"/><path d="M14 17h2"/>
-              </svg>
-              Copy page as CSV
-            </button>
-            <button class="dropdown-item" id="json-btn" disabled>
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M8 3H7a2 2 0 0 0-2 2v5a2 2 0 0 1-2 2 2 2 0 0 1 2 2v5a2 2 0 0 0 2 2h1"/><path d="M16 21h1a2 2 0 0 0 2-2v-5a2 2 0 0 1 2-2 2 2 0 0 1-2-2V5a2 2 0 0 0-2-2h-1"/>
-              </svg>
-              Copy page as JSON
-            </button>
-            <button class="dropdown-item" id="profile-btn" disabled>
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="M7 16h.01"/><path d="M11 12h.01"/><path d="M15 8h.01"/><path d="M19 4h.01"/>
-              </svg>
-              Profile table
-            </button>
-            <div class="dropdown-separator"></div>
-            <button class="dropdown-item" id="export-csv-btn" disabled>
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M12 17V3"/><path d="m6 11 6 6 6-6"/><path d="M19 21H5"/>
-              </svg>
-              Export as CSV...
-            </button>
-            <button class="dropdown-item" id="export-parquet-btn" disabled>
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M12 17V3"/><path d="m6 11 6 6 6-6"/><path d="M19 21H5"/>
-              </svg>
-              Export as Parquet...
-            </button>
-            <button class="dropdown-item" id="export-json-btn" disabled>
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M12 17V3"/><path d="m6 11 6 6 6-6"/><path d="M19 21H5"/>
-              </svg>
-              Export as JSON...
-            </button>
-            <div class="dropdown-separator"></div>
-            <button class="dropdown-item" id="history-btn">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>
-              </svg>
-              Query history
-            </button>
-          </div>
-          <div class="history-dropdown" id="history-dropdown" style="display:none"></div>
-        </div>
-      </div>
-      <div class="query-resizer" id="query-resizer" title="Drag to resize SQL editor (double-click to reset)"></div>
-
-      <div class="workspace-bar" id="workspace-bar">
-        <div class="view-toggle-left" id="view-toggle-left" style="display:none">
-          <button class="view-btn active" id="table-view-btn">Table</button>
-          <button class="view-btn" id="chart-view-btn">Chart</button>
-        </div>
-        <div class="status-bar" id="status-bar"></div>
-        <div class="view-toggle-right" id="view-toggle-right" style="display:none">
-          <button class="btn btn-secondary btn-sm" id="snapshot-btn" title="Save a snapshot of the current view to compare against another query or attached file/table (use + in Schema to attach files)">Snapshot</button>
-          <button class="btn btn-secondary btn-sm" id="compare-btn" style="display:none">Compare</button>
-        </div>
-      </div>
-
-      <div class="error-banner" id="error-banner" style="display:none">
-        <span class="error-banner-text" id="error-banner-text"></span>
-        <button class="icon-btn error-banner-close" id="error-banner-close" title="Dismiss error" aria-label="Dismiss error">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M18 6 6 18"/><path d="m6 6 12 12"/>
-          </svg>
-        </button>
-      </div>
-
-      <div class="result-area" id="result-area">
-        <div class="empty-state" id="empty-state">
-          <svg width="48" height="48" viewBox="0 0 48 48" fill="currentColor" opacity="0.35">
-            <path d="M24 4C12.954 4 4 8.477 4 14v20c0 5.523 8.954 10 20 10s20-4.477 20-10V14c0-5.523-8.954-10-20-10zm16 10c0 2.418-6.611 6-16 6S8 16.418 8 14s6.611-6 16-6 16 3.582 16 6zM8 19.37C10.924 21.627 17.035 23 24 23s13.076-1.373 16-3.63V24c0 2.418-6.611 6-16 6S8 26.418 8 24v-4.63zM24 40c-9.389 0-16-3.582-16-6v-4.63C10.924 31.627 17.035 33 24 33s13.076-1.373 16-3.63V34c0 2.418-6.611 6-16 6z"/>
-          </svg>
-          <p>Select a table or run a query</p>
-        </div>
-        <div class="grid-wrapper" id="grid-wrapper" style="display:none">
-          <div class="grid-container" id="grid-container" tabindex="0">
-            <table class="data-grid" id="data-grid"></table>
-          </div>
-        </div>
-        <div class="chart-panel" id="chart-panel" style="display:none">
-          <div class="chart-controls">
-            <div class="chart-control-group">
-              <label>Type</label>
-              <select class="builder-select" id="chart-type">
-                <option value="bar">Bar</option>
-                <option value="line">Line</option>
-                <option value="scatter">Scatter</option>
-              </select>
-            </div>
-            <div class="chart-control-group">
-              <label>X Axis</label>
-              <select class="builder-select" id="chart-x-col"></select>
-            </div>
-            <div class="chart-control-group">
-              <label>Y Axis</label>
-              <select class="builder-select" id="chart-y-col"></select>
-            </div>
-          </div>
-          <div class="chart-canvas" id="chart-canvas"></div>
-        </div>
-        <div class="diff-panel" id="diff-panel" style="display:none">
-          <div class="diff-summary" id="diff-summary"></div>
-          <div class="diff-grid-container" id="diff-grid-container">
-            <table class="data-grid diff-grid" id="diff-grid"></table>
-          </div>
-        </div>
-      </div>
-
-      <div class="pagination" id="pagination" style="display:none"></div>
-    </main>
-  </div>
-
-  <div class="loading-overlay" id="loading" style="display:none">
-    <div class="loading-card">
-      <div class="spinner"></div>
-      <button type="button" class="btn btn-secondary btn-sm" id="cancel-query-btn" style="display:none">Cancel</button>
-    </div>
-  </div>
-
-  <div class="cell-preview-overlay" id="cell-preview" style="display:none">
-    <div class="cell-preview-modal">
-      <div class="cell-preview-header">
-        <div class="cell-preview-title-wrap">
-          <span id="cell-preview-title"></span>
-          <span class="cell-preview-badge" id="cell-preview-badge" style="display:none"></span>
-        </div>
-        <div class="cell-preview-actions">
-          <button class="btn btn-secondary btn-sm" id="cell-preview-search" style="display:none" title="Search column:value across workspace datasets in DripGrep">Search in DripGrep</button>
-          <button class="btn btn-secondary btn-sm" id="cell-preview-copy">Copy</button>
-          <button class="icon-btn" id="cell-preview-close" title="Close">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M18 6 6 18"/><path d="m6 6 12 12"/>
-            </svg>
-          </button>
-        </div>
-      </div>
-      <pre class="cell-preview-body" id="cell-preview-body"></pre>
-    </div>
-  </div>
-
-  <script nonce="${nonce}" src="${scriptUri}"></script>
-</body>
-</html>`;
-}
-
 function truncateAiPreviewRows(rows: unknown[][], maxChars = 200): unknown[][] {
   return rows.map((row) =>
     row.map((cell) =>
@@ -2132,23 +1930,6 @@ function truncateAiPreviewRows(rows: unknown[][], maxChars = 200): unknown[][] {
         : cell
     )
   );
-}
-
-function getNonce(): string {
-  const chars =
-    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
-  let nonce = "";
-  for (let i = 0; i < 32; i++) {
-    nonce += chars.charAt(Math.floor(Math.random() * chars.length));
-  }
-  return nonce;
-}
-
-function isWrappableSelectSql(sql: string): boolean {
-  const stripped = sql
-    .replace(/^(?:\s|--[^\n]*\n|\/\*[\s\S]*?\*\/)*/g, "")
-    .trimStart();
-  return /^(?:SELECT|WITH|FROM|VALUES|TABLE)\b/i.test(stripped);
 }
 
 function csvEscCell(str: string): string {
@@ -2161,12 +1942,4 @@ function csvEscCell(str: string): string {
     return '"' + str.replace(/"/g, '""') + '"';
   }
   return str;
-}
-
-function esc(str: string): string {
-  return str
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
 }

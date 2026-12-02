@@ -1,0 +1,362 @@
+import type { ViewerState } from "./state";
+
+export interface WebviewElements {
+  tableList: HTMLElement;
+  queryEditorEl: HTMLElement;
+  runBtn: HTMLElement;
+  askAiBtn: HTMLButtonElement;
+  csvBtn: HTMLButtonElement;
+  jsonBtn: HTMLButtonElement;
+  historyBtn: HTMLElement;
+  moreBtn: HTMLElement;
+  actionsDropdown: HTMLElement;
+  profileBtn: HTMLButtonElement;
+  exportCsvBtn: HTMLButtonElement;
+  exportParquetBtn: HTMLButtonElement;
+  exportJsonBtn: HTMLButtonElement;
+  refreshBtn: HTMLElement;
+  statusBar: HTMLElement;
+  emptyState: HTMLElement;
+  gridWrapper: HTMLElement;
+  gridContainer: HTMLElement;
+  dataGrid: HTMLElement;
+  errorBanner: HTMLElement;
+  errorBannerText: HTMLElement;
+  errorBannerClose: HTMLElement;
+  pagination: HTMLElement;
+  loading: HTMLElement;
+  cancelQueryBtn: HTMLButtonElement;
+  cellPreview: HTMLElement;
+  cellPreviewTitle: HTMLElement;
+  cellPreviewBadge: HTMLElement;
+  cellPreviewBody: HTMLElement;
+  cellPreviewSearchBtn: HTMLButtonElement;
+  cellPreviewCopyBtn: HTMLElement;
+  cellPreviewCloseBtn: HTMLElement;
+  historyDropdown: HTMLElement;
+  sidebar: HTMLElement;
+  sidebarResizer: HTMLElement;
+  sidebarCollapseBtn: HTMLElement;
+  sidebarExpandBtn: HTMLElement;
+  schemaFilterInput: HTMLInputElement;
+  queryEditorWrapper: HTMLElement;
+  queryResizer: HTMLElement;
+  attachFileBtn: HTMLElement;
+  viewToggleLeft: HTMLElement;
+  viewToggleRight: HTMLElement;
+  tableViewBtn: HTMLElement;
+  chartViewBtn: HTMLElement;
+  snapshotBtn: HTMLElement;
+  compareBtn: HTMLElement;
+  chartPanel: HTMLElement;
+  chartTypeSelect: HTMLSelectElement;
+  chartXColSelect: HTMLSelectElement;
+  chartYColSelect: HTMLSelectElement;
+  chartCanvas: HTMLElement;
+  diffPanel: HTMLElement;
+  diffSummary: HTMLElement;
+  diffGrid: HTMLElement;
+}
+
+export function getElements(): WebviewElements {
+  const $ = (id: string) => document.getElementById(id)!;
+  return {
+    tableList: $("table-list"),
+    queryEditorEl: $("query-editor"),
+    runBtn: $("run-btn"),
+    askAiBtn: $("ask-ai-btn") as HTMLButtonElement,
+    csvBtn: $("csv-btn") as HTMLButtonElement,
+    jsonBtn: $("json-btn") as HTMLButtonElement,
+    historyBtn: $("history-btn"),
+    moreBtn: $("more-btn"),
+    actionsDropdown: $("actions-dropdown"),
+    profileBtn: $("profile-btn") as HTMLButtonElement,
+    exportCsvBtn: $("export-csv-btn") as HTMLButtonElement,
+    exportParquetBtn: $("export-parquet-btn") as HTMLButtonElement,
+    exportJsonBtn: $("export-json-btn") as HTMLButtonElement,
+    refreshBtn: $("refresh-btn"),
+    statusBar: $("status-bar"),
+    emptyState: $("empty-state"),
+    gridWrapper: $("grid-wrapper"),
+    gridContainer: $("grid-container"),
+    dataGrid: $("data-grid"),
+    errorBanner: $("error-banner"),
+    errorBannerText: $("error-banner-text"),
+    errorBannerClose: $("error-banner-close"),
+    pagination: $("pagination"),
+    loading: $("loading"),
+    cancelQueryBtn: $("cancel-query-btn") as HTMLButtonElement,
+    cellPreview: $("cell-preview"),
+    cellPreviewTitle: $("cell-preview-title"),
+    cellPreviewBadge: $("cell-preview-badge"),
+    cellPreviewBody: $("cell-preview-body"),
+    cellPreviewSearchBtn: $("cell-preview-search") as HTMLButtonElement,
+    cellPreviewCopyBtn: $("cell-preview-copy"),
+    cellPreviewCloseBtn: $("cell-preview-close"),
+    historyDropdown: $("history-dropdown"),
+    sidebar: $("sidebar"),
+    sidebarResizer: $("sidebar-resizer"),
+    sidebarCollapseBtn: $("sidebar-collapse-btn"),
+    sidebarExpandBtn: $("sidebar-expand-btn"),
+    schemaFilterInput: $("schema-filter") as HTMLInputElement,
+    queryEditorWrapper: $("query-editor-wrapper"),
+    queryResizer: $("query-resizer"),
+    attachFileBtn: $("attach-file-btn"),
+    viewToggleLeft: $("view-toggle-left"),
+    viewToggleRight: $("view-toggle-right"),
+    tableViewBtn: $("table-view-btn"),
+    chartViewBtn: $("chart-view-btn"),
+    snapshotBtn: $("snapshot-btn"),
+    compareBtn: $("compare-btn"),
+    chartPanel: $("chart-panel"),
+    chartTypeSelect: $("chart-type") as HTMLSelectElement,
+    chartXColSelect: $("chart-x-col") as HTMLSelectElement,
+    chartYColSelect: $("chart-y-col") as HTMLSelectElement,
+    chartCanvas: $("chart-canvas"),
+    diffPanel: $("diff-panel"),
+    diffSummary: $("diff-summary"),
+    diffGrid: $("diff-grid"),
+  };
+}
+
+export function esc(str: string): string {
+  return str
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+export function formatTime(ms: number): string {
+  if (ms < 1000) return `${ms} ms`;
+  if (ms < 60_000) return `${(ms / 1000).toFixed(1)} s`;
+  const min = Math.floor(ms / 60_000);
+  const sec = ((ms % 60_000) / 1000).toFixed(0);
+  return `${min}m ${sec}s`;
+}
+
+export function formatNumber(n: number): string {
+  if (n < 0) return "?";
+  if (n >= 1_000_000) return (n / 1_000_000).toFixed(1) + "M";
+  if (n >= 1_000) return (n / 1_000).toFixed(1) + "K";
+  return String(n);
+}
+
+export interface UiChrome {
+  showError(message: string): void;
+  clearError(): void;
+  showStatusNotice(message: string): void;
+  showLoading(cancellable?: boolean): void;
+  hideLoading(): void;
+  setViewControlsVisible(visible: boolean): void;
+  closeContextMenu(): void;
+  closeTransientPopovers(): void;
+  addContextMenuItem(
+    menu: HTMLElement,
+    label: string,
+    onClick: () => void,
+    title?: string
+  ): void;
+  addContextMenuSeparator(menu: HTMLElement): void;
+  mountContextMenu(
+    menu: HTMLElement,
+    pos: { x: number; y: number },
+    clampToViewport?: boolean
+  ): void;
+}
+
+export function createUiChrome(
+  state: ViewerState,
+  els: WebviewElements
+): UiChrome {
+  let statusNoticeTimer: ReturnType<typeof setTimeout> | null = null;
+  let cancelBtnTimer: ReturnType<typeof setTimeout> | null = null;
+  let activeOutsideClickListener: (() => void) | null = null;
+  let outsideClickTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function showError(message: string): void {
+    if (state.columns.length === 0) {
+      els.emptyState.style.display = "none";
+    }
+    els.errorBannerText.textContent = message;
+    els.errorBanner.style.display = "flex";
+  }
+
+  function clearError(): void {
+    els.errorBanner.style.display = "none";
+    els.errorBannerText.textContent = "";
+  }
+
+  function showStatusNotice(message: string): void {
+    if (statusNoticeTimer !== null) {
+      clearTimeout(statusNoticeTimer);
+      statusNoticeTimer = null;
+    }
+    els.statusBar
+      .querySelectorAll(".status-notice-sep, .status-notice")
+      .forEach((el) => el.remove());
+    if (els.statusBar.children.length > 0) {
+      const sep = document.createElement("span");
+      sep.className = "status-notice-sep";
+      sep.style.opacity = "0.3";
+      sep.textContent = "|";
+      els.statusBar.appendChild(sep);
+    }
+    const notice = document.createElement("span");
+    notice.className = "status-item status-notice";
+    notice.textContent = message;
+    els.statusBar.appendChild(notice);
+    statusNoticeTimer = setTimeout(() => {
+      statusNoticeTimer = null;
+      els.statusBar
+        .querySelectorAll(".status-notice-sep, .status-notice")
+        .forEach((el) => el.remove());
+    }, 2500);
+  }
+
+  function showLoading(cancellable = true): void {
+    if (cancelBtnTimer !== null) {
+      clearTimeout(cancelBtnTimer);
+      cancelBtnTimer = null;
+    }
+    els.cancelQueryBtn.disabled = false;
+    els.cancelQueryBtn.textContent = "Cancel";
+    els.cancelQueryBtn.style.display = "none";
+    els.loading.style.display = "flex";
+    if (cancellable) {
+      cancelBtnTimer = setTimeout(() => {
+        cancelBtnTimer = null;
+        if (els.loading.style.display !== "none") {
+          els.cancelQueryBtn.style.display = "";
+        }
+      }, 250);
+    }
+  }
+
+  function hideLoading(): void {
+    if (cancelBtnTimer !== null) {
+      clearTimeout(cancelBtnTimer);
+      cancelBtnTimer = null;
+    }
+    els.cancelQueryBtn.style.display = "none";
+    els.cancelQueryBtn.disabled = false;
+    els.cancelQueryBtn.textContent = "Cancel";
+    els.loading.style.display = "none";
+  }
+
+  function setViewControlsVisible(visible: boolean): void {
+    els.viewToggleLeft.style.display = visible ? "flex" : "none";
+    els.viewToggleRight.style.display = visible ? "flex" : "none";
+  }
+
+  function closeContextMenu(): void {
+    if (outsideClickTimer !== null) {
+      clearTimeout(outsideClickTimer);
+      outsideClickTimer = null;
+    }
+    if (activeOutsideClickListener) {
+      document.removeEventListener("click", activeOutsideClickListener);
+      activeOutsideClickListener = null;
+    }
+    document.querySelectorAll(".context-menu").forEach((el) => el.remove());
+  }
+
+  function closeTransientPopovers(): void {
+    closeContextMenu();
+    els.historyDropdown.style.display = "none";
+    els.actionsDropdown.style.display = "none";
+  }
+
+  function addContextMenuItem(
+    menu: HTMLElement,
+    label: string,
+    onClick: () => void,
+    title?: string
+  ): void {
+    const item = document.createElement("button");
+    item.className = "dropdown-item";
+    item.textContent = label;
+    if (title) item.title = title;
+    item.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      closeContextMenu();
+      onClick();
+    });
+    menu.appendChild(item);
+  }
+
+  function addContextMenuSeparator(menu: HTMLElement): void {
+    const sep = document.createElement("div");
+    sep.className = "dropdown-separator";
+    menu.appendChild(sep);
+  }
+
+  function mountContextMenu(
+    menu: HTMLElement,
+    pos: { x: number; y: number },
+    clampToViewport = true
+  ): void {
+    if (clampToViewport) {
+      menu.style.left = "0px";
+      menu.style.top = "0px";
+      document.body.appendChild(menu);
+      const rect = menu.getBoundingClientRect();
+      const left = Math.max(
+        4,
+        Math.min(pos.x, window.innerWidth - rect.width - 8)
+      );
+      const top = Math.max(
+        4,
+        Math.min(pos.y, window.innerHeight - rect.height - 8)
+      );
+      menu.style.left = left + "px";
+      menu.style.top = top + "px";
+    } else {
+      menu.style.left = pos.x + "px";
+      menu.style.top = pos.y + "px";
+      document.body.appendChild(menu);
+    }
+
+    outsideClickTimer = setTimeout(() => {
+      outsideClickTimer = null;
+      const close = () => {
+        closeContextMenu();
+      };
+      activeOutsideClickListener = close;
+      document.addEventListener("click", close);
+    }, 0);
+  }
+
+  els.errorBannerClose.addEventListener("click", clearError);
+  window.addEventListener("blur", closeTransientPopovers);
+  window.addEventListener("resize", closeContextMenu);
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) closeTransientPopovers();
+  });
+  document.addEventListener(
+    "mousedown",
+    (e) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest(".context-menu")) return;
+      closeContextMenu();
+    },
+    true
+  );
+  els.gridContainer.addEventListener("scroll", closeContextMenu, {
+    passive: true,
+  });
+
+  return {
+    showError,
+    clearError,
+    showStatusNotice,
+    showLoading,
+    hideLoading,
+    setViewControlsVisible,
+    closeContextMenu,
+    closeTransientPopovers,
+    addContextMenuItem,
+    addContextMenuSeparator,
+    mountContextMenu,
+  };
+}

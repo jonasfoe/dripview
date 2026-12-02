@@ -1,0 +1,895 @@
+import {
+  PAGE_SIZE_OPTIONS,
+  isNumericColumnType,
+  type ColumnInfo,
+  type SortDir,
+  type TableCountUpdatedMsg,
+} from "../shared/types";
+import type { HostBridge } from "./bridge";
+import type { CellPreviewController } from "./cellPreview";
+import { esc, formatTime, type UiChrome, type WebviewElements } from "./dom";
+import type { EditorController } from "./editor";
+import type { SelectionController } from "./selection";
+import {
+  buildQueryFromClause,
+  canExportSource,
+  canSortSource,
+  clearHighlightTarget,
+  computeColWidth,
+  getActiveTable,
+  getCellClass,
+  getColWidthKey,
+  getContextTable,
+  getResultId,
+  getSortState,
+  isCellTruncated,
+  isHighlightedCell,
+  isTruncatedSource,
+  quoteIdentSql,
+  quoteTableSql,
+  type ViewerState,
+} from "./state";
+
+export interface GridController {
+  renderGrid(): void;
+  renderStatusBar(): void;
+  renderPagination(): void;
+  shouldShowPagination(): boolean;
+  handleTableCountUpdated(msg: TableCountUpdatedMsg): void;
+  showColumnContextMenu(
+    pos: { x: number; y: number },
+    colName: string,
+    colIdx?: number
+  ): void;
+  showCellContextMenu(e: MouseEvent, ri: number, ci: number): void;
+}
+
+export function createGridController(deps: {
+  state: ViewerState;
+  els: WebviewElements;
+  bridge: HostBridge;
+  editor: EditorController;
+  ui: UiChrome;
+  selection: SelectionController;
+  cellPreview: CellPreviewController;
+  onSelectTable: (table: string) => void;
+  onRunQuery: () => void;
+}): GridController {
+  const {
+    state,
+    els,
+    bridge,
+    editor,
+    ui,
+    selection,
+    cellPreview,
+    onSelectTable,
+    onRunQuery,
+  } = deps;
+
+  function updateGridTotalWidth(): void {
+    let total = state.layout.currentRowNumWidth;
+    for (const w of state.layout.currentColWidths) {
+      total += w;
+    }
+    els.dataGrid.style.setProperty("--grid-cols-w", `${total}px`);
+  }
+
+  function calcColWidth(col: ColumnInfo, colIdx: number): number {
+    return computeColWidth(col, colIdx, state.rows, 380);
+  }
+
+  function fitColWidth(col: ColumnInfo, colIdx: number): number {
+    return computeColWidth(col, colIdx, state.rows, 720);
+  }
+
+  function applyColumnSort(colName: string, nextDir: SortDir | null): void {
+    if (!canSortSource(state.source)) return;
+    if (state.source.kind === "empty") return;
+
+    const sortColumn = nextDir ? colName : null;
+    const sortDir: SortDir = nextDir ?? "ASC";
+    state.source.sortColumn = sortColumn;
+    state.source.sortDir = sortDir;
+    state.page = 0;
+    clearHighlightTarget(state);
+    ui.showLoading();
+
+    if (state.source.kind === "table") {
+      const quoted = quoteTableSql(state.source.table, state.schemaTables);
+      const orderClause = sortColumn
+        ? ` ORDER BY ${quoteIdentSql(sortColumn)} ${sortDir}`
+        : "";
+      if (!state.editorDirty) {
+        editor.setValue(
+          `SELECT * FROM ${quoted}${orderClause} LIMIT ${state.pageSize}`
+        );
+      }
+      bridge.postMessage({
+        type: "selectTable",
+        table: state.source.table,
+        page: 0,
+        pageSize: state.pageSize,
+        sortColumn,
+        sortDir,
+      });
+    } else if (state.source.resultId !== null) {
+      bridge.postMessage({
+        type: "sortQueryResult",
+        resultId: state.source.resultId,
+        sortColumn,
+        sortDir,
+      });
+    }
+  }
+
+  function initSortHeaders(): void {
+    if (!canSortSource(state.source)) return;
+    els.dataGrid.querySelectorAll("th.col-sortable").forEach((th) => {
+      th.addEventListener("click", (e) => {
+        if (state.layout.justResizedColumn) return;
+        const target = e.target as HTMLElement;
+        if (target.closest(".col-resizer")) {
+          return;
+        }
+
+        const idx = parseInt(th.getAttribute("data-col-idx") ?? "0", 10);
+        const colName = state.columns[idx]?.name;
+        if (!colName) return;
+
+        const { sortColumn, sortDir } = getSortState(state.source);
+        let nextDir: SortDir | null;
+        if (sortColumn === colName) {
+          nextDir = sortDir === "ASC" ? "DESC" : null;
+        } else {
+          nextDir = "ASC";
+        }
+        applyColumnSort(colName, nextDir);
+      });
+    });
+  }
+
+  function initColumnResize(): void {
+    els.dataGrid.querySelectorAll(".col-resizer").forEach((resizer) => {
+      resizer.addEventListener("mousedown", (e: Event) => {
+        const me = e as MouseEvent;
+        me.preventDefault();
+        me.stopPropagation();
+        const th = (resizer as HTMLElement).parentElement!;
+        const colIdx = th.getAttribute("data-col-idx");
+        const parsedIdx = colIdx !== null ? parseInt(colIdx, 10) : -1;
+        const colName =
+          parsedIdx >= 0 ? state.columns[parsedIdx]?.name : undefined;
+        const startX = me.pageX;
+        const startWidth = th.offsetWidth;
+        state.layout.justResizedColumn = true;
+        (resizer as HTMLElement).classList.add("active");
+
+        function onMove(ev: MouseEvent): void {
+          const newWidth = Math.max(50, startWidth + (ev.pageX - startX));
+          if (colIdx !== null && parsedIdx >= 0) {
+            els.dataGrid.style.setProperty(
+              `--col-w-${colIdx}`,
+              `${newWidth}px`
+            );
+            state.layout.currentColWidths[parsedIdx] = newWidth;
+            updateGridTotalWidth();
+            if (colName) {
+              state.layout.manualColWidths.set(
+                getColWidthKey(state.source, colName),
+                newWidth
+              );
+            }
+          } else {
+            th.style.width = newWidth + "px";
+            th.style.minWidth = newWidth + "px";
+            th.style.maxWidth = newWidth + "px";
+          }
+        }
+        function onUp(): void {
+          (resizer as HTMLElement).classList.remove("active");
+          document.removeEventListener("mousemove", onMove);
+          document.removeEventListener("mouseup", onUp);
+          setTimeout(() => {
+            state.layout.justResizedColumn = false;
+          }, 0);
+        }
+        document.addEventListener("mousemove", onMove);
+        document.addEventListener("mouseup", onUp);
+      });
+
+      resizer.addEventListener("dblclick", (e: Event) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const th = (resizer as HTMLElement).parentElement!;
+        const colIdxAttr = th.getAttribute("data-col-idx");
+        const idx = colIdxAttr !== null ? parseInt(colIdxAttr, 10) : -1;
+        const col = idx >= 0 ? state.columns[idx] : undefined;
+        if (!col || colIdxAttr === null) return;
+        const fitted = fitColWidth(col, idx);
+        els.dataGrid.style.setProperty(`--col-w-${colIdxAttr}`, `${fitted}px`);
+        state.layout.currentColWidths[idx] = fitted;
+        updateGridTotalWidth();
+        state.layout.manualColWidths.set(
+          getColWidthKey(state.source, col.name),
+          fitted
+        );
+      });
+    });
+  }
+
+  function showColumnContextMenu(
+    pos: { x: number; y: number },
+    colName: string,
+    colIdx?: number
+  ): void {
+    ui.closeContextMenu();
+    const menu = document.createElement("div");
+    menu.className = "context-menu";
+    const qCol = quoteIdentSql(colName);
+    const { sortColumn, sortDir } = getSortState(state.source);
+    const resultId = getResultId(state.source);
+
+    if (colIdx !== undefined) {
+      const isSortedCol = sortColumn === colName;
+      ui.addContextMenuItem(
+        menu,
+        `${isSortedCol && sortDir === "ASC" ? "✓ " : ""}Sort ascending`,
+        () => applyColumnSort(colName, "ASC")
+      );
+      ui.addContextMenuItem(
+        menu,
+        `${isSortedCol && sortDir === "DESC" ? "✓ " : ""}Sort descending`,
+        () => applyColumnSort(colName, "DESC")
+      );
+      if (isSortedCol) {
+        ui.addContextMenuItem(menu, "Clear sort", () =>
+          applyColumnSort(colName, null)
+        );
+      }
+
+      const fromClause = buildQueryFromClause(state.source, state.schemaTables);
+      if (fromClause) {
+        ui.addContextMenuSeparator(menu);
+        ui.addContextMenuItem(menu, "Value counts (GROUP BY)", () => {
+          editor.setValue(
+            `SELECT ${qCol}, COUNT(*) AS count\nFROM ${fromClause}\nGROUP BY ${qCol}\nORDER BY count DESC`
+          );
+          state.editorDirty = true;
+          onRunQuery();
+        });
+        ui.addContextMenuItem(menu, "Filter: Exclude NULLs", () => {
+          editor.setValue(
+            `SELECT *\nFROM ${fromClause}\nWHERE ${qCol} IS NOT NULL`
+          );
+          state.editorDirty = true;
+          onRunQuery();
+        });
+        ui.addContextMenuItem(menu, "Filter: Only NULLs", () => {
+          editor.setValue(
+            `SELECT *\nFROM ${fromClause}\nWHERE ${qCol} IS NULL`
+          );
+          state.editorDirty = true;
+          onRunQuery();
+        });
+        const colType = state.columns[colIdx]?.type ?? "";
+        ui.addContextMenuItem(menu, "Filter by value…", () => {
+          if (isNumericColumnType(colType)) {
+            const sql = `SELECT *\nFROM ${fromClause}\nWHERE ${qCol} = `;
+            editor.setValue(sql, sql.length);
+          } else {
+            const sql = `SELECT *\nFROM ${fromClause}\nWHERE ${qCol} = ''`;
+            editor.setValue(sql, sql.length - 1);
+          }
+          state.editorDirty = true;
+          editor.focus();
+        });
+      }
+
+      ui.addContextMenuSeparator(menu);
+      ui.addContextMenuItem(menu, "Copy column values (page)", () => {
+        bridge.postMessage({
+          type: "copyColumn",
+          resultId: resultId ?? undefined,
+          col: colIdx,
+          unique: false,
+        });
+      });
+      ui.addContextMenuItem(menu, "Copy unique values (page)", () => {
+        bridge.postMessage({
+          type: "copyColumn",
+          resultId: resultId ?? undefined,
+          col: colIdx,
+          unique: true,
+        });
+      });
+      ui.addContextMenuSeparator(menu);
+    }
+
+    ui.addContextMenuItem(menu, `Insert ${qCol} in editor`, () => {
+      editor.insertAtCursor(qCol);
+    });
+    ui.addContextMenuItem(menu, "Copy column name", () => {
+      void navigator.clipboard.writeText(colName);
+    });
+
+    if (state.hasDripGrep) {
+      ui.addContextMenuSeparator(menu);
+      const preview =
+        colName.length > 28 ? colName.slice(0, 28) + "…" : colName;
+      ui.addContextMenuItem(
+        menu,
+        `Search column ${preview} in DripGrep`,
+        () => {
+          bridge.postMessage({
+            type: "searchColumnInDripGrep",
+            column: colName,
+          });
+        },
+        `Search schema for column "${colName}" across workspace datasets in DripGrep`
+      );
+    }
+
+    ui.mountContextMenu(menu, pos, true);
+  }
+
+  function initColumnHeaderContextMenu(): void {
+    els.dataGrid.querySelectorAll("th[data-col-idx]").forEach((th) => {
+      th.addEventListener("contextmenu", (e) => {
+        const target = e.target as HTMLElement;
+        if (target.classList.contains("col-resizer")) return;
+        const me = e as MouseEvent;
+        me.preventDefault();
+        me.stopPropagation();
+        const idx = parseInt(th.getAttribute("data-col-idx") ?? "-1", 10);
+        const colName = state.columns[idx]?.name;
+        if (!colName) return;
+        showColumnContextMenu({ x: me.clientX, y: me.clientY }, colName, idx);
+      });
+    });
+  }
+
+  function showCellContextMenu(e: MouseEvent, ri: number, ci: number): void {
+    ui.closeContextMenu();
+    const value = state.rows[ri]?.[ci];
+    const col = state.columns[ci];
+    const isNull = value === null || value === undefined;
+    const rawValue = isNull ? "NULL" : String(value);
+    const resultId = getResultId(state.source);
+    const truncated = isCellTruncated(state, ri, ci) && resultId !== null;
+
+    const menu = document.createElement("div");
+    menu.className = "context-menu";
+
+    const range = selection.getSelectionRange();
+    const hasMultiSelection = Boolean(
+      range &&
+        (range.maxRow > range.minRow || range.maxCol > range.minCol) &&
+        selection.isCellInSelection(ri, ci)
+    );
+    if (hasMultiSelection) {
+      ui.addContextMenuItem(menu, "Copy selection as TSV", () => {
+        selection.copySelectedRange(false);
+      });
+      ui.addContextMenuItem(
+        menu,
+        "Copy selection with headers (TSV)",
+        () => {
+          selection.copySelectedRange(true);
+        }
+      );
+      ui.addContextMenuSeparator(menu);
+    }
+
+    ui.addContextMenuItem(menu, "Copy value", () => {
+      if (truncated && resultId !== null) {
+        cellPreview.requestTruncatedCellAction({
+          resultId,
+          row: ri,
+          col: ci,
+          columnName: col?.name ?? "",
+          action: "copy",
+        });
+      } else {
+        void navigator.clipboard.writeText(rawValue);
+      }
+    });
+
+    if (col?.name && !isNull) {
+      ui.addContextMenuItem(menu, "Copy column:value", () => {
+        if (truncated && resultId !== null) {
+          cellPreview.requestTruncatedCellAction({
+            resultId,
+            row: ri,
+            col: ci,
+            columnName: col.name,
+            action: "copyPair",
+          });
+        } else {
+          void navigator.clipboard.writeText(`${col.name}:${rawValue}`);
+        }
+      });
+    }
+
+    ui.addContextMenuItem(menu, "Inspect value", () => {
+      cellPreview.openCellPreview(ri, ci);
+    });
+
+    if (state.hasDripGrep && col?.name) {
+      ui.addContextMenuSeparator(menu);
+
+      if (cellPreview.canSearchCell(col, value)) {
+        const preview =
+          rawValue.length > 24 ? rawValue.slice(0, 24) + "…" : rawValue;
+        ui.addContextMenuItem(
+          menu,
+          `Search ${col.name}:${preview} in DripGrep`,
+          () => {
+            if (truncated && resultId !== null) {
+              cellPreview.requestTruncatedCellAction({
+                resultId,
+                row: ri,
+                col: ci,
+                columnName: col.name,
+                action: "search",
+              });
+            } else {
+              bridge.postMessage({
+                type: "searchInDripGrep",
+                column: col.name,
+                value: rawValue,
+              });
+            }
+          },
+          `Search ${col.name}:${rawValue} across workspace datasets in DripGrep`
+        );
+      }
+
+      const colPreview =
+        col.name.length > 24 ? col.name.slice(0, 24) + "…" : col.name;
+      ui.addContextMenuItem(
+        menu,
+        `Search column ${colPreview} in DripGrep`,
+        () => {
+          bridge.postMessage({
+            type: "searchColumnInDripGrep",
+            column: col.name,
+          });
+        },
+        `Search schema for column "${col.name}" across workspace datasets in DripGrep`
+      );
+    }
+
+    ui.mountContextMenu(menu, { x: e.clientX, y: e.clientY }, true);
+  }
+
+  function renderGrid(): void {
+    selection.resetSelectionVisuals();
+
+    if (state.columns.length === 0) {
+      els.dataGrid.style.removeProperty("--grid-cols-w");
+      els.dataGrid.innerHTML =
+        '<tbody><tr><td style="padding:20px;color:var(--vscode-descriptionForeground)">Query returned no columns.</td></tr></tbody>';
+      return;
+    }
+
+    const rowOffset = state.page * state.pageSize;
+    const maxRowNumDigits = String(
+      rowOffset + Math.max(state.rows.length, 1)
+    ).length;
+    state.layout.currentRowNumWidth = Math.max(48, maxRowNumDigits * 9 + 26);
+    els.dataGrid.style.setProperty(
+      "--row-num-w",
+      `${state.layout.currentRowNumWidth}px`
+    );
+    els.gridContainer.style.setProperty(
+      "--row-num-w",
+      `${state.layout.currentRowNumWidth}px`
+    );
+
+    state.layout.currentColWidths = state.columns.map((col, i) => {
+      const w =
+        state.layout.manualColWidths.get(
+          getColWidthKey(state.source, col.name)
+        ) ?? calcColWidth(col, i);
+      els.dataGrid.style.setProperty(`--col-w-${i}`, `${w}px`);
+      return w;
+    });
+    updateGridTotalWidth();
+
+    let html = "<colgroup>";
+    html += '<col style="width:var(--row-num-w)" />';
+    state.columns.forEach((_, i) => {
+      html += `<col style="width:var(--col-w-${i})" />`;
+    });
+    html += '<col class="col-spacer-col" />';
+    html += "</colgroup><thead><tr>";
+    html +=
+      '<th class="row-num-header" title="Select all rows on page">#</th>';
+
+    const canSort = canSortSource(state.source);
+    const { sortColumn, sortDir } = getSortState(state.source);
+    const thTitle = canSort
+      ? "Click to sort · Right-click for column actions"
+      : "Right-click for column actions";
+
+    state.columns.forEach((col, i) => {
+      const isSorted = canSort && sortColumn === col.name;
+      const arrow = isSorted
+        ? `<span class="sort-arrow">${sortDir === "ASC" ? "▲" : "▼"}</span>`
+        : "";
+      const sortClass = canSort ? " col-sortable" : "";
+      const sortedClass = isSorted ? " col-sorted" : "";
+
+      html += `<th class="${sortClass}${sortedClass}" data-col-idx="${i}" title="${thTitle}">`;
+      html += `<div class="th-top"><span class="col-name">${esc(col.name)}</span>${arrow}</div>`;
+      html += `<span class="col-type">${esc(col.type)}</span>`;
+      html += `<div class="col-resizer" data-col="${i}"></div>`;
+      html += "</th>";
+    });
+    html += '<th class="col-spacer" aria-hidden="true"></th>';
+    html += "</tr></thead><tbody>";
+
+    const highlightRow = state.highlight?.row ?? null;
+    state.rows.forEach((row, ri) => {
+      const isHighlightedRow = highlightRow !== null && ri === highlightRow;
+      html += `<tr${isHighlightedRow ? ' class="row-highlight"' : ""}>`;
+      html += `<td class="row-num" data-row="${ri}">${rowOffset + ri + 1}</td>`;
+      (row as unknown[]).forEach((cell, ci) => {
+        const dataAttrs = `data-row="${ri}" data-col="${ci}"`;
+        const isHighlightedCol = isHighlightedCell(state, ri, ci);
+        const hiClass = isHighlightedCol ? " cell-highlight" : "";
+        const truncated = isCellTruncated(state, ri, ci);
+        const truncClass = truncated ? " cell-truncated" : "";
+        const truncTitle = truncated
+          ? ' title="Truncated — double-click to inspect full value"'
+          : "";
+        if (cell === null || cell === undefined) {
+          html += `<td class="cell-null cell-clickable${hiClass}" ${dataAttrs}>NULL</td>`;
+        } else {
+          const cls = getCellClass(cell, state.columns[ci]);
+          html += `<td class="${cls} cell-clickable${hiClass}${truncClass}" ${dataAttrs}${truncTitle}>${esc(String(cell))}</td>`;
+        }
+      });
+      html += '<td class="col-spacer" aria-hidden="true"></td>';
+      html += "</tr>";
+    });
+    html += "</tbody>";
+
+    els.dataGrid.innerHTML = html;
+    initColumnResize();
+    initSortHeaders();
+    initColumnHeaderContextMenu();
+    selection.bindGridSelection();
+
+    const highlightedCell = els.dataGrid.querySelector("td.cell-highlight");
+    const highlightedRow = els.dataGrid.querySelector("tr.row-highlight");
+    if (highlightedCell) {
+      if (highlightRow === null) {
+        els.gridContainer.scrollTop = 0;
+      } else {
+        highlightedCell.scrollIntoView({ block: "center", inline: "nearest" });
+      }
+      const cellEl = highlightedCell as HTMLElement;
+      const visibleWidth = Math.max(
+        0,
+        els.gridContainer.clientWidth - state.layout.currentRowNumWidth
+      );
+      const cellLeft = cellEl.offsetLeft;
+      const cellWidth = cellEl.offsetWidth;
+      if (cellWidth >= visibleWidth) {
+        els.gridContainer.scrollLeft = Math.max(
+          0,
+          cellLeft - state.layout.currentRowNumWidth - 8
+        );
+      } else {
+        const centered =
+          cellLeft -
+          state.layout.currentRowNumWidth -
+          Math.floor((visibleWidth - cellWidth) / 2);
+        els.gridContainer.scrollLeft = Math.max(0, centered);
+      }
+    } else if (highlightedRow) {
+      highlightedRow.scrollIntoView({ block: "center" });
+    } else {
+      els.gridContainer.scrollTop = 0;
+    }
+  }
+
+  function renderStatusBar(): void {
+    const parts: string[] = [];
+    if (state.lastResultTimeMs !== undefined) {
+      parts.push(
+        `<span class="status-item">${formatTime(state.lastResultTimeMs)}</span>`
+      );
+    }
+
+    const activeTable = getActiveTable(state.source);
+    const contextTable = getContextTable(state.source);
+    const resultId = getResultId(state.source);
+    const { sortColumn, sortDir } = getSortState(state.source);
+    const canExport = canExportSource(state.source);
+    const resultTruncated = isTruncatedSource(state.source);
+
+    let rowSummary: string;
+    if (state.totalRowsEstimated && activeTable) {
+      const countLabel =
+        state.totalRows >= 0
+          ? `~${state.totalRows.toLocaleString()} rows`
+          : `${state.rows.length.toLocaleString()}${state.hasMore ? "+" : ""} rows`;
+      rowSummary =
+        `<span class="status-item" title="Estimated row count to avoid expensive COUNT(*) scans on large tables">` +
+        `${countLabel} <button type="button" class="status-link-btn" id="exact-count-btn" title="Run SELECT COUNT(*) on this table">Exact count</button>` +
+        `</span>`;
+    } else {
+      rowSummary = `<span class="status-item">${state.totalRows.toLocaleString()} row${state.totalRows !== 1 ? "s" : ""}</span>`;
+    }
+    parts.push(rowSummary);
+
+    parts.push(
+      `<span class="status-item">${state.columns.length} col${state.columns.length !== 1 ? "s" : ""}</span>`
+    );
+    if (!activeTable && contextTable) {
+      parts.push(
+        `<span class="status-item status-context">From <strong>${esc(contextTable)}</strong> <button type="button" class="status-link-btn" id="browse-context-table-btn" title="Browse all rows of ${esc(contextTable)}">Browse full table</button></span>`
+      );
+    }
+    if (resultTruncated) {
+      const sortUpgradeBtn =
+        sortColumn && canExport && resultId !== null
+          ? ` <button type="button" class="status-link-btn" id="sort-full-sql-btn" title="Re-run the full query in DuckDB with ORDER BY to sort across all rows beyond the 10,000-row cap">Sort full query in SQL</button>`
+          : "";
+      parts.push(
+        `<span class="status-item status-warning" title="Result reached the safety row cap; add a LIMIT/WHERE clause or export to file for full results">capped at ${state.totalRows.toLocaleString()} rows${sortUpgradeBtn}</span>`
+      );
+    }
+    els.statusBar.innerHTML = parts.join('<span style="opacity:0.3">|</span>');
+
+    if (state.totalRowsEstimated && activeTable) {
+      const tbl = activeTable;
+      const rid = resultId ?? undefined;
+      document
+        .getElementById("exact-count-btn")
+        ?.addEventListener("click", () => {
+          ui.showLoading();
+          bridge.postMessage({ type: "countTableRows", table: tbl, resultId: rid });
+        });
+    }
+    if (!activeTable && contextTable) {
+      const ctxTable = contextTable;
+      document
+        .getElementById("browse-context-table-btn")
+        ?.addEventListener("click", () => onSelectTable(ctxTable));
+    }
+    if (resultTruncated && sortColumn && canExport && resultId !== null) {
+      const rid = resultId;
+      const col = sortColumn;
+      const dir = sortDir;
+      document
+        .getElementById("sort-full-sql-btn")
+        ?.addEventListener("click", () => {
+          clearHighlightTarget(state);
+          ui.showLoading();
+          bridge.postMessage({
+            type: "sortQueryResult",
+            resultId: rid,
+            sortColumn: col,
+            sortDir: dir,
+            wrapInSql: true,
+          });
+        });
+    }
+  }
+
+  function handleTableCountUpdated(msg: TableCountUpdatedMsg): void {
+    ui.hideLoading();
+    if (msg.table === getActiveTable(state.source)) {
+      state.totalRows = msg.rowCount;
+      state.totalRowsEstimated = Boolean(msg.rowCountEstimated);
+      state.totalPages = Math.max(
+        1,
+        Math.ceil(state.totalRows / state.pageSize)
+      );
+      state.hasMore = (state.page + 1) * state.pageSize < state.totalRows;
+      renderStatusBar();
+      renderPagination();
+    }
+  }
+
+  function shouldShowPagination(): boolean {
+    if (state.activeView === "diff" && state.diff.pageState) {
+      const pages = Math.max(
+        1,
+        Math.ceil(
+          state.diff.pageState.totalRows / state.diff.pageState.pageSize
+        )
+      );
+      return pages > 1 || state.diff.pageState.totalRows > PAGE_SIZE_OPTIONS[0];
+    }
+    const canPaginate = canSortSource(state.source);
+    return (
+      state.activeView === "table" &&
+      canPaginate &&
+      (state.totalPages > 1 ||
+        state.totalRows > PAGE_SIZE_OPTIONS[0] ||
+        Boolean(state.hasMore) ||
+        state.page > 0)
+    );
+  }
+
+  function renderPagination(): void {
+    if (!shouldShowPagination()) {
+      els.pagination.style.display = "none";
+      return;
+    }
+    const diffPageState = state.diff.pageState;
+    const isDiff = state.activeView === "diff" && diffPageState !== null;
+    const viewPageSize = isDiff ? diffPageState.pageSize : state.pageSize;
+    const viewTotalRows = isDiff ? diffPageState.totalRows : state.totalRows;
+    const unknownTotal = !isDiff && viewTotalRows < 0;
+    const isEstimated = !isDiff && state.totalRowsEstimated;
+    const viewTotalPages = unknownTotal
+      ? isDiff
+        ? 1
+        : state.page + 1 + (state.hasMore ? 1 : 0)
+      : Math.max(1, Math.ceil(viewTotalRows / viewPageSize));
+    const viewPage = unknownTotal
+      ? Math.max(0, state.page)
+      : Math.max(
+          0,
+          Math.min(isDiff ? diffPageState.page : state.page, viewTotalPages - 1)
+        );
+
+    els.pagination.style.display = "flex";
+
+    let infoText: string;
+    if (unknownTotal) {
+      const start = state.rows.length > 0 ? viewPage * viewPageSize + 1 : 0;
+      const end = viewPage * viewPageSize + state.rows.length;
+      infoText = `Rows ${start.toLocaleString()} – ${end.toLocaleString()}${state.hasMore ? "+" : ""}`;
+    } else {
+      const start = viewTotalRows === 0 ? 0 : viewPage * viewPageSize + 1;
+      const end = Math.min((viewPage + 1) * viewPageSize, viewTotalRows);
+      const totalLabel = isEstimated
+        ? `~${viewTotalRows.toLocaleString()}`
+        : viewTotalRows.toLocaleString();
+      infoText = `Rows ${start.toLocaleString()} – ${end.toLocaleString()} of ${totalLabel}`;
+    }
+
+    const nextDisabled =
+      !isDiff && isEstimated && state.hasMore !== undefined
+        ? !state.hasMore
+        : viewPage >= viewTotalPages - 1;
+    const lastDisabled =
+      (!isDiff && isEstimated) || viewPage >= viewTotalPages - 1;
+    const lastTitle =
+      !isDiff && isEstimated
+        ? "Run Exact count to jump to the last page"
+        : "Last page";
+
+    const pageIndicatorHtml = unknownTotal
+      ? `<span class="page-indicator">Page <input type="number" class="page-jump-input" id="page-jump-input" min="1" value="${viewPage + 1}" title="Jump to page"></span>`
+      : `<span class="page-indicator">Page <input type="number" class="page-jump-input" id="page-jump-input" min="1" max="${viewTotalPages}" value="${viewPage + 1}" title="Jump to page"> of ${isEstimated ? `~${viewTotalPages.toLocaleString()}` : viewTotalPages.toLocaleString()}</span>`;
+
+    const sizeOptions = PAGE_SIZE_OPTIONS.map(
+      (sz) =>
+        `<option value="${sz}"${sz === viewPageSize ? " selected" : ""}>${sz} / page</option>`
+    ).join("");
+
+    els.pagination.innerHTML =
+      `<span class="pagination-info">${infoText}</span>` +
+      `<div class="pagination-controls">` +
+      `<select class="page-size-select" id="page-size-select" title="Rows per page">${sizeOptions}</select>` +
+      `<button class="page-btn" id="first-btn" title="First page"${viewPage === 0 ? " disabled" : ""}>⟪</button>` +
+      `<button class="page-btn" id="prev-btn"${viewPage === 0 ? " disabled" : ""}>← Prev</button>` +
+      pageIndicatorHtml +
+      `<button class="page-btn" id="next-btn"${nextDisabled ? " disabled" : ""}>Next →</button>` +
+      `<button class="page-btn" id="last-btn" title="${lastTitle}"${lastDisabled ? " disabled" : ""}>⟫</button>` +
+      `</div>`;
+
+    const requestPage = (targetPage: number, targetSize = viewPageSize) => {
+      if (isDiff && diffPageState) {
+        ui.showLoading();
+        bridge.postMessage({
+          type: "getDiffPage",
+          page: targetPage,
+          pageSize: targetSize,
+          onlyChanges: diffPageState.onlyChanges,
+        });
+        return;
+      }
+      state.page = targetPage;
+      state.pageSize = targetSize;
+      clearHighlightTarget(state);
+      ui.showLoading();
+      if (state.source.kind === "table") {
+        bridge.postMessage({
+          type: "selectTable",
+          table: state.source.table,
+          page: state.page,
+          pageSize: state.pageSize,
+          sortColumn: state.source.sortColumn,
+          sortDir: state.source.sortDir,
+        });
+      } else if (state.source.kind === "query" && state.source.resultId !== null) {
+        bridge.postMessage({
+          type: "getQueryPage",
+          resultId: state.source.resultId,
+          page: state.page,
+          pageSize: state.pageSize,
+        });
+      }
+    };
+
+    document.getElementById("first-btn")?.addEventListener("click", () => {
+      if (viewPage > 0) requestPage(0);
+    });
+    document.getElementById("prev-btn")?.addEventListener("click", () => {
+      if (viewPage > 0) requestPage(viewPage - 1);
+    });
+    document.getElementById("next-btn")?.addEventListener("click", () => {
+      if (!nextDisabled) requestPage(viewPage + 1);
+    });
+    document.getElementById("last-btn")?.addEventListener("click", () => {
+      if (!lastDisabled && viewPage < viewTotalPages - 1) {
+        requestPage(viewTotalPages - 1);
+      }
+    });
+
+    const pageSizeSelect = document.getElementById(
+      "page-size-select"
+    ) as HTMLSelectElement | null;
+    pageSizeSelect?.addEventListener("change", () => {
+      const nextSize = parseInt(pageSizeSelect.value, 10);
+      if (!Number.isFinite(nextSize) || nextSize <= 0) return;
+      state.pageSize = nextSize;
+      if (!isDiff && state.source.kind === "table" && !state.editorDirty) {
+        const quoted = quoteTableSql(state.source.table, state.schemaTables);
+        const orderClause = state.source.sortColumn
+          ? ` ORDER BY ${quoteIdentSql(state.source.sortColumn)} ${state.source.sortDir}`
+          : "";
+        editor.setValue(
+          `SELECT * FROM ${quoted}${orderClause} LIMIT ${state.pageSize}`
+        );
+      }
+      requestPage(0, nextSize);
+    });
+
+    const jumpInput = document.getElementById(
+      "page-jump-input"
+    ) as HTMLInputElement | null;
+    const commitJump = () => {
+      if (!jumpInput) return;
+      const raw = parseInt(jumpInput.value, 10);
+      if (!Number.isFinite(raw)) {
+        jumpInput.value = String(viewPage + 1);
+        return;
+      }
+      const targetPage = unknownTotal
+        ? Math.max(0, raw - 1)
+        : Math.max(0, Math.min(viewTotalPages - 1, raw - 1));
+      if (targetPage !== viewPage) {
+        requestPage(targetPage);
+      } else {
+        jumpInput.value = String(viewPage + 1);
+      }
+    };
+    jumpInput?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        commitJump();
+      }
+    });
+    jumpInput?.addEventListener("blur", commitJump);
+  }
+
+  return {
+    renderGrid,
+    renderStatusBar,
+    renderPagination,
+    shouldShowPagination,
+    handleTableCountUpdated,
+    showColumnContextMenu,
+    showCellContextMenu,
+  };
+}

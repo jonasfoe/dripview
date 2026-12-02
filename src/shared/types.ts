@@ -715,6 +715,7 @@ export interface QueryResultMsg {
   highlightFieldPath?: string;
   highlightSearch?: HighlightSearch;
   executedSql?: string;
+  activeSql?: string;
   exportSql?: string;
   canExport?: boolean;
 }

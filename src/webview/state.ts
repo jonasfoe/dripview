@@ -1,0 +1,429 @@
+import {
+  PAGE_SIZE,
+  isNumericColumnType,
+  normalizeSqlForCopy,
+  type CellRange,
+  type ColumnInfo,
+  type HighlightSearch,
+  type QueryResultMsg,
+  type SchemaTable,
+  type SortDir,
+} from "../shared/types";
+
+export type ViewSource =
+  | { kind: "empty" }
+  | {
+      kind: "table";
+      table: string;
+      resultId: number | null;
+      sortColumn: string | null;
+      sortDir: SortDir;
+      activeSql: string | null;
+      canExport: boolean;
+      truncated: boolean;
+    }
+  | {
+      kind: "query";
+      resultId: number | null;
+      contextTable: string | null;
+      sortColumn: string | null;
+      sortDir: SortDir;
+      activeSql: string | null;
+      canExport: boolean;
+      truncated: boolean;
+    };
+
+export interface HighlightTarget {
+  row: number | null;
+  column: string | null;
+  fieldPath: string | null;
+  search: HighlightSearch | null;
+}
+
+export interface PendingCellRequest {
+  resultId: number;
+  row: number;
+  col: number;
+  columnName: string;
+  action: "preview" | "copy" | "copyPair" | "search";
+}
+
+export interface DiffPageState {
+  totalRows: number;
+  page: number;
+  pageSize: number;
+  onlyChanges: boolean;
+}
+
+export interface ChartState {
+  type: "bar" | "line" | "scatter";
+  xCol: number;
+  yCol: number;
+  xColName: string | null;
+  yColName: string | null;
+  dataKey: string | null;
+  rows: unknown[][];
+  totalRows: number;
+  truncated: boolean;
+  loading: boolean;
+}
+
+export interface SelectionState {
+  anchor: { row: number; col: number } | null;
+  focus: { row: number; col: number } | null;
+  isSelectingCells: boolean;
+  isSelectingRows: boolean;
+}
+
+export interface GridLayoutState {
+  manualColWidths: Map<string, number>;
+  currentColWidths: number[];
+  currentRowNumWidth: number;
+  justResizedColumn: boolean;
+}
+
+export interface PreviewState {
+  column: string | null;
+  rawValue: string | null;
+  pendingRequest: PendingCellRequest | null;
+}
+
+export interface ViewerState {
+  source: ViewSource;
+  activeView: "table" | "chart" | "diff";
+  page: number;
+  pageSize: number;
+  totalRows: number;
+  totalPages: number;
+  totalRowsEstimated: boolean;
+  hasMore: boolean | undefined;
+  lastResultTimeMs: number | undefined;
+  columns: ColumnInfo[];
+  rows: unknown[][];
+  truncatedCellSet: Set<string>;
+  expandedTables: Set<string>;
+  schemaTables: SchemaTable[];
+  schemaFilterText: string;
+  sidebarCollapsed: boolean;
+  editorDirty: boolean;
+  hasDripGrep: boolean;
+  highlight: HighlightTarget | null;
+  selection: SelectionState;
+  layout: GridLayoutState;
+  preview: PreviewState;
+  chart: ChartState;
+  diff: {
+    hasSnapshot: boolean;
+    pageState: DiffPageState | null;
+  };
+}
+
+export function createInitialState(): ViewerState {
+  return {
+    source: { kind: "empty" },
+    activeView: "table",
+    page: 0,
+    pageSize: PAGE_SIZE,
+    totalRows: 0,
+    totalPages: 0,
+    totalRowsEstimated: false,
+    hasMore: undefined,
+    lastResultTimeMs: undefined,
+    columns: [],
+    rows: [],
+    truncatedCellSet: new Set<string>(),
+    expandedTables: new Set<string>(),
+    schemaTables: [],
+    schemaFilterText: "",
+    sidebarCollapsed: false,
+    editorDirty: false,
+    hasDripGrep: false,
+    highlight: null,
+    selection: {
+      anchor: null,
+      focus: null,
+      isSelectingCells: false,
+      isSelectingRows: false,
+    },
+    layout: {
+      manualColWidths: new Map<string, number>(),
+      currentColWidths: [],
+      currentRowNumWidth: 44,
+      justResizedColumn: false,
+    },
+    preview: {
+      column: null,
+      rawValue: null,
+      pendingRequest: null,
+    },
+    chart: {
+      type: "bar",
+      xCol: 0,
+      yCol: 1,
+      xColName: null,
+      yColName: null,
+      dataKey: null,
+      rows: [],
+      totalRows: 0,
+      truncated: false,
+      loading: false,
+    },
+    diff: {
+      hasSnapshot: false,
+      pageState: null,
+    },
+  };
+}
+
+export function getActiveTable(source: ViewSource): string | null {
+  return source.kind === "table" ? source.table : null;
+}
+
+export function getContextTable(source: ViewSource): string | null {
+  if (source.kind === "table") return source.table;
+  if (source.kind === "query") return source.contextTable;
+  return null;
+}
+
+export function getResultId(source: ViewSource): number | null {
+  return source.kind === "empty" ? null : source.resultId;
+}
+
+export function getSortState(source: ViewSource): {
+  sortColumn: string | null;
+  sortDir: SortDir;
+} {
+  if (source.kind === "empty") {
+    return { sortColumn: null, sortDir: "ASC" };
+  }
+  return { sortColumn: source.sortColumn, sortDir: source.sortDir };
+}
+
+export function canSortSource(source: ViewSource): boolean {
+  if (source.kind === "table") return true;
+  if (source.kind === "query") return source.resultId !== null;
+  return false;
+}
+
+export function canExportSource(source: ViewSource): boolean {
+  return source.kind !== "empty" && source.canExport;
+}
+
+export function isTruncatedSource(source: ViewSource): boolean {
+  return source.kind !== "empty" && source.truncated;
+}
+
+export function getColWidthKey(source: ViewSource, colName: string): string {
+  const scope = source.kind === "table" ? source.table : "__query__";
+  return `${scope}::${colName}`;
+}
+
+export function getChartDataKey(source: ViewSource): string {
+  const resultId = getResultId(source);
+  const table = getActiveTable(source);
+  const { sortColumn, sortDir } = getSortState(source);
+  return `${resultId ?? ""}|${table ?? ""}|${sortColumn ?? ""}|${sortDir}`;
+}
+
+export function clearHighlightTarget(state: ViewerState): void {
+  state.highlight = null;
+}
+
+export function isHighlightedCell(
+  state: ViewerState,
+  ri: number,
+  ci: number
+): boolean {
+  const hl = state.highlight;
+  return (
+    hl !== null &&
+    hl.column !== null &&
+    state.columns[ci]?.name === hl.column &&
+    (hl.row === null || hl.row === ri)
+  );
+}
+
+export function isCellTruncated(
+  state: ViewerState,
+  ri: number,
+  ci: number
+): boolean {
+  return state.truncatedCellSet.has(`${ri}:${ci}`);
+}
+
+export function applyQueryResultToState(
+  state: ViewerState,
+  result: QueryResultMsg
+): void {
+  state.selection.anchor = null;
+  state.selection.focus = null;
+  state.selection.isSelectingCells = false;
+  state.selection.isSelectingRows = false;
+  state.diff.pageState = null;
+
+  state.columns = result.columns ?? [];
+  state.rows = result.rows ?? [];
+  if (typeof result.pageSize === "number" && result.pageSize > 0) {
+    state.pageSize = result.pageSize;
+  }
+  state.totalRows = result.totalRows ?? state.rows.length;
+  state.totalRowsEstimated = Boolean(result.totalRowsEstimated);
+  state.hasMore = result.hasMore;
+  state.lastResultTimeMs = result.timeMs;
+  state.page = result.page ?? 0;
+  state.totalPages =
+    state.totalRows >= 0
+      ? Math.max(1, Math.ceil(state.totalRows / state.pageSize))
+      : state.page + 1 + (state.hasMore ? 1 : 0);
+  state.truncatedCellSet = new Set(
+    (result.truncatedCells ?? []).map(([r, c]) => `${r}:${c}`)
+  );
+
+  const nextSortColumn = result.sortColumn ? result.sortColumn : null;
+  const nextSortDir: SortDir =
+    result.sortDir === "DESC" ? "DESC" : "ASC";
+  const nextActiveSql =
+    result.activeSql ??
+    result.executedSql ??
+    (result.table ? null : result.exportSql ?? null);
+  const nextCanExport = result.canExport ?? Boolean(result.exportSql);
+  const nextTruncated = Boolean(result.truncated);
+  const nextResultId = result.resultId ?? null;
+
+  if (result.table) {
+    state.source = {
+      kind: "table",
+      table: result.table,
+      resultId: nextResultId,
+      sortColumn: nextSortColumn,
+      sortDir: nextSortDir,
+      activeSql: nextActiveSql,
+      canExport: nextCanExport,
+      truncated: nextTruncated,
+    };
+  } else {
+    state.source = {
+      kind: "query",
+      resultId: nextResultId,
+      contextTable: result.contextTable ?? null,
+      sortColumn: nextSortColumn,
+      sortDir: nextSortDir,
+      activeSql: nextActiveSql,
+      canExport: nextCanExport,
+      truncated: nextTruncated,
+    };
+  }
+
+  const hlRow = result.highlightRow ?? null;
+  const hlCol = result.highlightColumn ?? null;
+  const hlPath = result.highlightFieldPath ?? null;
+  const hlSearch = result.highlightSearch ?? null;
+  state.highlight =
+    hlRow !== null ||
+    hlCol !== null ||
+    hlPath !== null ||
+    hlSearch !== null
+      ? {
+          row: hlRow,
+          column: hlCol,
+          fieldPath: hlPath,
+          search: hlSearch,
+        }
+      : null;
+}
+
+export function quoteIdentSql(name: string): string {
+  return `"${name.replace(/"/g, '""')}"`;
+}
+
+export function quoteTableSql(
+  name: string,
+  schemaTables: readonly SchemaTable[]
+): string {
+  const entry = schemaTables.find((t) => t.name === name);
+  if (entry?.catalog && entry.tableName) {
+    if (entry.catalog === "temp") {
+      return `${quoteIdentSql("temp")}.${quoteIdentSql("main")}.${quoteIdentSql(entry.tableName)}`;
+    }
+    if (entry.schema && entry.schema !== "main") {
+      return `${quoteIdentSql(entry.catalog)}.${quoteIdentSql(entry.schema)}.${quoteIdentSql(entry.tableName)}`;
+    }
+    return `${quoteIdentSql(entry.catalog)}.${quoteIdentSql(entry.tableName)}`;
+  }
+  if (entry && entry.schema && entry.schema !== "main" && entry.tableName) {
+    return `${quoteIdentSql(entry.schema)}.${quoteIdentSql(entry.tableName)}`;
+  }
+  return quoteIdentSql(entry?.tableName ?? name);
+}
+
+export function buildQueryFromClause(
+  source: ViewSource,
+  schemaTables: readonly SchemaTable[]
+): string | null {
+  if (source.kind === "table") {
+    return quoteTableSql(source.table, schemaTables);
+  }
+  if (source.kind !== "query" || !source.activeSql) {
+    return null;
+  }
+  const clean = normalizeSqlForCopy(source.activeSql);
+  if (!clean) return null;
+  const stripped = clean
+    .replace(/^(?:\s|--[^\n]*\n|\/\*[\s\S]*?\*\/)*/g, "")
+    .trimStart();
+  if (!/^(?:SELECT|WITH|FROM|VALUES|TABLE)\b/i.test(stripped)) {
+    return null;
+  }
+  return `(\n${clean}\n) AS _q`;
+}
+
+export function getCellClass(
+  value: unknown,
+  col: ColumnInfo | undefined
+): string {
+  if (value === null || value === undefined) return "cell-null";
+  const t = (col?.type ?? "").toUpperCase();
+  if (isNumericColumnType(t)) {
+    return "cell-number";
+  }
+  if (t === "BOOLEAN" || t === "BOOL") return "cell-bool";
+  return "";
+}
+
+export function computeColWidth(
+  col: ColumnInfo,
+  colIdx: number,
+  rows: readonly unknown[][],
+  maxWidth: number
+): number {
+  const headerWidth = Math.ceil(
+    Math.max(
+      (col.name || "").length * 7.8 + 32,
+      (col.type || "").length * 6.4 + 22
+    )
+  );
+  let maxDataLen = 0;
+  for (let i = 0; i < rows.length; i++) {
+    const val = rows[i]?.[colIdx];
+    const len = val === null || val === undefined ? 4 : String(val).length;
+    if (len > maxDataLen) maxDataLen = len;
+  }
+  const dataWidth = Math.ceil(maxDataLen * 7.4 + 22);
+  return Math.min(Math.max(headerWidth, dataWidth, 56), maxWidth);
+}
+
+export function getClampedSelectionRange(
+  state: ViewerState
+): CellRange | null {
+  const { anchor, focus } = state.selection;
+  if (!anchor || !focus) return null;
+  if (state.rows.length === 0 || state.columns.length === 0) return null;
+  const maxR = state.rows.length - 1;
+  const maxC = state.columns.length - 1;
+  return {
+    minRow: Math.max(0, Math.min(anchor.row, focus.row, maxR)),
+    maxRow: Math.max(0, Math.min(Math.max(anchor.row, focus.row), maxR)),
+    minCol: Math.max(0, Math.min(anchor.col, focus.col, maxC)),
+    maxCol: Math.max(0, Math.min(Math.max(anchor.col, focus.col), maxC)),
+  };
+}

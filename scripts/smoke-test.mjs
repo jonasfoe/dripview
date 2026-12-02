@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { copyFileSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -17,6 +17,8 @@ const bundledRegistryPath = join(process.cwd(), "dist", ".smoke-registry.cjs");
 const bundledRemotePath = join(process.cwd(), "dist", ".smoke-remote.cjs");
 const bundledResolverPath = join(process.cwd(), "dist", ".smoke-resolver.cjs");
 const bundledAiPath = join(process.cwd(), "dist", ".smoke-ai.cjs");
+const bundledResultStatePath = join(process.cwd(), "dist", ".smoke-result-state.cjs");
+const bundledWebviewStatePath = join(process.cwd(), "dist", ".smoke-webview-state.cjs");
 
 function crc32(buf) {
   let crc = 0xffffffff;
@@ -196,6 +198,23 @@ async function loadTestExports(mockVscode) {
       target: "node20",
       external: ["vscode", "@duckdb/node-bindings"],
     }),
+    esbuild.build({
+      entryPoints: [join(process.cwd(), "src", "resultState.ts")],
+      bundle: true,
+      outfile: bundledResultStatePath,
+      platform: "node",
+      format: "cjs",
+      target: "node20",
+      external: ["@duckdb/node-bindings"],
+    }),
+    esbuild.build({
+      entryPoints: [join(process.cwd(), "src", "webview", "state.ts")],
+      bundle: true,
+      outfile: bundledWebviewStatePath,
+      platform: "node",
+      format: "cjs",
+      target: "node20",
+    }),
   ]);
 
   const origLoad = Module._load;
@@ -220,6 +239,8 @@ async function loadTestExports(mockVscode) {
     ...require(bundledRemotePath),
     ...resolverExports,
     ai: aiExports,
+    resultState: require(bundledResultStatePath),
+    webviewState: require(bundledWebviewStatePath),
   };
 }
 
@@ -592,6 +613,8 @@ async function main() {
     parseFieldPath,
     renderCellInspectHtml,
     ai,
+    resultState,
+    webviewState,
   } = await loadTestExports(mockVscode);
   dripViewExports = { receiveConnectionParams };
 
@@ -2711,6 +2734,377 @@ async function main() {
 
           console.log("PASS cell inspect JSON pretty-print + fieldPath/searchTerm highlight");
         }
+
+        // 8m. Modularization & host single-source-of-truth (resultState, webview ViewSource, export/refresh/error invariants)
+        {
+          const {
+            deriveActiveResultSql,
+            buildWrappedSortedSql,
+            isWrappableSelectSql,
+          } = resultState;
+          const {
+            createInitialState,
+            applyQueryResultToState,
+            buildQueryFromClause,
+            getColWidthKey,
+            getChartDataKey,
+            canExportSource,
+            isTruncatedSource,
+            getSortState,
+          } = webviewState;
+
+          // 1) deriveActiveResultSql unit tests
+          const sampleSchema = [
+            { name: "analytics.events", schema: "analytics", tableName: "events", rowCount: 10, columns: [] },
+          ];
+          assert.deepEqual(
+            deriveActiveResultSql(
+              { kind: "table", table: "analytics.events" },
+              sampleSchema,
+              "duckdb"
+            ),
+            {
+              activeSql: 'SELECT * FROM "analytics"."events"',
+              exportSql: 'SELECT * FROM "analytics"."events"',
+              canExport: true,
+              canWrapSortInSql: false,
+            }
+          );
+          assert.deepEqual(
+            deriveActiveResultSql(
+              { kind: "table", table: "analytics.events", sortColumn: "id", sortDir: "DESC" },
+              sampleSchema,
+              "duckdb"
+            ),
+            {
+              activeSql: 'SELECT * FROM "analytics"."events"',
+              exportSql: 'SELECT * FROM "analytics"."events" ORDER BY "id" DESC',
+              canExport: true,
+              canWrapSortInSql: false,
+            }
+          );
+          assert.deepEqual(
+            deriveActiveResultSql(
+              { kind: "table", table: "analytics.events", sortColumn: "id", sortDir: "ASC" },
+              sampleSchema,
+              "native"
+            ),
+            {
+              activeSql: 'SELECT * FROM "analytics"."events"',
+              exportSql: undefined,
+              canExport: false,
+              canWrapSortInSql: false,
+            }
+          );
+
+          const semiCommentSql = "SELECT a, b FROM t; -- trailing ; note";
+          assert.equal(isWrappableSelectSql(semiCommentSql), true);
+          assert.equal(isWrappableSelectSql("SUMMARIZE t"), false);
+          assert.equal(isWrappableSelectSql("DESCRIBE t"), false);
+          assert.equal(isWrappableSelectSql("EXPLAIN SELECT 1"), false);
+
+          const unsortedQuery = deriveActiveResultSql(
+            { kind: "query", baseSql: semiCommentSql },
+            sampleSchema,
+            "duckdb"
+          );
+          assert.equal(unsortedQuery.activeSql, semiCommentSql);
+          assert.equal(unsortedQuery.exportSql, semiCommentSql);
+          assert.equal(unsortedQuery.canExport, true);
+          assert.equal(unsortedQuery.canWrapSortInSql, true);
+
+          const sortedQuery = deriveActiveResultSql(
+            { kind: "query", baseSql: semiCommentSql, sortColumn: "a", sortDir: "DESC", sqlAlreadySorted: false },
+            sampleSchema,
+            "duckdb"
+          );
+          assert.equal(sortedQuery.activeSql, semiCommentSql);
+          assert.equal(
+            sortedQuery.exportSql,
+            'SELECT * FROM (\nSELECT a, b FROM t -- trailing ; note\n) AS _q\nORDER BY "a" DESC'
+          );
+          assert.equal(sortedQuery.canExport, true);
+          assert.equal(sortedQuery.canWrapSortInSql, true);
+
+          const alreadySortedQuery = deriveActiveResultSql(
+            {
+              kind: "query",
+              baseSql: sortedQuery.exportSql,
+              sortColumn: "a",
+              sortDir: "DESC",
+              sqlAlreadySorted: true,
+            },
+            sampleSchema,
+            "duckdb"
+          );
+          assert.equal(
+            alreadySortedQuery.exportSql,
+            sortedQuery.exportSql,
+            "sqlAlreadySorted must not double-wrap"
+          );
+
+          const summarizeDerived = deriveActiveResultSql(
+            { kind: "query", baseSql: "SUMMARIZE t", sortColumn: "column_name", sortDir: "ASC" },
+            sampleSchema,
+            "duckdb"
+          );
+          assert.equal(summarizeDerived.canWrapSortInSql, false);
+          assert.equal(summarizeDerived.exportSql, "SUMMARIZE t");
+          assert.equal(summarizeDerived.canExport, true);
+
+          assert.deepEqual(
+            deriveActiveResultSql({ kind: "query" }, sampleSchema, "duckdb"),
+            { activeSql: undefined, exportSql: undefined, canExport: false, canWrapSortInSql: false }
+          );
+          assert.equal(buildWrappedSortedSql("   ", "a", "ASC"), undefined);
+
+          // 2) Webview ViewSource + applyQueryResultToState + buildQueryFromClause unit tests
+          const wvState = createInitialState();
+          assert.equal(wvState.source.kind, "empty");
+          assert.equal(canExportSource(wvState.source), false);
+          assert.equal(isTruncatedSource(wvState.source), false);
+          assert.equal(buildQueryFromClause(wvState.source, sampleSchema), null);
+
+          wvState.selection.anchor = { row: 0, col: 0 };
+          wvState.selection.focus = { row: 1, col: 1 };
+          wvState.diff.pageState = { totalRows: 5, page: 0, pageSize: 100, onlyChanges: false };
+
+          applyQueryResultToState(wvState, {
+            type: "queryResult",
+            resultId: 10,
+            columns: [{ name: "id", type: "INTEGER" }],
+            rows: [[1], [2]],
+            totalRows: 2,
+            timeMs: 3,
+            table: "analytics.events",
+            sortColumn: "id",
+            sortDir: "DESC",
+            activeSql: 'SELECT * FROM "analytics"."events"',
+            exportSql: 'SELECT * FROM "analytics"."events" ORDER BY "id" DESC',
+            canExport: true,
+          });
+          assert.equal(wvState.source.kind, "table");
+          assert.equal(wvState.selection.anchor, null);
+          assert.equal(wvState.diff.pageState, null);
+          assert.deepEqual(getSortState(wvState.source), { sortColumn: "id", sortDir: "DESC" });
+          assert.equal(canExportSource(wvState.source), true);
+          assert.equal(getColWidthKey(wvState.source, "id"), "analytics.events::id");
+          assert.equal(getChartDataKey(wvState.source), "10|analytics.events|id|DESC");
+          assert.equal(
+            buildQueryFromClause(wvState.source, sampleSchema),
+            '"analytics"."events"'
+          );
+
+          applyQueryResultToState(wvState, {
+            type: "queryResult",
+            resultId: 11,
+            columns: [{ name: "x", type: "INTEGER" }],
+            rows: [[2], [1]],
+            totalRows: 2,
+            timeMs: 4,
+            truncated: true,
+            sortColumn: "x",
+            sortDir: "DESC",
+            activeSql: "SELECT x FROM range(1, 3) t(x);",
+            exportSql: 'SELECT * FROM (\nSELECT x FROM range(1, 3) t(x)\n) AS _q\nORDER BY "x" DESC',
+            canExport: true,
+          });
+          assert.equal(wvState.source.kind, "query");
+          assert.equal(isTruncatedSource(wvState.source), true);
+          assert.equal(getColWidthKey(wvState.source, "x"), "__query__::x");
+          assert.equal(getChartDataKey(wvState.source), "11||x|DESC");
+          assert.equal(
+            buildQueryFromClause(wvState.source, sampleSchema),
+            "(\nSELECT x FROM range(1, 3) t(x)\n) AS _q",
+            "buildQueryFromClause should wrap clean activeSql rather than sorted exportSql"
+          );
+
+          applyQueryResultToState(wvState, {
+            type: "queryResult",
+            resultId: 12,
+            columns: [{ name: "column_name", type: "VARCHAR" }],
+            rows: [["id"]],
+            totalRows: 1,
+            timeMs: 2,
+            activeSql: "SUMMARIZE analytics.events",
+            exportSql: "SUMMARIZE analytics.events",
+            canExport: true,
+          });
+          assert.deepEqual(getSortState(wvState.source), { sortColumn: null, sortDir: "ASC" });
+          assert.equal(buildQueryFromClause(wvState.source, sampleSchema), null);
+
+          applyQueryResultToState(wvState, {
+            type: "queryResult",
+            resultId: 13,
+            columns: [{ name: "id", type: "INTEGER" }],
+            rows: [[1]],
+            totalRows: 1,
+            timeMs: 1,
+            table: "analytics.events",
+            activeSql: 'SELECT * FROM "analytics"."events"',
+            exportSql: 'SELECT * FROM "analytics"."events"',
+            canExport: true,
+          });
+          assert.equal(wvState.source.kind, "table");
+          assert.deepEqual(getSortState(wvState.source), { sortColumn: null, sortDir: "ASC" });
+
+          // 3) DripViewSession host single-source-of-truth integration tests
+          const ssotPosted = [];
+          let ssotHandler;
+          const ssotWebview = {
+            html: "",
+            cspSource: "vscode-resource:",
+            asWebviewUri: (u) => u,
+            onDidReceiveMessage(cb) {
+              ssotHandler = cb;
+              return { dispose() {} };
+            },
+            async postMessage(m) {
+              ssotPosted.push(m);
+              return true;
+            },
+          };
+          const ssotSession = new DripViewSession(mockContext, ssotWebview, tracksUri);
+          try {
+            await ssotSession.initialize();
+            await ssotHandler({ type: "ready" });
+
+            // Run base query
+            await ssotHandler({
+              type: "runQuery",
+              sql: "SELECT i AS id FROM range(1, 5) t(i)",
+            });
+            const qBase = ssotPosted[ssotPosted.length - 1];
+            assert.equal(qBase.activeSql, "SELECT i AS id FROM range(1, 5) t(i)");
+            assert.equal(qBase.exportSql, "SELECT i AS id FROM range(1, 5) t(i)");
+            assert.equal(qBase.canExport, true);
+
+            // exportToFile ignores bogus caller-supplied msg.sql and exports host SQL
+            const bogusOverrideExport = join(aiDir, "ssot_ignore_sql.csv");
+            mockSaveDialogUri = mockVscode.Uri.file(bogusOverrideExport);
+            await ssotHandler({
+              type: "exportToFile",
+              format: "csv",
+              resultId: qBase.resultId,
+              sql: "SELECT 999 AS tampered",
+            });
+            const overrideCsv = readFileSync(bogusOverrideExport, "utf8").trim().split("\n");
+            assert.deepEqual(overrideCsv, ["id", "1", "2", "3", "4"]);
+
+            // exportToFile ignores mismatched stale resultId
+            const staleExportPath = join(aiDir, "ssot_stale.csv");
+            mockSaveDialogUri = mockVscode.Uri.file(staleExportPath);
+            const beforeStaleCount = ssotPosted.length;
+            await ssotHandler({
+              type: "exportToFile",
+              format: "csv",
+              resultId: qBase.resultId + 999,
+            });
+            assert.equal(existsSync(staleExportPath), false);
+            assert.equal(ssotPosted.length, beforeStaleCount);
+
+            // Failing SQL query emits error without corrupting lastExecutedSql or active export
+            await ssotHandler({
+              type: "runQuery",
+              sql: "SELECT * FROM nonexistent_table_xyz",
+            });
+            const errMsg = ssotPosted[ssotPosted.length - 1];
+            assert.equal(errMsg.type, "error");
+            const aiCtxAfterErr = await ssotSession.getAiContext();
+            assert.equal(
+              aiCtxAfterErr.lastExecutedSql,
+              "SELECT i AS id FROM range(1, 5) t(i)"
+            );
+            const afterErrExport = join(aiDir, "ssot_after_err.csv");
+            mockSaveDialogUri = mockVscode.Uri.file(afterErrExport);
+            await ssotHandler({
+              type: "exportToFile",
+              format: "csv",
+              resultId: qBase.resultId,
+            });
+            assert.deepEqual(
+              readFileSync(afterErrExport, "utf8").trim().split("\n"),
+              ["id", "1", "2", "3", "4"]
+            );
+
+            // In-memory sort emits clean activeSql + wrapped exportSql, survives refresh, and clears back to original order
+            await ssotHandler({
+              type: "sortQueryResult",
+              resultId: qBase.resultId,
+              sortColumn: "id",
+              sortDir: "DESC",
+            });
+            const sortedPage = ssotPosted[ssotPosted.length - 1];
+            assert.equal(sortedPage.activeSql, "SELECT i AS id FROM range(1, 5) t(i)");
+            assert.ok(sortedPage.exportSql.includes('ORDER BY "id" DESC'));
+            assert.deepEqual(sortedPage.rows, [[4], [3], [2], [1]]);
+
+            const sortedExport = join(aiDir, "ssot_sorted.csv");
+            mockSaveDialogUri = mockVscode.Uri.file(sortedExport);
+            await ssotHandler({
+              type: "exportToFile",
+              format: "csv",
+              resultId: qBase.resultId,
+            });
+            assert.deepEqual(
+              readFileSync(sortedExport, "utf8").trim().split("\n"),
+              ["id", "4", "3", "2", "1"]
+            );
+
+            // Refresh preserves in-memory sort AND allows clearing sort back to original 1..4 order
+            const beforeRefreshIdx = ssotPosted.length;
+            await ssotHandler({ type: "refresh" });
+            const refreshedQueryMsg = ssotPosted
+              .slice(beforeRefreshIdx)
+              .find((m) => m.type === "queryResult");
+            assert.ok(refreshedQueryMsg, "refresh should re-post queryResult");
+            assert.equal(refreshedQueryMsg.sortColumn, "id");
+            assert.equal(refreshedQueryMsg.sortDir, "DESC");
+            assert.deepEqual(refreshedQueryMsg.rows, [[4], [3], [2], [1]]);
+            assert.equal(
+              refreshedQueryMsg.activeSql,
+              "SELECT i AS id FROM range(1, 5) t(i)"
+            );
+            assert.ok(refreshedQueryMsg.exportSql.includes('ORDER BY "id" DESC'));
+
+            await ssotHandler({
+              type: "sortQueryResult",
+              resultId: refreshedQueryMsg.resultId,
+              sortColumn: null,
+            });
+            const clearedAfterRefresh = ssotPosted[ssotPosted.length - 1];
+            assert.equal(clearedAfterRefresh.sortColumn, "");
+            assert.deepEqual(clearedAfterRefresh.rows, [[1], [2], [3], [4]]);
+            assert.equal(
+              clearedAfterRefresh.exportSql,
+              "SELECT i AS id FROM range(1, 5) t(i)"
+            );
+
+            // wrapInSql marks sqlAlreadySorted so exportSql is not double-wrapped
+            await ssotHandler({
+              type: "sortQueryResult",
+              resultId: clearedAfterRefresh.resultId,
+              sortColumn: "id",
+              sortDir: "DESC",
+              wrapInSql: true,
+            });
+            const wrappedRes = ssotPosted[ssotPosted.length - 1];
+            assert.equal(wrappedRes.sortColumn, "id");
+            assert.equal(wrappedRes.sortDir, "DESC");
+            assert.equal(wrappedRes.activeSql, wrappedRes.executedSql);
+            assert.equal(wrappedRes.exportSql, wrappedRes.executedSql);
+            assert.equal(
+              (wrappedRes.exportSql.match(/AS _q/g) ?? []).length,
+              1,
+              "wrapInSql exportSql must not double-wrap"
+            );
+          } finally {
+            mockSaveDialogUri = undefined;
+            ssotSession.dispose();
+          }
+
+          console.log("PASS Modularization & host single-source-of-truth (resultState, webview ViewSource, export/refresh/error invariants)");
+        }
       } finally {
         aiSessionRegistry.unregister(tracksUri, regEntry);
         session.dispose();
@@ -2725,6 +3119,8 @@ async function main() {
     rmSync(bundledRemotePath, { force: true });
     rmSync(bundledResolverPath, { force: true });
     rmSync(bundledAiPath, { force: true });
+    rmSync(bundledResultStatePath, { force: true });
+    rmSync(bundledWebviewStatePath, { force: true });
   }
 }
 

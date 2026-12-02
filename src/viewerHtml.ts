@@ -1,0 +1,260 @@
+import * as path from "path";
+import * as vscode from "vscode";
+
+export function getViewerHtml(
+  wv: vscode.Webview,
+  extensionUri: vscode.Uri,
+  filePath: string
+): string {
+  const styleUri = wv.asWebviewUri(
+    vscode.Uri.joinPath(extensionUri, "src", "webview", "style.css")
+  );
+  const scriptUri = wv.asWebviewUri(
+    vscode.Uri.joinPath(extensionUri, "dist", "webview.js")
+  );
+  const nonce = getNonce();
+  const fileName = path.basename(filePath);
+  const modKey = process.platform === "darwin" ? "Cmd" : "Ctrl";
+
+  return /*html*/ `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy"
+    content="default-src 'none'; style-src ${wv.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}';">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <link href="${styleUri}" rel="stylesheet">
+  <title>DripView: ${esc(fileName)}</title>
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar" id="sidebar">
+      <div class="sidebar-header">
+        <span class="sidebar-title">Schema</span>
+        <div class="sidebar-header-actions">
+          <button class="icon-btn" id="attach-file-btn" title="Attach a data file or database">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 5v14"/><path d="M5 12h14"/>
+            </svg>
+          </button>
+          <button class="icon-btn" id="refresh-btn" title="Refresh (reconnect &amp; reload)">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/>
+              <path d="M21 3v5h-5"/>
+              <path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/>
+              <path d="M8 16H3v5"/>
+            </svg>
+          </button>
+          <button class="icon-btn" id="sidebar-collapse-btn" title="Collapse schema sidebar" aria-label="Collapse schema sidebar">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/><path d="m16 15-3-3 3-3"/>
+            </svg>
+          </button>
+        </div>
+      </div>
+      <div class="sidebar-filter">
+        <input type="text" id="schema-filter" class="sidebar-filter-input" placeholder="Filter tables or columns…" autocomplete="off" spellcheck="false" />
+      </div>
+      <ul class="table-list" id="table-list"></ul>
+      <div class="sidebar-footer">
+        <span class="db-name" title="${esc(filePath)}">${esc(fileName)}</span>
+      </div>
+    </aside>
+    <div class="sidebar-resizer" id="sidebar-resizer" title="Drag to resize sidebar (double-click to reset)"></div>
+
+    <main class="main">
+      <div class="query-bar">
+        <button class="icon-btn sidebar-expand-btn" id="sidebar-expand-btn" style="display:none" title="Show schema sidebar" aria-label="Show schema sidebar">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/><path d="m14 9 3 3-3 3"/>
+          </svg>
+        </button>
+        <div class="query-editor-wrapper" id="query-editor-wrapper">
+          <div id="query-editor"></div>
+        </div>
+        <div class="query-actions">
+          <button class="btn btn-primary" id="run-btn" title="${modKey}+Enter (runs selection if highlighted)">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" stroke="none">
+              <polygon points="6 3 20 12 6 21 6 3"/>
+            </svg>
+            Run
+          </button>
+          <button class="btn btn-ai" id="ask-ai-btn" style="display:none" title="Ask AI about this data in VS Code Chat (@dripview)">
+            <svg class="ai-sparkle-icon" width="14" height="14" viewBox="0 0 24 24" fill="currentColor" stroke="none" aria-hidden="true">
+              <path d="M11 2l2.1 5.9L19 10l-5.9 2.1L11 18l-2.1-5.9L3 10l5.9-2.1L11 2z"/>
+              <path d="M19 14.5l1 2.5 2.5 1-2.5 1-1 2.5-1-2.5-2.5-1 2.5-1 1-2.5z" opacity="0.85"/>
+            </svg>
+            Ask AI
+          </button>
+          <button class="icon-btn" id="more-btn" title="More actions">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="5" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="12" cy="19" r="1"/>
+            </svg>
+          </button>
+          <div class="actions-dropdown" id="actions-dropdown" style="display:none">
+            <button class="dropdown-item" id="csv-btn" disabled>
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M8 13h2"/><path d="M14 13h2"/><path d="M8 17h2"/><path d="M14 17h2"/>
+              </svg>
+              Copy page as CSV
+            </button>
+            <button class="dropdown-item" id="json-btn" disabled>
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M8 3H7a2 2 0 0 0-2 2v5a2 2 0 0 1-2 2 2 2 0 0 1 2 2v5a2 2 0 0 0 2 2h1"/><path d="M16 21h1a2 2 0 0 0 2-2v-5a2 2 0 0 1 2-2 2 2 0 0 1-2-2V5a2 2 0 0 0-2-2h-1"/>
+              </svg>
+              Copy page as JSON
+            </button>
+            <button class="dropdown-item" id="profile-btn" disabled>
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="M7 16h.01"/><path d="M11 12h.01"/><path d="M15 8h.01"/><path d="M19 4h.01"/>
+              </svg>
+              Profile table
+            </button>
+            <div class="dropdown-separator"></div>
+            <button class="dropdown-item" id="export-csv-btn" disabled>
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 17V3"/><path d="m6 11 6 6 6-6"/><path d="M19 21H5"/>
+              </svg>
+              Export as CSV...
+            </button>
+            <button class="dropdown-item" id="export-parquet-btn" disabled>
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 17V3"/><path d="m6 11 6 6 6-6"/><path d="M19 21H5"/>
+              </svg>
+              Export as Parquet...
+            </button>
+            <button class="dropdown-item" id="export-json-btn" disabled>
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 17V3"/><path d="m6 11 6 6 6-6"/><path d="M19 21H5"/>
+              </svg>
+              Export as JSON...
+            </button>
+            <div class="dropdown-separator"></div>
+            <button class="dropdown-item" id="history-btn">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>
+              </svg>
+              Query history
+            </button>
+          </div>
+          <div class="history-dropdown" id="history-dropdown" style="display:none"></div>
+        </div>
+      </div>
+      <div class="query-resizer" id="query-resizer" title="Drag to resize SQL editor (double-click to reset)"></div>
+
+      <div class="workspace-bar" id="workspace-bar">
+        <div class="view-toggle-left" id="view-toggle-left" style="display:none">
+          <button class="view-btn active" id="table-view-btn">Table</button>
+          <button class="view-btn" id="chart-view-btn">Chart</button>
+        </div>
+        <div class="status-bar" id="status-bar"></div>
+        <div class="view-toggle-right" id="view-toggle-right" style="display:none">
+          <button class="btn btn-secondary btn-sm" id="snapshot-btn" title="Save a snapshot of the current view to compare against another query or attached file/table (use + in Schema to attach files)">Snapshot</button>
+          <button class="btn btn-secondary btn-sm" id="compare-btn" style="display:none">Compare</button>
+        </div>
+      </div>
+
+      <div class="error-banner" id="error-banner" style="display:none">
+        <span class="error-banner-text" id="error-banner-text"></span>
+        <button class="icon-btn error-banner-close" id="error-banner-close" title="Dismiss error" aria-label="Dismiss error">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M18 6 6 18"/><path d="m6 6 12 12"/>
+          </svg>
+        </button>
+      </div>
+
+      <div class="result-area" id="result-area">
+        <div class="empty-state" id="empty-state">
+          <svg width="48" height="48" viewBox="0 0 48 48" fill="currentColor" opacity="0.35">
+            <path d="M24 4C12.954 4 4 8.477 4 14v20c0 5.523 8.954 10 20 10s20-4.477 20-10V14c0-5.523-8.954-10-20-10zm16 10c0 2.418-6.611 6-16 6S8 16.418 8 14s6.611-6 16-6 16 3.582 16 6zM8 19.37C10.924 21.627 17.035 23 24 23s13.076-1.373 16-3.63V24c0 2.418-6.611 6-16 6S8 26.418 8 24v-4.63zM24 40c-9.389 0-16-3.582-16-6v-4.63C10.924 31.627 17.035 33 24 33s13.076-1.373 16-3.63V34c0 2.418-6.611 6-16 6z"/>
+          </svg>
+          <p>Select a table or run a query</p>
+        </div>
+        <div class="grid-wrapper" id="grid-wrapper" style="display:none">
+          <div class="grid-container" id="grid-container" tabindex="0">
+            <table class="data-grid" id="data-grid"></table>
+          </div>
+        </div>
+        <div class="chart-panel" id="chart-panel" style="display:none">
+          <div class="chart-controls">
+            <div class="chart-control-group">
+              <label>Type</label>
+              <select class="builder-select" id="chart-type">
+                <option value="bar">Bar</option>
+                <option value="line">Line</option>
+                <option value="scatter">Scatter</option>
+              </select>
+            </div>
+            <div class="chart-control-group">
+              <label>X Axis</label>
+              <select class="builder-select" id="chart-x-col"></select>
+            </div>
+            <div class="chart-control-group">
+              <label>Y Axis</label>
+              <select class="builder-select" id="chart-y-col"></select>
+            </div>
+          </div>
+          <div class="chart-canvas" id="chart-canvas"></div>
+        </div>
+        <div class="diff-panel" id="diff-panel" style="display:none">
+          <div class="diff-summary" id="diff-summary"></div>
+          <div class="diff-grid-container" id="diff-grid-container">
+            <table class="data-grid diff-grid" id="diff-grid"></table>
+          </div>
+        </div>
+      </div>
+
+      <div class="pagination" id="pagination" style="display:none"></div>
+    </main>
+  </div>
+
+  <div class="loading-overlay" id="loading" style="display:none">
+    <div class="loading-card">
+      <div class="spinner"></div>
+      <button type="button" class="btn btn-secondary btn-sm" id="cancel-query-btn" style="display:none">Cancel</button>
+    </div>
+  </div>
+
+  <div class="cell-preview-overlay" id="cell-preview" style="display:none">
+    <div class="cell-preview-modal">
+      <div class="cell-preview-header">
+        <div class="cell-preview-title-wrap">
+          <span id="cell-preview-title"></span>
+          <span class="cell-preview-badge" id="cell-preview-badge" style="display:none"></span>
+        </div>
+        <div class="cell-preview-actions">
+          <button class="btn btn-secondary btn-sm" id="cell-preview-search" style="display:none" title="Search column:value across workspace datasets in DripGrep">Search in DripGrep</button>
+          <button class="btn btn-secondary btn-sm" id="cell-preview-copy">Copy</button>
+          <button class="icon-btn" id="cell-preview-close" title="Close">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M18 6 6 18"/><path d="m6 6 12 12"/>
+            </svg>
+          </button>
+        </div>
+      </div>
+      <pre class="cell-preview-body" id="cell-preview-body"></pre>
+    </div>
+  </div>
+
+  <script nonce="${nonce}" src="${scriptUri}"></script>
+</body>
+</html>`;
+}
+
+function getNonce(): string {
+  const chars =
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+  let nonce = "";
+  for (let i = 0; i < 32; i++) {
+    nonce += chars.charAt(Math.floor(Math.random() * chars.length));
+  }
+  return nonce;
+}
+
+function esc(str: string): string {
+  return str
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}

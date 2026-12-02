@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-02
+
 ### Added
 - **Instant `.xlsx` sheet row counts:** Multi-sheet Excel workbooks now populate estimated sheet row counts immediately on open via `<dimension>` headers or a fast XML `<row>` scan without background `read_xlsx` parsing.
 - **Virtualized grid rows & larger page sizes (`100 / 500 / 1,000 / 5,000`, default `500`):** Fixed-height virtual scrolling keeps DOM nodes bounded on wide/large pages while preserving `Ctrl+A`, range selection stats, `Ctrl+C` copy, and keyboard navigation.

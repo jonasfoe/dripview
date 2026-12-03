@@ -286,6 +286,62 @@ describe("DripView pure unit tests", () => {
       "nested/table.parquet"
     );
 
+    const {
+      SINGLE_FILE_FORMAT_SPECS,
+      findSingleFileFormatSpec,
+      createDuckDBSourceAdapter,
+    } = env.exports;
+    assert.ok(SINGLE_FILE_FORMAT_SPECS.length >= 5);
+    assert.equal(findSingleFileFormatSpec("data.parquet")?.id, "parquet");
+    assert.equal(
+      findSingleFileFormatSpec("data.parquet")?.rowCountStrategy,
+      "parquet-metadata"
+    );
+    assert.equal(
+      findSingleFileFormatSpec("vec.arrow")?.requiredExtension,
+      "nanoarrow"
+    );
+    assert.equal(findSingleFileFormatSpec("events.csv.zst")?.id, "csv");
+    assert.equal(findSingleFileFormatSpec("metrics.tsv.gz")?.id, "tsv");
+    assert.equal(findSingleFileFormatSpec("logs.jsonl")?.id, "json");
+
+    const singleAdapter = createDuckDBSourceAdapter("/tmp/demo.parquet");
+    assert.equal(singleAdapter.kind, "single-file");
+    assert.equal(singleAdapter.isInMemoryDataSource, true);
+    assert.equal(singleAdapter.holdsFileLock(), false);
+
+    const xlsxAdapter = createDuckDBSourceAdapter("/tmp/book.xlsx");
+    assert.equal(xlsxAdapter.kind, "xlsx");
+    assert.equal(xlsxAdapter.isInMemoryDataSource, true);
+    assert.equal(xlsxAdapter.holdsFileLock(), false);
+
+    const zipAdapter = createDuckDBSourceAdapter("/tmp/run.mzpeak");
+    assert.equal(zipAdapter.kind, "zip-container");
+    assert.equal(zipAdapter.isInMemoryDataSource, true);
+    assert.equal(zipAdapter.holdsFileLock(), false);
+    assert.equal(
+      zipAdapter.resolveDeepLinkTable?.(
+        { archivePath: ["spectra_metadata.parquet"] },
+        ["spectra_data", "spectra_metadata"]
+      ),
+      "spectra_metadata"
+    );
+
+    const sqliteAdapter = createDuckDBSourceAdapter("/tmp/store.sqlite");
+    assert.equal(sqliteAdapter.kind, "sqlite");
+    assert.equal(sqliteAdapter.isInMemoryDataSource, false);
+    assert.equal(sqliteAdapter.holdsFileLock(), true);
+
+    const duckAdapter = createDuckDBSourceAdapter("/tmp/analytics.duckdb");
+    assert.equal(duckAdapter.kind, "duckdb");
+    assert.equal(duckAdapter.isInMemoryDataSource, false);
+    assert.equal(duckAdapter.holdsFileLock(), true);
+
+    const remoteAdapter = createDuckDBSourceAdapter("prod", env.mockParams);
+    assert.equal(remoteAdapter.kind, "remote");
+    assert.equal(remoteAdapter.isInMemoryDataSource, false);
+    assert.equal(remoteAdapter.holdsFileLock(), false);
+
     assert.equal(
       allocateAlias("primary", {
         isDataFileMode: false,

@@ -1,21 +1,73 @@
 import * as fs from "fs";
 import * as path from "path";
 import type { DuckDBResultReader } from "@duckdb/node-api";
+import type { DuckDBExtensionName } from "./duckdbExtensions";
 import type { ColumnInfo, SchemaTable } from "./shared/types";
 
-const DATA_FILE_EXTS = new Set([
-  ".csv",
-  ".tsv",
+export type SingleFileRowCountStrategy = "parquet-metadata" | "exact" | "lazy";
+
+export interface SingleFileFormatSpec {
+  readonly id: string;
+  readonly extensions: readonly string[];
+  readonly readerFn: string;
+  readonly requiredExtension?: DuckDBExtensionName;
+  readonly rowCountStrategy: SingleFileRowCountStrategy;
+  readonly zipContainerSupported: boolean;
+}
+
+export const SINGLE_FILE_FORMAT_SPECS: readonly SingleFileFormatSpec[] = [
+  {
+    id: "parquet",
+    extensions: [".parquet"],
+    readerFn: "read_parquet",
+    rowCountStrategy: "parquet-metadata",
+    zipContainerSupported: true,
+  },
+  {
+    id: "arrow_ipc",
+    extensions: [".arrow", ".arrows", ".ipc", ".feather"],
+    readerFn: "read_arrow",
+    requiredExtension: "nanoarrow",
+    rowCountStrategy: "exact",
+    zipContainerSupported: false,
+  },
+  {
+    id: "csv",
+    extensions: [".csv"],
+    readerFn: "read_csv_auto",
+    rowCountStrategy: "exact",
+    zipContainerSupported: true,
+  },
+  {
+    id: "tsv",
+    extensions: [".tsv"],
+    readerFn: "read_csv_auto",
+    rowCountStrategy: "exact",
+    zipContainerSupported: true,
+  },
+  {
+    id: "json",
+    extensions: [".json", ".jsonl", ".ndjson"],
+    readerFn: "read_json_auto",
+    rowCountStrategy: "exact",
+    zipContainerSupported: true,
+  },
+];
+
+const SINGLE_FILE_SPEC_BY_EXT = new Map<string, SingleFileFormatSpec>();
+for (const spec of SINGLE_FILE_FORMAT_SPECS) {
+  for (const ext of spec.extensions) {
+    SINGLE_FILE_SPEC_BY_EXT.set(ext, spec);
+  }
+}
+
+export const ZIP_CONTAINER_EXTENSIONS = [".mzpeak"] as const;
+const ZIP_CONTAINER_EXTS = new Set<string>(ZIP_CONTAINER_EXTENSIONS);
+
+const DATA_FILE_EXTS = new Set<string>([
+  ...SINGLE_FILE_SPEC_BY_EXT.keys(),
   ".xlsx",
-  ".parquet",
-  ".arrow",
-  ".arrows",
-  ".ipc",
-  ".feather",
-  ".json",
-  ".jsonl",
-  ".ndjson",
-  ".mzpeak",
+  ...ZIP_CONTAINER_EXTENSIONS,
 ]);
 
 const ARROW_FILE_EXTS = new Set([".arrow", ".arrows", ".ipc", ".feather"]);
@@ -56,6 +108,12 @@ export function stripDataExtension(fileName: string): string {
     .replace(/\.[^.]+$/, "");
 }
 
+export function findSingleFileFormatSpec(
+  filePath: string
+): SingleFileFormatSpec | undefined {
+  return SINGLE_FILE_SPEC_BY_EXT.get(getLogicalExtension(filePath));
+}
+
 export function isDataFile(filePath: string): boolean {
   return DATA_FILE_EXTS.has(getLogicalExtension(filePath));
 }
@@ -68,18 +126,13 @@ export function isXlsxFile(filePath: string): boolean {
   return getLogicalExtension(filePath) === ".xlsx";
 }
 
+export function isZipContainerFile(filePath: string): boolean {
+  return ZIP_CONTAINER_EXTS.has(getLogicalExtension(filePath));
+}
+
 export function isMzPeakFile(filePath: string): boolean {
   return getLogicalExtension(filePath) === ".mzpeak";
 }
-
-const ZIP_CONTAINER_MEMBER_EXTS = new Set([
-  ".parquet",
-  ".csv",
-  ".tsv",
-  ".jsonl",
-  ".ndjson",
-  ".json",
-]);
 
 function normalizeMemberPath(memberPath: string): string {
   return memberPath.replace(/\\/g, "/").replace(/^\/+/, "");
@@ -97,7 +150,7 @@ export function isZipContainerMemberSupported(memberPath: string): boolean {
   if (baseName.startsWith("._") || baseName === ".DS_Store") {
     return false;
   }
-  return ZIP_CONTAINER_MEMBER_EXTS.has(getLogicalExtension(normalized));
+  return Boolean(findSingleFileFormatSpec(normalized)?.zipContainerSupported);
 }
 
 export function buildZipfsMemberUri(
@@ -164,26 +217,10 @@ export function resolveArchiveMemberTable(
 }
 
 export function readerFn(filePath: string): string {
-  switch (getLogicalExtension(filePath)) {
-    case ".csv":
-    case ".tsv":
-      return "read_csv_auto";
-    case ".xlsx":
-      return "read_xlsx";
-    case ".parquet":
-      return "read_parquet";
-    case ".arrow":
-    case ".arrows":
-    case ".ipc":
-    case ".feather":
-      return "read_arrow";
-    case ".json":
-    case ".jsonl":
-    case ".ndjson":
-      return "read_json_auto";
-    default:
-      return "read_csv_auto";
+  if (isXlsxFile(filePath)) {
+    return "read_xlsx";
   }
+  return findSingleFileFormatSpec(filePath)?.readerFn ?? "read_csv_auto";
 }
 
 /**

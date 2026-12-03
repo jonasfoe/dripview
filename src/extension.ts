@@ -10,7 +10,7 @@ import type {
   RemoteConnectionParams,
 } from "./dataProvider";
 import { DripViewEditorProvider } from "./customEditorProvider";
-import { isMzPeakFile } from "./duckdbFormats";
+import { isZipContainerFile } from "./duckdbFormats";
 import { sessionRegistry } from "./sessionRegistry";
 import {
   DATABASE_FILE_EXTENSIONS,
@@ -190,9 +190,9 @@ export function activate(context: vscode.ExtensionContext): DripViewApi {
     const normalized = normalizeUri(uri);
     if (target?.archivePath && target.archivePath.length > 0) {
       const targetPath = normalized.fsPath || normalized.path;
-      const canOpenMzPeak =
-        isMzPeakFile(targetPath) && target.archivePath.length === 1;
-      if (!canOpenMzPeak) {
+      const canOpenZipContainer =
+        isZipContainerFile(targetPath) && target.archivePath.length === 1;
+      if (!canOpenZipContainer) {
         const archiveName = path.basename(targetPath);
         const memberLabel = target.archivePath.join("!/");
         void vscode.window.showInformationMessage(

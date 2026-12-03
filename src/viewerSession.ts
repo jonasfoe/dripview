@@ -10,11 +10,7 @@ import type {
 import { createProviderForUri } from "./connectionResolver";
 import { sessionRegistry } from "./sessionRegistry";
 import type { IDataProvider, IQueryResult } from "./dataProvider";
-import {
-  quoteIdent,
-  quoteTableRef,
-  resolveArchiveMemberTable,
-} from "./duckdbFormats";
+import { quoteIdent, quoteTableRef } from "./duckdbFormats";
 import {
   buildWrappedSortedSql,
   deriveActiveResultSql,
@@ -588,9 +584,7 @@ export class DripViewSession implements vscode.Disposable {
         const tableNames = (this.cachedSchema?.tables ?? []).map((t) => t.name);
         const requestedTable =
           target.table ??
-          (target.archivePath?.length === 1
-            ? resolveArchiveMemberTable(target.archivePath[0], tableNames)
-            : undefined);
+          this.provider.resolveDeepLinkTable?.(target, tableNames);
         const ctxTable = requestedTable
           ? this.resolveTargetTable(requestedTable)
           : undefined;
@@ -614,10 +608,7 @@ export class DripViewSession implements vscode.Disposable {
       }
       const tableNames = this.cachedSchema.tables.map((t) => t.name);
       const requestedTable =
-        target.table ??
-        (target.archivePath?.length === 1
-          ? resolveArchiveMemberTable(target.archivePath[0], tableNames)
-          : undefined);
+        target.table ?? this.provider.resolveDeepLinkTable?.(target, tableNames);
       const table = this.resolveTargetTable(requestedTable);
 
       if (this.provider.engineKind === "native" && table && target.where) {

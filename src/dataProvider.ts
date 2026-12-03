@@ -1,4 +1,4 @@
-import type { SchemaInfo, SortDir } from "./shared/types";
+import type { DeepLinkTarget, SchemaInfo, SortDir } from "./shared/types";
 
 export interface RemoteConnectionParams {
   id: string;
@@ -107,6 +107,10 @@ export interface IDataProvider {
   ): Promise<IQueryResult>;
   describeTable?(table: string): Promise<IQueryResult>;
   countTableRows?(table: string): Promise<number>;
+  resolveDeepLinkTable?(
+    target: Pick<DeepLinkTarget, "table" | "archivePath">,
+    tableNames: readonly string[]
+  ): string | undefined;
   runQuery(sql: string, maxRows?: number): Promise<IQueryResult>;
   interrupt?(): void;
   attachFile(filePath: string, alias: string): Promise<string>;

@@ -11,7 +11,7 @@ import {
 import {
   buildSqliteImmutableUri,
   escapeSqlLiteral,
-  isArrowFile,
+  findSingleFileFormatSpec,
   isSqliteLockError,
   isUncPath,
   isXlsxFile,
@@ -135,8 +135,13 @@ export async function applyAttachedSource(
 ): Promise<void> {
   switch (src.kind) {
     case "file": {
-      if (isArrowFile(src.filePath)) {
-        await ensureDuckDBExtension(conn, opts.loadedExtensions, "nanoarrow");
+      const spec = findSingleFileFormatSpec(src.filePath);
+      if (spec?.requiredExtension) {
+        await ensureDuckDBExtension(
+          conn,
+          opts.loadedExtensions,
+          spec.requiredExtension
+        );
       }
       if (isXlsxFile(src.filePath)) {
         await ensureDuckDBExtension(conn, opts.loadedExtensions, "excel");

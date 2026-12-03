@@ -1,36 +1,32 @@
-import * as fs from "fs";
 import * as path from "path";
-import { DuckDBInstance, DuckDBConnection } from "@duckdb/node-api";
+import type { DuckDBInstance, DuckDBConnection } from "@duckdb/node-api";
 import type { IDataProvider, RemoteConnectionParams } from "./dataProvider";
 import {
+  createDuckDBSourceAdapter,
+  type AdapterContext,
+  type DuckDBSourceAdapter,
+} from "./duckdbAdapters";
+import {
   applyAttachedSource,
-  attachPrimarySqlite,
-  loadXlsxTableOrFallback,
   type AttachedSource,
-  type SqliteAttachMode,
 } from "./duckdbAttach";
+import type { DuckDBExtensionName } from "./duckdbExtensions";
 import {
-  attachRemoteWithSecret,
-  ensureDuckDBExtension,
-  type DuckDBExtensionName,
-} from "./duckdbExtensions";
-import {
+  SINGLE_FILE_FORMAT_SPECS,
   allocateAlias,
   assignZipContainerTableNames,
   buildSqliteImmutableUri,
   buildZipfsMemberUri,
-  escapeSqlLiteral,
   extractColumns,
-  isArrowFile,
-  isDataFile,
+  findSingleFileFormatSpec,
   isMzPeakFile,
   isSqliteFile,
   isUncPath,
   isXlsxFile,
+  isZipContainerFile,
   isZipContainerMemberSupported,
   quoteIdent,
   quoteTableRef,
-  readerFn,
   resolveArchiveMemberTable,
   safeJsonStringify,
   sanitizeRows,
@@ -39,8 +35,6 @@ import {
 import {
   fetchDuckDbTableEstimates,
   queryAttachedSchemaTables,
-  queryPrimarySchemaTables,
-  queryRemoteSchemaTables,
   type RowCountCacheEntry,
   type SchemaQueryContext,
   type TableCatalogEntry,
@@ -55,6 +49,7 @@ import {
   MAX_QUERY_ROWS,
   PAGE_SIZE,
   type ColumnInfo,
+  type DeepLinkTarget,
   type SchemaInfo,
   type SchemaTable,
   type SchemaColumn,
@@ -62,10 +57,14 @@ import {
 } from "./shared/types";
 
 export {
+  SINGLE_FILE_FORMAT_SPECS,
   assignZipContainerTableNames,
   buildZipfsMemberUri,
   countXmlWorksheetRows,
+  createDuckDBSourceAdapter,
+  findSingleFileFormatSpec,
   isMzPeakFile,
+  isZipContainerFile,
   isZipContainerMemberSupported,
   readXlsxSheetMetadata,
   readXlsxSheetNames,
@@ -107,19 +106,10 @@ export class DuckDBProvider implements IDataProvider {
   readonly engineKind = "duckdb" as const;
   readonly dialect?: "mysql" | "postgres";
   private readonly remoteParams?: RemoteConnectionParams;
-  private isDataFileMode: boolean;
-  private isXlsxMode: boolean;
-  private isMzPeakMode: boolean;
-  private isSqliteMode: boolean;
-  private xlsxSheets: string[] = [];
-  private mzPeakTables: string[] = [];
-  private readonly xlsxSheetEstimates = new Map<string, number>();
-  private loadedXlsxSheets = new Set<string>();
+  private readonly adapter: DuckDBSourceAdapter;
   private tableCatalog = new Map<string, TableCatalogEntry>();
   private readonly tableRowCountCache = new Map<string, RowCountCacheEntry>();
   private attachedSources: AttachedSource[] = [];
-  private sqliteTempDir: string | null = null;
-  private sqliteAttachMode: SqliteAttachMode | null = null;
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
   private activeOps = 0;
   private opChain: Promise<void> = Promise.resolve();
@@ -129,21 +119,14 @@ export class DuckDBProvider implements IDataProvider {
   constructor(filePath: string, remoteParams?: RemoteConnectionParams) {
     this.filePath = filePath;
     this.remoteParams = remoteParams;
+    this.adapter = createDuckDBSourceAdapter(filePath, remoteParams);
     if (remoteParams) {
       this.dialect = remoteParams.dialect;
       this.sourceLabel = remoteParams.name;
       this.sourceTooltip = `${remoteParams.user}@${remoteParams.host}:${remoteParams.port}/${remoteParams.database} (DuckDB ATTACH)`;
-      this.isDataFileMode = false;
-      this.isXlsxMode = false;
-      this.isMzPeakMode = false;
-      this.isSqliteMode = false;
     } else {
       this.sourceLabel = path.basename(filePath);
       this.sourceTooltip = filePath;
-      this.isDataFileMode = isDataFile(filePath);
-      this.isXlsxMode = isXlsxFile(filePath);
-      this.isMzPeakMode = isMzPeakFile(filePath);
-      this.isSqliteMode = !this.isDataFileMode && isSqliteFile(filePath);
     }
   }
 
@@ -166,7 +149,7 @@ export class DuckDBProvider implements IDataProvider {
   }
 
   async reconnect(): Promise<void> {
-    this.sqliteAttachMode = null;
+    this.adapter.onReconnect?.();
     this.tableRowCountCache.clear();
     this.closeHandles();
     await this.connect();
@@ -184,11 +167,19 @@ export class DuckDBProvider implements IDataProvider {
     this.tableRowCountCache.set(table, { count, estimated: false });
   }
 
+  resolveDeepLinkTable(
+    target: Pick<DeepLinkTarget, "table" | "archivePath">,
+    tableNames: readonly string[]
+  ): string | undefined {
+    if (this.adapter.resolveDeepLinkTable) {
+      return this.adapter.resolveDeepLinkTable(target, tableNames);
+    }
+    return target.table;
+  }
+
   async countTableRows(table: string): Promise<number> {
     return this.withConnection(async (conn) => {
-      if (this.isXlsxMode && this.xlsxSheets.includes(table)) {
-        await this.ensureXlsxSheetLoaded(conn, table);
-      }
+      await this.adapter.prepareTable?.(conn, table);
       const reader = await conn.runAndReadAll(
         `SELECT COUNT(*)::BIGINT FROM ${this.quoteTableRef(table)}`
       );
@@ -222,16 +213,12 @@ export class DuckDBProvider implements IDataProvider {
 
   private scheduleIdleClose(): void {
     // Keep in-memory data-file, remote-DB, and lock-free SQLite (`immutable` / `snapshot`)
-    // sessions open so subsequent actions are instant; only release OS locks for `direct` DBs.
+    // sessions open so subsequent actions are instant; only release OS locks for locked DBs.
     const hasLocalDbAttachment = this.attachedSources.some(
       (s) => s.kind === "duckdb" || s.kind === "sqlite"
     );
     if (
-      (!hasLocalDbAttachment &&
-        (this.isDataFileMode ||
-          this.remoteParams ||
-          this.sqliteAttachMode === "immutable" ||
-          this.sqliteAttachMode === "snapshot")) ||
+      (!hasLocalDbAttachment && !this.adapter.holdsFileLock()) ||
       this.disposed
     ) {
       return;
@@ -261,143 +248,16 @@ export class DuckDBProvider implements IDataProvider {
   }
 
   private async openHandles(): Promise<void> {
-    if (this.isDataFileMode) {
-      this.instance = await DuckDBInstance.create();
-      this.connection = await this.instance.connect();
-      if (isArrowFile(this.filePath)) {
-        await ensureDuckDBExtension(
-          this.connection,
-          this.loadedExtensions,
-          "nanoarrow"
-        );
-      }
-      if (this.isXlsxMode) {
-        await ensureDuckDBExtension(
-          this.connection,
-          this.loadedExtensions,
-          "excel"
-        );
-        const sheetMeta = readXlsxSheetMetadata(this.filePath);
-        this.xlsxSheets = sheetMeta.map((s) => s.name);
-        this.xlsxSheetEstimates.clear();
-        for (const s of sheetMeta) {
-          if (s.estimatedRows >= 0) {
-            this.xlsxSheetEstimates.set(s.name, s.estimatedRows);
-          }
-        }
-        this.loadedXlsxSheets.clear();
-        if (this.xlsxSheets.length === 0) {
-          await loadXlsxTableOrFallback(this.connection, this.filePath, "data");
-        }
-      } else if (this.isMzPeakMode) {
-        await ensureDuckDBExtension(
-          this.connection,
-          this.loadedExtensions,
-          "zipfs"
-        );
-        await this.connection.run("SET zipfs_split = '!/'");
-        const escapedArchive = escapeSqlLiteral(this.filePath);
-        const contentsReader = await this.connection.runAndReadAll(
-          `SELECT file_name, is_directory, is_encrypted FROM zip_contents('${escapedArchive}')`
-        );
-        const memberPaths: string[] = [];
-        for (const row of contentsReader.getRows()) {
-          const fileName = typeof row[0] === "string" ? row[0] : "";
-          const isDirectory = Boolean(row[1]);
-          const isEncrypted = Boolean(row[2]);
-          if (
-            !isDirectory &&
-            !isEncrypted &&
-            isZipContainerMemberSupported(fileName)
-          ) {
-            memberPaths.push(fileName);
-          }
-        }
-        const entries = assignZipContainerTableNames(memberPaths);
-        this.mzPeakTables = [];
-        let createdCount = 0;
-        for (const { memberPath, tableName } of entries) {
-          const zipUri = buildZipfsMemberUri(this.filePath, memberPath);
-          const escapedUri = escapeSqlLiteral(zipUri);
-          try {
-            await this.connection.run(
-              `CREATE OR REPLACE VIEW ${quoteIdent(tableName)} AS SELECT * FROM ${readerFn(memberPath)}('${escapedUri}')`
-            );
-            this.mzPeakTables.push(tableName);
-            createdCount++;
-          } catch (err: unknown) {
-            const msg = err instanceof Error ? err.message : String(err);
-            console.warn(
-              `[DripView] Skipping unreadable container member '${memberPath}': ${msg}`
-            );
-          }
-        }
-        if (createdCount === 0) {
-          throw new Error(
-            `No readable Parquet or tabular entries found in ${path.basename(this.filePath)} (encrypted or unsupported entries are skipped).`
-          );
-        }
-      } else {
-        const escaped = escapeSqlLiteral(this.filePath);
-        await this.connection.run(
-          `CREATE OR REPLACE VIEW data AS SELECT * FROM ${readerFn(this.filePath)}('${escaped}')`
-        );
-      }
-    } else if (this.isSqliteMode) {
-      this.instance = await DuckDBInstance.create();
-      this.connection = await this.instance.connect();
-      await ensureDuckDBExtension(
-        this.connection,
-        this.loadedExtensions,
-        "sqlite"
-      );
-      const attached = await attachPrimarySqlite(
-        this.connection,
-        this.filePath,
-        this.sqliteAttachMode
-      );
-      this.sqliteAttachMode = attached.mode;
-      if (attached.tempDir) {
-        this.sqliteTempDir = attached.tempDir;
-      }
-    } else if (this.remoteParams) {
-      this.instance = await DuckDBInstance.create();
-      this.connection = await this.instance.connect();
-      const isPg = this.remoteParams.dialect === "postgres";
-      const dbAlias = isPg ? "pg_db" : "mysql_db";
-      const secretName = isPg ? "__dripview_pg" : "__dripview_mysql";
-      await attachRemoteWithSecret(
-        this.connection,
-        this.remoteParams,
-        dbAlias,
-        secretName,
-        this.loadedExtensions
-      );
-      await this.connection.run(`USE ${dbAlias}`);
-    } else {
-      this.instance = await DuckDBInstance.create(this.filePath, {
-        access_mode: "READ_ONLY",
-      });
-      this.connection = await this.instance.connect();
-    }
+    const opened = await this.adapter.open(this.adapterContext());
+    this.instance = opened.instance;
+    this.connection = opened.connection;
 
     for (const src of this.attachedSources) {
-      await applyAttachedSource(this.connection!, src, {
-        isRemotePrimary: Boolean(this.remoteParams),
+      await applyAttachedSource(this.connection, src, {
+        isRemotePrimary: this.adapter.kind === "remote",
         loadedExtensions: this.loadedExtensions,
       });
     }
-  }
-
-  private async ensureXlsxSheetLoaded(
-    conn: DuckDBConnection,
-    sheet: string
-  ): Promise<void> {
-    if (this.loadedXlsxSheets.has(sheet)) {
-      return;
-    }
-    await loadXlsxTableOrFallback(conn, this.filePath, sheet, sheet);
-    this.loadedXlsxSheets.add(sheet);
   }
 
   private closeHandles(): void {
@@ -412,18 +272,10 @@ export class DuckDBProvider implements IDataProvider {
     } catch {
       /* already closed */
     }
-    if (this.sqliteTempDir) {
-      try {
-        fs.rmSync(this.sqliteTempDir, { recursive: true, force: true });
-      } catch {
-        /* ignore cleanup errors */
-      }
-      this.sqliteTempDir = null;
-    }
+    this.adapter.onCloseHandles?.();
     this.connection = null;
     this.instance = null;
     this.loadedExtensions.clear();
-    this.loadedXlsxSheets.clear();
   }
 
   private withConnection<T>(
@@ -471,12 +323,7 @@ export class DuckDBProvider implements IDataProvider {
         ? quoteIdent(entry.table)
         : `${quoteIdent(entry.schema)}.${quoteIdent(entry.table)}`;
     }
-    if (
-      !this.isDataFileMode &&
-      !this.isSqliteMode &&
-      !this.remoteParams &&
-      table.includes(".")
-    ) {
+    if (this.adapter.kind === "duckdb" && table.includes(".")) {
       const dotIdx = table.indexOf(".");
       const first = table.slice(0, dotIdx);
       const rest = table.slice(dotIdx + 1);
@@ -506,88 +353,33 @@ export class DuckDBProvider implements IDataProvider {
     };
   }
 
+  private adapterContext(): AdapterContext {
+    return {
+      loadedExtensions: this.loadedExtensions,
+      schemaCtx: this.schemaQueryContext(),
+    };
+  }
+
   async getSchema(opts?: { lazyCounts?: boolean }): Promise<SchemaInfo> {
     const lazyCounts = Boolean(opts?.lazyCounts);
     return this.withConnection(async (conn) => {
       this.tableCatalog.clear();
-      const ctx = this.schemaQueryContext();
+      const adapterCtx = this.adapterContext();
       const estLookup = lazyCounts
         ? await fetchDuckDbTableEstimates(conn)
         : undefined;
 
-      if (this.remoteParams) {
-        const tables = await queryRemoteSchemaTables(
-          conn,
-          this.remoteParams,
-          ctx
-        );
-        const attached = await queryAttachedSchemaTables(
-          conn,
-          this.attachedSources,
-          lazyCounts,
-          ctx,
-          estLookup
-        );
-        return { tables: [...tables, ...attached] };
-      }
-
-      if (this.isXlsxMode && this.xlsxSheets.length > 0) {
-        const loadedMap =
-          this.loadedXlsxSheets.size > 0
-            ? new Map(
-                (
-                  await queryPrimarySchemaTables(
-                    conn,
-                    lazyCounts,
-                    ctx,
-                    estLookup
-                  )
-                ).map((t) => [t.name, t])
-              )
-            : new Map<string, SchemaTable>();
-        const tables: SchemaTable[] = this.xlsxSheets.map((sheet) => {
-          const loaded = loadedMap.get(sheet);
-          if (loaded) return loaded;
-          const est = this.xlsxSheetEstimates.get(sheet);
-          if (est !== undefined && est >= 0) {
-            return {
-              name: sheet,
-              rowCount: est,
-              rowCountEstimated: true,
-              columns: [],
-            };
-          }
-          return { name: sheet, rowCount: -1, columns: [] };
-        });
-        const attached = await queryAttachedSchemaTables(
-          conn,
-          this.attachedSources,
-          lazyCounts,
-          ctx,
-          estLookup
-        );
-        return { tables: [...tables, ...attached] };
-      }
-
-      const primary = await queryPrimarySchemaTables(
+      const primary = await this.adapter.listSchema(
         conn,
         lazyCounts,
-        ctx,
+        adapterCtx,
         estLookup
       );
-      if (this.isMzPeakMode && this.mzPeakTables.length > 0) {
-        const order = new Map(this.mzPeakTables.map((name, idx) => [name, idx]));
-        primary.sort(
-          (a, b) =>
-            (order.get(a.name) ?? Number.MAX_SAFE_INTEGER) -
-            (order.get(b.name) ?? Number.MAX_SAFE_INTEGER)
-        );
-      }
       const attached = await queryAttachedSchemaTables(
         conn,
         this.attachedSources,
         lazyCounts,
-        ctx,
+        adapterCtx.schemaCtx,
         estLookup
       );
       return { tables: [...primary, ...attached] };
@@ -612,9 +404,7 @@ export class DuckDBProvider implements IDataProvider {
           timeMs: 0,
         };
       }
-      if (this.isXlsxMode && this.xlsxSheets.includes(table)) {
-        await this.ensureXlsxSheetLoaded(conn, table);
-      }
+      await this.adapter.prepareTable?.(conn, table);
 
       const limit = Math.max(1, Math.floor(pageSize));
       const offset = page * limit;
@@ -682,20 +472,7 @@ export class DuckDBProvider implements IDataProvider {
 
   async runQuery(sql: string, maxRows = MAX_QUERY_ROWS): Promise<QueryResult> {
     return this.withConnection(async (conn) => {
-      if (
-        this.isXlsxMode &&
-        this.xlsxSheets.length > 0 &&
-        this.loadedXlsxSheets.size < this.xlsxSheets.length
-      ) {
-        const lowerSql = sql.toLowerCase();
-        const referenced = this.xlsxSheets.filter((sheet) =>
-          lowerSql.includes(sheet.toLowerCase())
-        );
-        const toLoad = referenced.length > 0 ? referenced : this.xlsxSheets;
-        for (const sheet of toLoad) {
-          await this.ensureXlsxSheetLoaded(conn, sheet);
-        }
-      }
+      await this.adapter.prepareQuery?.(conn, sql);
 
       const limit =
         Number.isFinite(maxRows) && maxRows >= 0
@@ -739,6 +516,7 @@ export class DuckDBProvider implements IDataProvider {
     this.tableCatalog.clear();
     this.tableRowCountCache.clear();
     this.closeHandles();
+    this.adapter.dispose?.();
   }
 
   get canAttachFiles(): boolean {
@@ -768,9 +546,9 @@ export class DuckDBProvider implements IDataProvider {
     existingDbs: readonly string[]
   ): string {
     return allocateAlias(raw, {
-      isDataFileMode: this.isDataFileMode,
-      isSqliteMode: this.isSqliteMode,
-      isRemote: Boolean(this.remoteParams),
+      isDataFileMode: this.adapter.isInMemoryDataSource,
+      isSqliteMode: this.adapter.kind === "sqlite",
+      isRemote: this.adapter.kind === "remote",
       filePath: this.filePath,
       existingDbs,
       attachedAliases: this.attachedSources.map((s) => s.alias),
@@ -782,7 +560,7 @@ export class DuckDBProvider implements IDataProvider {
     src: AttachedSource
   ): Promise<void> {
     await applyAttachedSource(conn, src, {
-      isRemotePrimary: Boolean(this.remoteParams),
+      isRemotePrimary: this.adapter.kind === "remote",
       loadedExtensions: this.loadedExtensions,
     });
     this.attachedSources.push(src);
@@ -807,7 +585,9 @@ export class DuckDBProvider implements IDataProvider {
               kind: "file",
               filePath,
               alias: safeAlias,
-              useTempView: !this.isDataFileMode && !this.remoteParams,
+              useTempView:
+                !this.adapter.isInMemoryDataSource &&
+                this.adapter.kind !== "remote",
             };
       await this.attachSource(conn, src);
       return safeAlias;

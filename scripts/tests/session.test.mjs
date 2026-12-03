@@ -928,6 +928,12 @@ describe("DripViewSession host behavior and single-source-of-truth", () => {
         schemaMsg.schema.tables.map((tbl) => tbl.name),
         ["spectra_data", "spectra_metadata"]
       );
+      const schemaData = schemaMsg.schema.tables.find((tbl) => tbl.name === "spectra_data");
+      const schemaMeta = schemaMsg.schema.tables.find((tbl) => tbl.name === "spectra_metadata");
+      assert.equal(schemaData?.rowCount, 1);
+      assert.equal(Boolean(schemaData?.rowCountEstimated), false);
+      assert.equal(schemaMeta?.rowCount, 2);
+      assert.equal(Boolean(schemaMeta?.rowCountEstimated), false);
 
       const queryMsg = postedMessages.find((m) => m.type === "queryResult");
       assert.ok(queryMsg, "Expected queryResult for .mzpeak deep-link");

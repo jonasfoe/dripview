@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- **One-click `.mzpeak` container viewing:** `.mzpeak` Parquet-in-ZIP containers now open directly in DripView (and via DripGrep deep-links) via DuckDB `zipfs`, exposing internal Parquet/tabular entries and `mzpeak_index.json` as lazy multi-table views for browsing and cross-table SQL joins.
+- **One-click `.mzpeak` container viewing:** `.mzpeak` Parquet-in-ZIP containers now open directly in DripView (and via DripGrep deep-links) via DuckDB `zipfs`, exposing internal Parquet/tabular entries and `mzpeak_index.json` as lazy multi-table views with instant Parquet footer-based exact row counts on first open for browsing and cross-table SQL joins.
 
 ### Changed
 - **Schema column click focuses grid column:** Clicking a column in the Schema sidebar now highlights and horizontally centers that column in the data grid (switching tables if needed); **Insert in editor** remains available from the column right-click menu.

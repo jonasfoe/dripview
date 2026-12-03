@@ -636,7 +636,15 @@ describe("DripView format engines and DuckDBProvider", () => {
         schema.tables.map((tbl) => tbl.name),
         ["spectra_data", "spectra_metadata", "mzpeak_index"]
       );
+      const dataTable = schema.tables.find((tbl) => tbl.name === "spectra_data");
       const metaTable = schema.tables.find((tbl) => tbl.name === "spectra_metadata");
+      const indexTable = schema.tables.find((tbl) => tbl.name === "mzpeak_index");
+      assert.equal(dataTable?.rowCount, 2);
+      assert.equal(Boolean(dataTable?.rowCountEstimated), false);
+      assert.equal(metaTable?.rowCount, 2);
+      assert.equal(Boolean(metaTable?.rowCountEstimated), false);
+      assert.equal(indexTable?.rowCount, 1);
+      assert.equal(Boolean(indexTable?.rowCountEstimated), false);
       assert.ok(metaTable && metaTable.columns.length === 2);
 
       const metaPage = await provider.getTableData("spectra_metadata", 0);

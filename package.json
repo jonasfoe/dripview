@@ -409,7 +409,7 @@
     "@codemirror/state": "^6.6.0",
     "@codemirror/view": "^6.44.2",
     "@types/node": "^25.5.2",
-    "@types/vscode": "^1.146.0",
+    "@types/vscode": "^1.100.0",
     "esbuild": "^0.28.2",
     "typescript": "^5.8.0"
   }

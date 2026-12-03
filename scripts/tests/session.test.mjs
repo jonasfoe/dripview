@@ -8,6 +8,7 @@ import {
   createMockWebview,
   loadTestEnv,
   writeMinimalXlsx,
+  writeStoredZip,
 } from "./harness.mjs";
 
 let env;
@@ -863,6 +864,82 @@ describe("DripViewSession host behavior and single-source-of-truth", () => {
       assert.equal(overlapResults[0].table, "sheet_b");
     } finally {
       rapidSession.dispose();
+    }
+  });
+
+  it("opens .mzpeak containers and resolves archivePath deep-links", async (t) => {
+    const { DripViewSession } = env.exports.ai;
+    const metaParquet = join(sessionDir, "session-mz-meta.parquet");
+    const dataParquet = join(sessionDir, "session-mz-data.parquet");
+    const mzpeakPath = join(sessionDir, "session-run.mzpeak");
+
+    {
+      const inst = await DuckDBInstance.create();
+      const conn = await inst.connect();
+      try {
+        await conn.run(
+          `COPY (SELECT 1 AS scan_id, 'Orbitrap Astral' AS instrument UNION ALL SELECT 2, 'timsTOF') TO '${metaParquet.replace(/'/g, "''")}' (FORMAT PARQUET)`
+        );
+        await conn.run(
+          `COPY (SELECT 1 AS scan_id, 450.25 AS mz) TO '${dataParquet.replace(/'/g, "''")}' (FORMAT PARQUET)`
+        );
+      } finally {
+        conn.disconnectSync();
+        inst.closeSync();
+      }
+    }
+
+    writeStoredZip(mzpeakPath, [
+      ["spectra_metadata.parquet", readFileSync(metaParquet)],
+      ["spectra_data.parquet", readFileSync(dataParquet)],
+    ]);
+
+    const mockContext = createMockContext(env.mockVscode);
+    const { webview, postedMessages, dispatch } = createMockWebview();
+    const mzSession = new DripViewSession(
+      mockContext,
+      webview,
+      env.mockVscode.Uri.file(mzpeakPath)
+    );
+
+    try {
+      await mzSession.initialize({
+        version: 1,
+        kind: "value",
+        archivePath: ["spectra_metadata.parquet"],
+        innerFormat: "parquet",
+        row: 1,
+        column: "instrument",
+      });
+      await dispatch({ type: "ready" });
+
+      const errMsg = postedMessages.find((m) => m.type === "error");
+      if (
+        errMsg &&
+        String(errMsg.message).includes("Failed to load DuckDB 'zipfs' extension")
+      ) {
+        t.skip(`zipfs extension unavailable offline: ${errMsg.message}`);
+        return;
+      }
+
+      const schemaMsg = postedMessages.find((m) => m.type === "schemaLoaded");
+      assert.ok(schemaMsg, "Expected schemaLoaded for .mzpeak");
+      assert.deepEqual(
+        schemaMsg.schema.tables.map((tbl) => tbl.name),
+        ["spectra_data", "spectra_metadata"]
+      );
+
+      const queryMsg = postedMessages.find((m) => m.type === "queryResult");
+      assert.ok(queryMsg, "Expected queryResult for .mzpeak deep-link");
+      assert.equal(queryMsg.table, "spectra_metadata");
+      assert.equal(queryMsg.highlightRow, 1);
+      assert.equal(queryMsg.highlightColumn, "instrument");
+      assert.deepEqual(queryMsg.rows, [
+        [1, "Orbitrap Astral"],
+        [2, "timsTOF"],
+      ]);
+    } finally {
+      mzSession.dispose();
     }
   });
 });

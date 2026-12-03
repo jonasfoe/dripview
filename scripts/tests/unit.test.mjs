@@ -229,6 +229,63 @@ describe("DripView pure unit tests", () => {
     assert.equal(stripDataExtension("metrics.jsonl.zst"), "metrics");
     assert.equal(stripDataExtension("archive.parquet"), "archive");
 
+    const {
+      isMzPeakFile,
+      isZipContainerMemberSupported,
+      buildZipfsMemberUri,
+      assignZipContainerTableNames,
+      resolveArchiveMemberTable,
+    } = env.exports;
+    assert.equal(isMzPeakFile("/data/sample.mzpeak"), true);
+    assert.equal(isMzPeakFile("/data/sample.parquet"), false);
+    assert.equal(isZipContainerMemberSupported("spectra_metadata.parquet"), true);
+    assert.equal(isZipContainerMemberSupported("mzpeak_index.json"), true);
+    assert.equal(isZipContainerMemberSupported("__MACOSX/._spectra.parquet"), false);
+    assert.equal(isZipContainerMemberSupported("._hidden.parquet"), false);
+    assert.equal(isZipContainerMemberSupported("README.md"), false);
+    assert.equal(
+      buildZipfsMemberUri("C:\\runs\\sample.mzpeak", "/spectra_data.parquet"),
+      "zip://C:/runs/sample.mzpeak!/spectra_data.parquet"
+    );
+    assert.deepEqual(
+      assignZipContainerTableNames([
+        "mzpeak_index.json",
+        "spectra_metadata.parquet",
+        "spectra_data.parquet",
+        "notes.csv",
+      ]),
+      [
+        { memberPath: "spectra_data.parquet", tableName: "spectra_data" },
+        { memberPath: "spectra_metadata.parquet", tableName: "spectra_metadata" },
+        { memberPath: "notes.csv", tableName: "notes" },
+        { memberPath: "mzpeak_index.json", tableName: "mzpeak_index" },
+      ]
+    );
+    assert.deepEqual(
+      assignZipContainerTableNames([
+        "nested/table.parquet",
+        "nested/table.csv",
+      ]),
+      [
+        { memberPath: "nested/table.parquet", tableName: "nested/table.parquet" },
+        { memberPath: "nested/table.csv", tableName: "nested/table.csv" },
+      ]
+    );
+    assert.equal(
+      resolveArchiveMemberTable("spectra_metadata.parquet", [
+        "spectra_data",
+        "spectra_metadata",
+      ]),
+      "spectra_metadata"
+    );
+    assert.equal(
+      resolveArchiveMemberTable("nested\\table.parquet", [
+        "nested/table.parquet",
+        "nested/table.csv",
+      ]),
+      "nested/table.parquet"
+    );
+
     assert.equal(
       allocateAlias("primary", {
         isDataFileMode: false,

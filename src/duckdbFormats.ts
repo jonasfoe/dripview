@@ -15,6 +15,7 @@ const DATA_FILE_EXTS = new Set([
   ".json",
   ".jsonl",
   ".ndjson",
+  ".mzpeak",
 ]);
 
 const ARROW_FILE_EXTS = new Set([".arrow", ".arrows", ".ipc", ".feather"]);
@@ -65,6 +66,101 @@ export function isArrowFile(filePath: string): boolean {
 
 export function isXlsxFile(filePath: string): boolean {
   return getLogicalExtension(filePath) === ".xlsx";
+}
+
+export function isMzPeakFile(filePath: string): boolean {
+  return getLogicalExtension(filePath) === ".mzpeak";
+}
+
+const ZIP_CONTAINER_MEMBER_EXTS = new Set([
+  ".parquet",
+  ".csv",
+  ".tsv",
+  ".jsonl",
+  ".ndjson",
+  ".json",
+]);
+
+function normalizeMemberPath(memberPath: string): string {
+  return memberPath.replace(/\\/g, "/").replace(/^\/+/, "");
+}
+
+export function isZipContainerMemberSupported(memberPath: string): boolean {
+  const normalized = normalizeMemberPath(memberPath);
+  if (!normalized || normalized.endsWith("/")) {
+    return false;
+  }
+  if (normalized.startsWith("__MACOSX/")) {
+    return false;
+  }
+  const baseName = normalized.split("/").pop() ?? "";
+  if (baseName.startsWith("._") || baseName === ".DS_Store") {
+    return false;
+  }
+  return ZIP_CONTAINER_MEMBER_EXTS.has(getLogicalExtension(normalized));
+}
+
+export function buildZipfsMemberUri(
+  archivePath: string,
+  memberPath: string
+): string {
+  const normalizedArchive = archivePath.replace(/\\/g, "/");
+  const normalizedMember = normalizeMemberPath(memberPath);
+  return `zip://${normalizedArchive}!/${normalizedMember}`;
+}
+
+function zipMemberSortGroup(memberPath: string): number {
+  const ext = getLogicalExtension(memberPath);
+  if (ext === ".parquet") return 0;
+  if (ext === ".json") return 2;
+  return 1;
+}
+
+export function assignZipContainerTableNames(
+  memberPaths: readonly string[]
+): Array<{ memberPath: string; tableName: string }> {
+  const normalized = memberPaths
+    .map(normalizeMemberPath)
+    .filter(Boolean)
+    .sort((a, b) => {
+      const ga = zipMemberSortGroup(a);
+      const gb = zipMemberSortGroup(b);
+      if (ga !== gb) return ga - gb;
+      return a.localeCompare(b, undefined, { sensitivity: "base" });
+    });
+
+  const baseCounts = new Map<string, number>();
+  const strippedNames = normalized.map((m) => stripDataExtension(m));
+  for (const name of strippedNames) {
+    baseCounts.set(name, (baseCounts.get(name) ?? 0) + 1);
+  }
+
+  return normalized.map((memberPath, idx) => {
+    const stripped = strippedNames[idx];
+    const collides = (baseCounts.get(stripped) ?? 0) > 1;
+    return {
+      memberPath,
+      tableName: collides ? memberPath : stripped,
+    };
+  });
+}
+
+export function resolveArchiveMemberTable(
+  memberPath: string,
+  tableNames: readonly string[]
+): string | undefined {
+  const normalized = normalizeMemberPath(memberPath);
+  if (!normalized) return undefined;
+  const stripped = stripDataExtension(normalized);
+
+  if (tableNames.includes(normalized)) return normalized;
+  if (tableNames.includes(stripped)) return stripped;
+
+  const lowerNorm = normalized.toLowerCase();
+  const lowerStripped = stripped.toLowerCase();
+  const ciExact = tableNames.find((t) => t.toLowerCase() === lowerNorm);
+  if (ciExact) return ciExact;
+  return tableNames.find((t) => t.toLowerCase() === lowerStripped);
 }
 
 export function readerFn(filePath: string): string {

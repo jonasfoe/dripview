@@ -16,17 +16,22 @@ import {
 } from "./duckdbExtensions";
 import {
   allocateAlias,
+  assignZipContainerTableNames,
   buildSqliteImmutableUri,
+  buildZipfsMemberUri,
   escapeSqlLiteral,
   extractColumns,
   isArrowFile,
   isDataFile,
+  isMzPeakFile,
   isSqliteFile,
   isUncPath,
   isXlsxFile,
+  isZipContainerMemberSupported,
   quoteIdent,
   quoteTableRef,
   readerFn,
+  resolveArchiveMemberTable,
   safeJsonStringify,
   sanitizeRows,
   stripDataExtension,
@@ -57,9 +62,14 @@ import {
 } from "./shared/types";
 
 export {
+  assignZipContainerTableNames,
+  buildZipfsMemberUri,
   countXmlWorksheetRows,
+  isMzPeakFile,
+  isZipContainerMemberSupported,
   readXlsxSheetMetadata,
   readXlsxSheetNames,
+  resolveArchiveMemberTable,
   stripDataExtension,
   isSqliteFile,
   quoteIdent,
@@ -99,8 +109,10 @@ export class DuckDBProvider implements IDataProvider {
   private readonly remoteParams?: RemoteConnectionParams;
   private isDataFileMode: boolean;
   private isXlsxMode: boolean;
+  private isMzPeakMode: boolean;
   private isSqliteMode: boolean;
   private xlsxSheets: string[] = [];
+  private mzPeakTables: string[] = [];
   private readonly xlsxSheetEstimates = new Map<string, number>();
   private loadedXlsxSheets = new Set<string>();
   private tableCatalog = new Map<string, TableCatalogEntry>();
@@ -123,12 +135,14 @@ export class DuckDBProvider implements IDataProvider {
       this.sourceTooltip = `${remoteParams.user}@${remoteParams.host}:${remoteParams.port}/${remoteParams.database} (DuckDB ATTACH)`;
       this.isDataFileMode = false;
       this.isXlsxMode = false;
+      this.isMzPeakMode = false;
       this.isSqliteMode = false;
     } else {
       this.sourceLabel = path.basename(filePath);
       this.sourceTooltip = filePath;
       this.isDataFileMode = isDataFile(filePath);
       this.isXlsxMode = isXlsxFile(filePath);
+      this.isMzPeakMode = isMzPeakFile(filePath);
       this.isSqliteMode = !this.isDataFileMode && isSqliteFile(filePath);
     }
   }
@@ -274,6 +288,54 @@ export class DuckDBProvider implements IDataProvider {
         this.loadedXlsxSheets.clear();
         if (this.xlsxSheets.length === 0) {
           await loadXlsxTableOrFallback(this.connection, this.filePath, "data");
+        }
+      } else if (this.isMzPeakMode) {
+        await ensureDuckDBExtension(
+          this.connection,
+          this.loadedExtensions,
+          "zipfs"
+        );
+        await this.connection.run("SET zipfs_split = '!/'");
+        const escapedArchive = escapeSqlLiteral(this.filePath);
+        const contentsReader = await this.connection.runAndReadAll(
+          `SELECT file_name, is_directory, is_encrypted FROM zip_contents('${escapedArchive}')`
+        );
+        const memberPaths: string[] = [];
+        for (const row of contentsReader.getRows()) {
+          const fileName = typeof row[0] === "string" ? row[0] : "";
+          const isDirectory = Boolean(row[1]);
+          const isEncrypted = Boolean(row[2]);
+          if (
+            !isDirectory &&
+            !isEncrypted &&
+            isZipContainerMemberSupported(fileName)
+          ) {
+            memberPaths.push(fileName);
+          }
+        }
+        const entries = assignZipContainerTableNames(memberPaths);
+        this.mzPeakTables = [];
+        let createdCount = 0;
+        for (const { memberPath, tableName } of entries) {
+          const zipUri = buildZipfsMemberUri(this.filePath, memberPath);
+          const escapedUri = escapeSqlLiteral(zipUri);
+          try {
+            await this.connection.run(
+              `CREATE OR REPLACE VIEW ${quoteIdent(tableName)} AS SELECT * FROM ${readerFn(memberPath)}('${escapedUri}')`
+            );
+            this.mzPeakTables.push(tableName);
+            createdCount++;
+          } catch (err: unknown) {
+            const msg = err instanceof Error ? err.message : String(err);
+            console.warn(
+              `[DripView] Skipping unreadable container member '${memberPath}': ${msg}`
+            );
+          }
+        }
+        if (createdCount === 0) {
+          throw new Error(
+            `No readable Parquet or tabular entries found in ${path.basename(this.filePath)} (encrypted or unsupported entries are skipped).`
+          );
         }
       } else {
         const escaped = escapeSqlLiteral(this.filePath);
@@ -513,6 +575,14 @@ export class DuckDBProvider implements IDataProvider {
         ctx,
         estLookup
       );
+      if (this.isMzPeakMode && this.mzPeakTables.length > 0) {
+        const order = new Map(this.mzPeakTables.map((name, idx) => [name, idx]));
+        primary.sort(
+          (a, b) =>
+            (order.get(a.name) ?? Number.MAX_SAFE_INTEGER) -
+            (order.get(b.name) ?? Number.MAX_SAFE_INTEGER)
+        );
+      }
       const attached = await queryAttachedSchemaTables(
         conn,
         this.attachedSources,

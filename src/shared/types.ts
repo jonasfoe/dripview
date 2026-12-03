@@ -97,6 +97,7 @@ export const SUPPORTED_DATA_EXTENSIONS = [
   "json",
   "jsonl",
   "ndjson",
+  "mzpeak",
   "gz",
   "zst",
 ] as const;
@@ -121,6 +122,7 @@ export const ATTACHABLE_DATA_EXTENSIONS = [
   "json",
   "jsonl",
   "ndjson",
+  "mzpeak",
   "gz",
   "zst",
 ] as const;

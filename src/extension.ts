@@ -10,6 +10,7 @@ import type {
   RemoteConnectionParams,
 } from "./dataProvider";
 import { DripViewEditorProvider } from "./customEditorProvider";
+import { isMzPeakFile } from "./duckdbFormats";
 import { sessionRegistry } from "./sessionRegistry";
 import {
   DATABASE_FILE_EXTENSIONS,
@@ -188,12 +189,17 @@ export function activate(context: vscode.ExtensionContext): DripViewApi {
     }
     const normalized = normalizeUri(uri);
     if (target?.archivePath && target.archivePath.length > 0) {
-      const archiveName = path.basename(normalized.fsPath || normalized.path);
-      const memberLabel = target.archivePath.join("!/");
-      void vscode.window.showInformationMessage(
-        `DripView cannot open archive member "${archiveName}!/${memberLabel}" directly.`
-      );
-      return;
+      const targetPath = normalized.fsPath || normalized.path;
+      const canOpenMzPeak =
+        isMzPeakFile(targetPath) && target.archivePath.length === 1;
+      if (!canOpenMzPeak) {
+        const archiveName = path.basename(targetPath);
+        const memberLabel = target.archivePath.join("!/");
+        void vscode.window.showInformationMessage(
+          `DripView cannot open archive member "${archiveName}!/${memberLabel}" directly.`
+        );
+        return;
+      }
     }
     await DripViewPanel.createOrShow(context, normalized, target);
   };

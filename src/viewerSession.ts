@@ -10,7 +10,11 @@ import type {
 import { createProviderForUri } from "./connectionResolver";
 import { sessionRegistry } from "./sessionRegistry";
 import type { IDataProvider, IQueryResult } from "./dataProvider";
-import { quoteIdent, quoteTableRef } from "./duckdbFormats";
+import {
+  quoteIdent,
+  quoteTableRef,
+  resolveArchiveMemberTable,
+} from "./duckdbFormats";
 import {
   buildWrappedSortedSql,
   deriveActiveResultSql,
@@ -581,8 +585,14 @@ export class DripViewSession implements vscode.Disposable {
         this.addToHistory(target.filterSql);
         const result = await this.provider.runQuery(target.filterSql, maxRows);
         if (isStale()) return;
-        const ctxTable = target.table
-          ? this.resolveTargetTable(target.table)
+        const tableNames = (this.cachedSchema?.tables ?? []).map((t) => t.name);
+        const requestedTable =
+          target.table ??
+          (target.archivePath?.length === 1
+            ? resolveArchiveMemberTable(target.archivePath[0], tableNames)
+            : undefined);
+        const ctxTable = requestedTable
+          ? this.resolveTargetTable(requestedTable)
           : undefined;
         await this.postQueryResult(result, {
           source: {
@@ -602,7 +612,13 @@ export class DripViewSession implements vscode.Disposable {
         this.cachedSchema = await this.provider.getSchema();
         if (isStale()) return;
       }
-      const table = this.resolveTargetTable(target.table);
+      const tableNames = this.cachedSchema.tables.map((t) => t.name);
+      const requestedTable =
+        target.table ??
+        (target.archivePath?.length === 1
+          ? resolveArchiveMemberTable(target.archivePath[0], tableNames)
+          : undefined);
+      const table = this.resolveTargetTable(requestedTable);
 
       if (this.provider.engineKind === "native" && table && target.where) {
         const result = await this.provider.getTableData(

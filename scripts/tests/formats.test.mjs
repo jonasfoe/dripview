@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { copyFileSync, existsSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { gzipSync } from "node:zlib";
 import { DuckDBInstance } from "@duckdb/node-api";
-import { REPO_ROOT, loadTestEnv, writeMinimalXlsx } from "./harness.mjs";
+import { REPO_ROOT, loadTestEnv, writeMinimalXlsx, writeStoredZip } from "./harness.mjs";
 
 let env;
 
@@ -586,6 +586,79 @@ describe("DripView format engines and DuckDBProvider", () => {
       );
     } finally {
       lazyProvider.dispose();
+    }
+  });
+
+  it("opens .mzpeak containers via zipfs with lazy multi-table views and cross-table joins", async (t) => {
+    const { DuckDBProvider } = env.exports;
+    const metaParquet = join(env.workDir, "mz-spectra-meta.parquet");
+    const dataParquet = join(env.workDir, "mz-spectra-data.parquet");
+    const mzpeakPath = join(env.workDir, "run.mzpeak");
+
+    {
+      const inst = await DuckDBInstance.create();
+      const conn = await inst.connect();
+      try {
+        await conn.run(
+          `COPY (SELECT 1 AS scan_id, 'Orbitrap Astral' AS instrument UNION ALL SELECT 2, 'timsTOF') TO '${metaParquet.replace(/'/g, "''")}' (FORMAT PARQUET)`
+        );
+        await conn.run(
+          `COPY (SELECT 1 AS scan_id, 450.25 AS mz, 1200.0 AS intensity UNION ALL SELECT 2, 612.50, 3400.0) TO '${dataParquet.replace(/'/g, "''")}' (FORMAT PARQUET)`
+        );
+      } finally {
+        conn.disconnectSync();
+        inst.closeSync();
+      }
+    }
+
+    writeStoredZip(mzpeakPath, [
+      ["mzpeak_index.json", JSON.stringify({ format_version: "0.9", run: "run_01" })],
+      ["spectra_metadata.parquet", readFileSync(metaParquet)],
+      ["spectra_data.parquet", readFileSync(dataParquet)],
+      ["__MACOSX/._spectra_data.parquet", "junk"],
+    ]);
+
+    const provider = new DuckDBProvider(mzpeakPath);
+    try {
+      try {
+        await provider.connect();
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (msg.includes("Failed to load DuckDB 'zipfs' extension")) {
+          t.skip(`zipfs extension unavailable offline: ${msg}`);
+          return;
+        }
+        throw err;
+      }
+
+      const schema = await provider.getSchema({ lazyCounts: true });
+      assert.deepEqual(
+        schema.tables.map((tbl) => tbl.name),
+        ["spectra_data", "spectra_metadata", "mzpeak_index"]
+      );
+      const metaTable = schema.tables.find((tbl) => tbl.name === "spectra_metadata");
+      assert.ok(metaTable && metaTable.columns.length === 2);
+
+      const metaPage = await provider.getTableData("spectra_metadata", 0);
+      assert.equal(metaPage.totalRows, 2);
+      assert.deepEqual(metaPage.rows, [
+        [1, "Orbitrap Astral"],
+        [2, "timsTOF"],
+      ]);
+
+      const indexPage = await provider.getTableData("mzpeak_index", 0);
+      assert.equal(indexPage.totalRows, 1);
+      assert.deepEqual(indexPage.rows, [["0.9", "run_01"]]);
+
+      const joined = await provider.runQuery(
+        'SELECT m.scan_id, m.instrument, d.mz FROM "spectra_metadata" m JOIN "spectra_data" d USING (scan_id) ORDER BY m.scan_id'
+      );
+      assert.deepEqual(joined.rows, [
+        [1, "Orbitrap Astral", 450.25],
+        [2, "timsTOF", 612.5],
+      ]);
+    } finally {
+      provider.dispose();
     }
   });
 });

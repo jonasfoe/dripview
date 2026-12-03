@@ -112,6 +112,8 @@ export interface ViewerState {
   schemaTables: SchemaTable[];
   schemaFilterText: string;
   sidebarCollapsed: boolean;
+  sidebarAutoCollapsed: boolean;
+  sidebarExpandedWhileNarrow: boolean;
   editorDirty: boolean;
   hasDripGrep: boolean;
   settings: ViewerSettings;
@@ -146,6 +148,8 @@ export function createInitialState(): ViewerState {
     schemaTables: [],
     schemaFilterText: "",
     sidebarCollapsed: false,
+    sidebarAutoCollapsed: false,
+    sidebarExpandedWhileNarrow: false,
     editorDirty: false,
     hasDripGrep: false,
     settings: { ...DEFAULT_VIEWER_SETTINGS },
@@ -574,6 +578,65 @@ export function computeRowCenterScrollTop(
   return Math.max(0, Math.min(desired, maxScroll));
 }
 
+export const NARROW_SIDEBAR_BREAKPOINT = 680;
+
+export interface SidebarResponsiveState {
+  collapsed: boolean;
+  autoCollapsed: boolean;
+  expandedWhileNarrow: boolean;
+}
+
+export function computeResponsiveSidebarState(
+  current: SidebarResponsiveState,
+  viewportWidth: number,
+  breakpoint = NARROW_SIDEBAR_BREAKPOINT
+): SidebarResponsiveState {
+  if (viewportWidth <= 0) {
+    return current;
+  }
+  if (viewportWidth < breakpoint) {
+    if (!current.collapsed && !current.expandedWhileNarrow) {
+      return {
+        collapsed: true,
+        autoCollapsed: true,
+        expandedWhileNarrow: false,
+      };
+    }
+    return current;
+  }
+  if (current.collapsed && current.autoCollapsed) {
+    return {
+      collapsed: false,
+      autoCollapsed: false,
+      expandedWhileNarrow: false,
+    };
+  }
+  if (current.expandedWhileNarrow) {
+    return {
+      collapsed: current.collapsed,
+      autoCollapsed: false,
+      expandedWhileNarrow: false,
+    };
+  }
+  return current;
+}
+
+export function computeColumnCenterScrollLeft(
+  colLeft: number,
+  colWidth: number,
+  viewportWidth: number,
+  rowNumWidth: number
+): number {
+  const visibleWidth = Math.max(0, viewportWidth - rowNumWidth);
+  if (colWidth >= visibleWidth) {
+    return Math.max(0, colLeft - rowNumWidth - 8);
+  }
+  return Math.max(
+    0,
+    colLeft - rowNumWidth - Math.floor((visibleWidth - colWidth) / 2)
+  );
+}
+
 export type ColumnTextMeasurer = (
   text: string,
   role: "header" | "type" | "cell"
@@ -588,8 +651,8 @@ export function computeColWidth(
 ): number {
   const sampleCount = Math.min(rows.length, 500);
   if (measureText) {
-    const headerW = measureText(col.name || "", "header") + 28;
-    const typeW = measureText((col.type || "").toLowerCase(), "type") + 20;
+    const headerW = measureText(col.name || "", "header") + 38;
+    const typeW = measureText((col.type || "").toLowerCase(), "type") + 30;
     let maxCellPx = 0;
     for (let i = 0; i < sampleCount; i++) {
       const val = rows[i]?.[colIdx];
@@ -607,8 +670,8 @@ export function computeColWidth(
 
   const headerWidth = Math.ceil(
     Math.max(
-      (col.name || "").length * 6.8 + 26,
-      (col.type || "").length * 5.4 + 20
+      (col.name || "").length * 6.8 + 38,
+      (col.type || "").length * 5.4 + 30
     )
   );
   let maxDataLen = 0;

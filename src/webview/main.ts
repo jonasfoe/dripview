@@ -16,6 +16,7 @@ import {
   canExportSource,
   clearHighlightTarget,
   createInitialState,
+  getActiveTable,
   getContextTable,
   getResultId,
   quoteTableSql,
@@ -68,9 +69,9 @@ sidebar = createSidebarController({
   state,
   els,
   bridge,
-  editor,
   ui,
   onSelectTable: selectTable,
+  onSelectColumn: selectColumn,
   onShowColumnContextMenu: (pos, colName, colIdx) =>
     grid.showColumnContextMenu(pos, colName, colIdx),
 });
@@ -87,6 +88,8 @@ const diff = createDiffController({
 
 // ─── Core orchestration ───
 
+let pendingColumnFocus: { table: string; column: string } | null = null;
+
 function runQuery(): void {
   const selected = editor.getSelectedText().trim();
   const sql = selected || editor.getValue().trim();
@@ -96,6 +99,7 @@ function runQuery(): void {
     .join("\n")
     .trim();
   if (!nonCommentSql) return;
+  pendingColumnFocus = null;
   state.editorDirty = true;
   state.pendingTable = null;
   state.isLoadingResult = true;
@@ -116,6 +120,7 @@ function runExplain(): void {
   const selected = editor.getSelectedText().trim();
   const sql = selected || editor.getValue().trim();
   if (!sql) return;
+  pendingColumnFocus = null;
   state.pendingTable = null;
   state.isLoadingResult = true;
   clearHighlightTarget(state);
@@ -127,7 +132,8 @@ function runExplain(): void {
   bridge.postMessage({ type: "runQuery", sql: "EXPLAIN " + sql });
 }
 
-function selectTable(name: string): void {
+function selectTable(name: string, focusCol?: string): void {
+  pendingColumnFocus = focusCol ? { table: name, column: focusCol } : null;
   state.page = 0;
   state.pendingTable = name;
   state.isLoadingResult = true;
@@ -147,10 +153,46 @@ function selectTable(name: string): void {
   });
 }
 
+function selectColumn(tableName: string, colName: string): void {
+  const activeTable = getActiveTable(state.source);
+  const contextTable = getContextTable(state.source);
+  const hasCol = state.columns.some((c) => c.name === colName);
+  if (
+    !state.isLoadingResult &&
+    hasCol &&
+    (activeTable === tableName ||
+      (activeTable === null && contextTable === tableName))
+  ) {
+    pendingColumnFocus = null;
+    if (state.activeView !== "table") {
+      switchView("table");
+    }
+    grid.focusColumn(colName);
+    return;
+  }
+  selectTable(tableName, colName);
+}
+
 function renderResult(result: QueryResultMsg): void {
+  const focusTarget = pendingColumnFocus;
+  pendingColumnFocus = null;
   state.pendingTable = null;
   state.isLoadingResult = false;
   applyQueryResultToState(state, result);
+  if (
+    focusTarget &&
+    result.table === focusTarget.table &&
+    !result.highlightColumn &&
+    (result.highlightRow === undefined || result.highlightRow === null) &&
+    state.columns.some((c) => c.name === focusTarget.column)
+  ) {
+    state.highlight = {
+      row: null,
+      column: focusTarget.column,
+      fieldPath: null,
+      search: null,
+    };
+  }
   sidebar.syncSidebarActiveState();
 
   if (result.executedSql) {
@@ -315,6 +357,7 @@ bridge.onMessage((msg: WebviewIncomingMessage) => {
       ui.hideLoading();
       break;
     case "queryCancelled":
+      pendingColumnFocus = null;
       state.pendingTable = null;
       state.isLoadingResult = false;
       sidebar.syncSidebarActiveState();
@@ -325,6 +368,7 @@ bridge.onMessage((msg: WebviewIncomingMessage) => {
       ui.showStatusNotice(msg.message);
       break;
     case "error":
+      pendingColumnFocus = null;
       state.pendingTable = null;
       state.isLoadingResult = false;
       sidebar.syncSidebarActiveState();
@@ -351,6 +395,7 @@ els.jsonBtn.addEventListener("click", (e) => {
   copyAsJson();
 });
 els.refreshBtn.addEventListener("click", () => {
+  pendingColumnFocus = null;
   state.pendingTable = null;
   state.isLoadingResult = true;
   ui.showLoading();
@@ -451,6 +496,8 @@ document.addEventListener("keydown", (e) => {
       document.activeElement === els.gridContainer
     ) {
       selection.clearCellSelection();
+    } else if (!hadOverlay && state.highlight) {
+      grid.clearHighlight();
     }
   }
 });

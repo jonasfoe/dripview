@@ -1019,7 +1019,7 @@ describe("DripView pure unit tests", () => {
       [[1], [42]],
       380
     );
-    assert.equal(shortW, 53);
+    assert.equal(shortW, 63);
 
     const medW = computeColWidth(
       { name: "Peptide Sequence", type: "VARCHAR" },
@@ -1027,17 +1027,31 @@ describe("DripView pure unit tests", () => {
       [["SATFPRAMEAL"]],
       380
     );
-    assert.ok(medW < 150, `Expected compact fallback width, got ${medW}`);
+    assert.ok(medW < 155, `Expected compact fallback width, got ${medW}`);
 
+    const measurer = (text, role) =>
+      text.length * (role === "header" ? 6.5 : role === "type" ? 5 : 6);
     const measuredW = computeColWidth(
       { name: "Peptide Sequence", type: "VARCHAR" },
       0,
       [["GPGLTLFPDPRGPRAME"]],
       380,
-      (text, role) =>
-        text.length * (role === "header" ? 6.5 : role === "type" ? 5 : 6)
+      measurer
     );
-    assert.equal(measuredW, 132);
+    assert.equal(measuredW, 142);
+
+    const headerBoundName = "GenreId";
+    const headerBoundW = computeColWidth(
+      { name: headerBoundName, type: "integer" },
+      0,
+      [[1], [2]],
+      380,
+      measurer
+    );
+    assert.ok(
+      headerBoundW >= measurer(headerBoundName, "header") + 38,
+      `Expected header width ${headerBoundW} to reserve space for padding + sort arrow`
+    );
   });
 
   it("classifies column type families, data bar scales, and deterministic category pills", () => {
@@ -1184,6 +1198,82 @@ describe("DripView pure unit tests", () => {
       albumsLastTop,
       44 + 347 * 27 - 540,
       "Expected scrollTop at last row to clamp cleanly to maxScroll"
+    );
+  });
+
+  it("centers columns horizontally and toggles responsive sidebar state", () => {
+    const {
+      NARROW_SIDEBAR_BREAKPOINT,
+      computeColumnCenterScrollLeft,
+      computeResponsiveSidebarState,
+    } = env.exports.webviewState;
+
+    assert.equal(
+      computeColumnCenterScrollLeft(500, 120, 800, 44),
+      500 - 44 - Math.floor((800 - 44 - 120) / 2)
+    );
+    assert.equal(computeColumnCenterScrollLeft(48, 90, 800, 44), 0);
+    assert.equal(computeColumnCenterScrollLeft(420, 900, 600, 44), 420 - 44 - 8);
+
+    const initial = {
+      collapsed: false,
+      autoCollapsed: false,
+      expandedWhileNarrow: false,
+    };
+    assert.deepEqual(
+      computeResponsiveSidebarState(initial, 0),
+      initial,
+      "Should ignore non-positive viewport widths"
+    );
+
+    const autoCollapsed = computeResponsiveSidebarState(
+      initial,
+      NARROW_SIDEBAR_BREAKPOINT - 10
+    );
+    assert.deepEqual(autoCollapsed, {
+      collapsed: true,
+      autoCollapsed: true,
+      expandedWhileNarrow: false,
+    });
+
+    const autoExpanded = computeResponsiveSidebarState(
+      autoCollapsed,
+      NARROW_SIDEBAR_BREAKPOINT + 120
+    );
+    assert.deepEqual(autoExpanded, initial);
+
+    const manuallyCollapsed = {
+      collapsed: true,
+      autoCollapsed: false,
+      expandedWhileNarrow: false,
+    };
+    assert.deepEqual(
+      computeResponsiveSidebarState(manuallyCollapsed, NARROW_SIDEBAR_BREAKPOINT + 120),
+      manuallyCollapsed,
+      "Should preserve manual collapse when widening"
+    );
+
+    const manuallyExpandedNarrow = {
+      collapsed: false,
+      autoCollapsed: false,
+      expandedWhileNarrow: true,
+    };
+    assert.deepEqual(
+      computeResponsiveSidebarState(
+        manuallyExpandedNarrow,
+        NARROW_SIDEBAR_BREAKPOINT - 40
+      ),
+      manuallyExpandedNarrow,
+      "Should keep sidebar open while narrow after manual expand"
+    );
+    const resetAfterWiden = computeResponsiveSidebarState(
+      manuallyExpandedNarrow,
+      NARROW_SIDEBAR_BREAKPOINT + 50
+    );
+    assert.deepEqual(resetAfterWiden, initial);
+    assert.deepEqual(
+      computeResponsiveSidebarState(resetAfterWiden, NARROW_SIDEBAR_BREAKPOINT - 40),
+      autoCollapsed
     );
   });
 });

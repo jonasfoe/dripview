@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Schema column click focuses grid column:** Clicking a column in the Schema sidebar now highlights and horizontally centers that column in the data grid (switching tables if needed); **Insert in editor** remains available from the column right-click menu.
+- **Responsive Schema sidebar on narrow panes:** Automatically collapses the Schema sidebar when opened or resized into narrow editor panes (such as side-by-side diffs) and re-expands when widened unless manually toggled.
+
+### Fixed
+- **Prevent column header truncation on hover:** Reserved fixed space for the header sort indicator instead of injecting it inside the column name, stopping exact-fit headers from truncating with `...` on mouseover.
+
 ## [0.3.0] - 2026-12-02
 
 ### Added

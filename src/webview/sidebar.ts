@@ -1,28 +1,28 @@
 import type { SchemaTable } from "../shared/types";
 import type { HostBridge } from "./bridge";
 import { formatNumber, type UiChrome, type WebviewElements } from "./dom";
-import type { EditorController } from "./editor";
 import {
+  NARROW_SIDEBAR_BREAKPOINT,
   clearHighlightTarget,
+  computeResponsiveSidebarState,
   getActiveTable,
   getContextTable,
-  quoteIdentSql,
   type ViewerState,
 } from "./state";
 
 export interface SidebarController {
   renderSchemaTree(): void;
   syncSidebarActiveState(): void;
-  setSidebarCollapsed(collapsed: boolean): void;
+  setSidebarCollapsed(collapsed: boolean, opts?: { manual?: boolean }): void;
 }
 
 export function createSidebarController(deps: {
   state: ViewerState;
   els: WebviewElements;
   bridge: HostBridge;
-  editor: EditorController;
   ui: UiChrome;
   onSelectTable: (table: string) => void;
+  onSelectColumn: (table: string, colName: string) => void;
   onShowColumnContextMenu: (
     pos: { x: number; y: number },
     colName: string,
@@ -33,17 +33,47 @@ export function createSidebarController(deps: {
     state,
     els,
     bridge,
-    editor,
     ui,
     onSelectTable,
+    onSelectColumn,
     onShowColumnContextMenu,
   } = deps;
 
-  function setSidebarCollapsed(collapsed: boolean): void {
+  function applySidebarDom(collapsed: boolean): void {
     state.sidebarCollapsed = collapsed;
     els.sidebar.style.display = collapsed ? "none" : "flex";
     els.sidebarResizer.style.display = collapsed ? "none" : "block";
     els.sidebarExpandBtn.style.display = collapsed ? "flex" : "none";
+  }
+
+  function setSidebarCollapsed(
+    collapsed: boolean,
+    opts?: { manual?: boolean }
+  ): void {
+    applySidebarDom(collapsed);
+    if (opts?.manual) {
+      state.sidebarAutoCollapsed = false;
+      state.sidebarExpandedWhileNarrow =
+        !collapsed &&
+        window.innerWidth > 0 &&
+        window.innerWidth < NARROW_SIDEBAR_BREAKPOINT;
+    }
+  }
+
+  function syncResponsiveSidebar(viewportWidth = window.innerWidth): void {
+    const next = computeResponsiveSidebarState(
+      {
+        collapsed: state.sidebarCollapsed,
+        autoCollapsed: state.sidebarAutoCollapsed,
+        expandedWhileNarrow: state.sidebarExpandedWhileNarrow,
+      },
+      viewportWidth
+    );
+    state.sidebarAutoCollapsed = next.autoCollapsed;
+    state.sidebarExpandedWhileNarrow = next.expandedWhileNarrow;
+    if (next.collapsed !== state.sidebarCollapsed) {
+      applySidebarDom(next.collapsed);
+    }
   }
 
   function showTableContextMenu(e: MouseEvent, tableName: string): void {
@@ -160,15 +190,15 @@ export function createSidebarController(deps: {
       colsToShow.forEach((col) => {
         const colItem = document.createElement("li");
         colItem.className = "tree-column";
+        colItem.title = `Click to highlight "${col.name}" in grid · Right-click for actions`;
+        colItem.addEventListener("click", (e) => {
+          e.stopPropagation();
+          onSelectColumn(t.name, col.name);
+        });
 
         const colName = document.createElement("span");
         colName.className = "tree-col-name";
         colName.textContent = col.name;
-        colName.title = `Click to insert ${quoteIdentSql(col.name)} into editor`;
-        colName.addEventListener("click", (e) => {
-          e.stopPropagation();
-          editor.insertAtCursor(quoteIdentSql(col.name));
-        });
 
         colItem.addEventListener("contextmenu", (e) => {
           e.preventDefault();
@@ -291,11 +321,18 @@ export function createSidebarController(deps: {
   }
 
   els.sidebarCollapseBtn.addEventListener("click", () =>
-    setSidebarCollapsed(true)
+    setSidebarCollapsed(true, { manual: true })
   );
   els.sidebarExpandBtn.addEventListener("click", () =>
-    setSidebarCollapsed(false)
+    setSidebarCollapsed(false, { manual: true })
   );
+
+  syncResponsiveSidebar();
+  window.addEventListener("resize", () => syncResponsiveSidebar());
+  if (typeof ResizeObserver !== "undefined") {
+    const ro = new ResizeObserver(() => syncResponsiveSidebar());
+    ro.observe(document.documentElement);
+  }
 
   els.sidebarResizer.addEventListener("mousedown", (e) => {
     e.preventDefault();

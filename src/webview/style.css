@@ -40,7 +40,7 @@ textarea,
 .sidebar {
   width: 240px;
   min-width: 150px;
-  max-width: 480px;
+  max-width: min(480px, 60vw);
   background: var(--vscode-sideBar-background);
   border-right: 1px solid var(--vscode-sideBar-border, var(--vscode-panel-border, transparent));
   display: flex;
@@ -234,6 +234,13 @@ textarea,
   gap: 6px;
   padding: 2px 10px 2px 34px;
   font-size: 12px;
+  cursor: pointer;
+  border-radius: 2px;
+  transition: background 0.1s;
+}
+
+.tree-column:hover {
+  background: var(--vscode-list-hoverBackground);
 }
 
 .tree-col-name {
@@ -241,13 +248,9 @@ textarea,
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  border-radius: 2px;
-  padding: 0 3px;
-  transition: background 0.1s;
 }
 
-.tree-col-name:hover {
-  background: var(--vscode-list-hoverBackground);
+.tree-column:hover .tree-col-name {
   text-decoration: underline;
 }
 
@@ -494,7 +497,7 @@ body.vscode-high-contrast-light .btn-ai {
   top: 100%;
   right: 0;
   margin-top: 4px;
-  width: min(320px, calc(100vw - 280px));
+  width: min(320px, calc(100vw - 32px));
   max-height: 280px;
   overflow-y: auto;
   background: var(--vscode-dropdown-background, var(--vscode-editor-background));
@@ -735,30 +738,23 @@ body.vscode-high-contrast-light .btn-ai {
 }
 
 .sort-arrow {
-  display: inline;
-  font-size: 10px;
+  display: inline-block;
+  width: 11px;
+  text-align: center;
+  font-size: 9px;
+  line-height: 1;
   flex-shrink: 0;
   color: var(--vscode-textLink-foreground, var(--vscode-focusBorder));
-  vertical-align: middle;
+  transition: opacity 0.15s;
 }
 
-.col-sortable .col-name::after {
-  content: "▲";
-  display: none;
-  font-size: 9px;
-  margin-left: 4px;
+.sort-arrow-idle {
   opacity: 0;
-  transition: opacity 0.15s;
   color: var(--vscode-descriptionForeground);
 }
 
-.col-sortable:hover .col-name::after {
-  display: inline;
-  opacity: 0.4;
-}
-
-.col-sorted .col-name::after {
-  display: none;
+.col-sortable:hover .sort-arrow-idle {
+  opacity: 0.45;
 }
 
 .col-name {
@@ -1675,4 +1671,18 @@ body.vscode-high-contrast-light .btn-ai {
   outline: 1px solid var(--vscode-focusBorder, #007fd4);
   outline-offset: -1px;
   font-weight: 600;
+}
+
+.data-grid th.col-highlight {
+  background-color: var(--vscode-editor-background);
+  background-image:
+    linear-gradient(
+      var(--vscode-editor-findMatchBackground, rgba(234, 92, 0, 0.25)),
+      var(--vscode-editor-findMatchBackground, rgba(234, 92, 0, 0.25))
+    ),
+    linear-gradient(
+      var(--vscode-editorGroupHeader-tabsBackground, transparent),
+      var(--vscode-editorGroupHeader-tabsBackground, transparent)
+    );
+  border-bottom-color: var(--vscode-focusBorder, #007fd4);
 }

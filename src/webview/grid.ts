@@ -22,6 +22,7 @@ import {
   computeCellBarGeometry,
   computeColWidth,
   computeColumnBarScale,
+  computeColumnCenterScrollLeft,
   computeRowCenterScrollTop,
   computeVirtualWindow,
   getActiveTable,
@@ -50,6 +51,8 @@ export interface GridController {
   renderPagination(): void;
   shouldShowPagination(): boolean;
   handleTableCountUpdated(msg: TableCountUpdatedMsg): void;
+  focusColumn(colName: string): boolean;
+  clearHighlight(): void;
   showColumnContextMenu(
     pos: { x: number; y: number },
     colName: string,
@@ -747,10 +750,12 @@ export function createGridController(deps: {
     ) as HTMLTableRowElement | null;
   }
 
-  function scrollHighlightIntoView(): void {
+  function scrollHighlightIntoView(preserveScrollTop = false): void {
     if (!state.highlight) {
       pendingHighlightScroll = false;
-      els.gridContainer.scrollTop = 0;
+      if (!preserveScrollTop) {
+        els.gridContainer.scrollTop = 0;
+      }
       return;
     }
     if (
@@ -787,40 +792,85 @@ export function createGridController(deps: {
     const highlightedCell = els.dataGrid.querySelector(
       "td.cell-highlight"
     ) as HTMLElement | null;
+    const highlightedColHeader =
+      state.highlight.column !== null
+        ? (els.dataGrid.querySelector(
+            "thead th.col-highlight"
+          ) as HTMLElement | null)
+        : null;
     const highlightedRow = els.dataGrid.querySelector(
       "tr.row-highlight"
     ) as HTMLElement | null;
-    if (highlightedCell) {
+    const horizontalTarget = highlightedCell ?? highlightedColHeader;
+    if (horizontalTarget) {
       if (highlightRow === null) {
-        els.gridContainer.scrollTop = 0;
-      } else if (!renderedWindow.virtualized) {
+        if (!preserveScrollTop) {
+          els.gridContainer.scrollTop = 0;
+        }
+      } else if (highlightedCell && !renderedWindow.virtualized) {
         highlightedCell.scrollIntoView({ block: "center", inline: "nearest" });
       }
-      const visibleWidth = Math.max(
-        0,
-        els.gridContainer.clientWidth - state.layout.currentRowNumWidth
+      els.gridContainer.scrollLeft = computeColumnCenterScrollLeft(
+        horizontalTarget.offsetLeft,
+        horizontalTarget.offsetWidth,
+        els.gridContainer.clientWidth,
+        state.layout.currentRowNumWidth
       );
-      const cellLeft = highlightedCell.offsetLeft;
-      const cellWidth = highlightedCell.offsetWidth;
-      if (cellWidth >= visibleWidth) {
-        els.gridContainer.scrollLeft = Math.max(
-          0,
-          cellLeft - state.layout.currentRowNumWidth - 8
-        );
-      } else {
-        const centered =
-          cellLeft -
-          state.layout.currentRowNumWidth -
-          Math.floor((visibleWidth - cellWidth) / 2);
-        els.gridContainer.scrollLeft = Math.max(0, centered);
-      }
     } else if (highlightedRow) {
       if (!renderedWindow.virtualized) {
         highlightedRow.scrollIntoView({ block: "center" });
       }
-    } else {
+    } else if (!preserveScrollTop) {
       els.gridContainer.scrollTop = 0;
     }
+  }
+
+  function clearHighlightDom(): void {
+    els.dataGrid
+      .querySelectorAll(".row-highlight, .cell-highlight, .col-highlight")
+      .forEach((el) => {
+        el.classList.remove("row-highlight", "cell-highlight", "col-highlight");
+      });
+  }
+
+  function clearHighlight(): void {
+    clearHighlightTarget(state);
+    pendingHighlightScroll = false;
+    clearHighlightDom();
+  }
+
+  function focusColumn(colName: string): boolean {
+    const colIdx = state.columns.findIndex((c) => c.name === colName);
+    if (colIdx < 0) return false;
+
+    state.highlight = {
+      row: null,
+      column: colName,
+      fieldPath: null,
+      search: null,
+    };
+    clearHighlightDom();
+
+    const th = els.dataGrid.querySelector(
+      `thead th[data-col-idx="${colIdx}"]`
+    ) as HTMLElement | null;
+    th?.classList.add("col-highlight");
+    els.dataGrid
+      .querySelectorAll(`tbody td[data-col="${colIdx}"]`)
+      .forEach((td) => td.classList.add("cell-highlight"));
+
+    if (els.gridContainer.clientWidth <= 0 || !th) {
+      pendingHighlightScroll = true;
+      return true;
+    }
+    pendingHighlightScroll = false;
+    els.gridContainer.scrollLeft = computeColumnCenterScrollLeft(
+      th.offsetLeft,
+      th.offsetWidth,
+      els.gridContainer.clientWidth,
+      state.layout.currentRowNumWidth
+    );
+    return true;
   }
 
   selection.setEnsureRowVisible(ensureRowVisible);
@@ -916,14 +966,18 @@ export function createGridController(deps: {
 
     state.columns.forEach((col, i) => {
       const isSorted = canSort && sortColumn === col.name;
-      const arrow = isSorted
-        ? `<span class="sort-arrow">${sortDir === "ASC" ? "▲" : "▼"}</span>`
+      const arrow = canSort
+        ? `<span class="sort-arrow${isSorted ? "" : " sort-arrow-idle"}" aria-hidden="true">${isSorted && sortDir === "DESC" ? "▼" : "▲"}</span>`
         : "";
       const sortClass = canSort ? " col-sortable" : "";
       const sortedClass = isSorted ? " col-sorted" : "";
+      const highlightClass =
+        state.highlight !== null && state.highlight.column === col.name
+          ? " col-highlight"
+          : "";
       const typeFamily = getColumnTypeFamily(col.type);
 
-      html += `<th class="${sortClass}${sortedClass}" data-col-idx="${i}" title="${thTitle}">`;
+      html += `<th class="${sortClass}${sortedClass}${highlightClass}" data-col-idx="${i}" title="${thTitle}">`;
       html += `<div class="th-top"><span class="col-name">${esc(col.name)}</span>${arrow}</div>`;
       html += `<span class="col-type col-type-${typeFamily}"><span class="col-type-dot" aria-hidden="true"></span>${esc(col.type)}</span>`;
       html += `<div class="col-resizer" data-col="${i}"></div>`;
@@ -1263,6 +1317,8 @@ export function createGridController(deps: {
     renderPagination,
     shouldShowPagination,
     handleTableCountUpdated,
+    focusColumn,
+    clearHighlight,
     showColumnContextMenu,
     showCellContextMenu,
   };

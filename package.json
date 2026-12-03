@@ -1,7 +1,7 @@
 {
   "name": "dripview",
   "displayName": "DripView — DuckDB & Data Viewer",
-  "description": "Browse and query DuckDB, SQLite, Excel (XLSX), Parquet, Arrow/Feather, CSV, TSV, and JSON files directly inside VS Code",
+  "description": "Browse and query DuckDB, SQLite, Excel (XLSX), Parquet, Vortex, Arrow/Feather, CSV, TSV, and JSON files directly inside VS Code",
   "version": "0.3.0",
   "publisher": "dripgrep",
   "license": "MIT",
@@ -31,6 +31,7 @@
     "xlsx",
     "excel",
     "parquet",
+    "vortex",
     "tsv",
     "arrow",
     "feather",
@@ -65,6 +66,7 @@
       "mysql",
       "postgres",
       "parquet",
+      "vortex",
       "arrow_ipc",
       "csv",
       "tsv",
@@ -84,6 +86,9 @@
         "selector": [
           {
             "filenamePattern": "*.parquet"
+          },
+          {
+            "filenamePattern": "*.vortex"
           },
           {
             "filenamePattern": "*.duckdb"
@@ -244,7 +249,7 @@
         "canBeReferencedInPrompt": true,
         "displayName": "Discover DripView Data & Database Sources",
         "userDescription": "Find workspace data files, local DuckDB/SQLite databases, and DripDB connections",
-        "modelDescription": "Discover attachable workspace and sibling-directory data files (CSV, TSV, Parquet, Arrow, Excel `.xlsx` including `sheets` names, JSON), local DuckDB/SQLite databases (peeking their table and column names), and configured DripDB MySQL/PostgreSQL connections. Use this before dripview_attach_source when the user asks to join or pull data from another file or database.",
+        "modelDescription": "Discover attachable workspace and sibling-directory data files (CSV, TSV, Parquet, Vortex, Arrow, Excel `.xlsx` including `sheets` names, JSON), local DuckDB/SQLite databases (peeking their table and column names), and configured DripDB MySQL/PostgreSQL connections. Use this before dripview_attach_source when the user asks to join or pull data from another file or database.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -329,7 +334,7 @@
       "explorer/context": [
         {
           "command": "dripview.openFile",
-          "when": "resourceExtname == .db || resourceExtname == .duckdb || resourceExtname == .ddb || resourceExtname == .sqlite || resourceExtname == .sqlite3 || resourceExtname == .xlsx || resourceExtname == .csv || resourceExtname == .tsv || resourceExtname == .parquet || resourceExtname == .arrow || resourceExtname == .arrows || resourceExtname == .ipc || resourceExtname == .feather || resourceExtname == .json || resourceExtname == .jsonl || resourceExtname == .ndjson || resourceExtname == .mzpeak || resourceFilename =~ /\\.(csv|tsv|json|jsonl|ndjson)\\.(gz|zst)$/i",
+          "when": "resourceExtname == .db || resourceExtname == .duckdb || resourceExtname == .ddb || resourceExtname == .sqlite || resourceExtname == .sqlite3 || resourceExtname == .xlsx || resourceExtname == .csv || resourceExtname == .tsv || resourceExtname == .parquet || resourceExtname == .vortex || resourceExtname == .arrow || resourceExtname == .arrows || resourceExtname == .ipc || resourceExtname == .feather || resourceExtname == .json || resourceExtname == .jsonl || resourceExtname == .ndjson || resourceExtname == .mzpeak || resourceFilename =~ /\\.(csv|tsv|json|jsonl|ndjson)\\.(gz|zst)$/i",
           "group": "navigation"
         }
       ]

@@ -137,11 +137,13 @@ describe("DripView RemoteDB & AI integration", () => {
     const tracksCsv = join(aiDir, "tracks.csv");
     const chinookDb = join(aiDir, "chinook.duckdb");
     const workbookXlsx = join(aiDir, "workbook.xlsx");
+    const eventsVortex = join(aiDir, "events.vortex");
     writeFileSync(
       tracksCsv,
       "track_id,name,album_id\n1,For Those About To Rock,1\n2,Balls to the Wall,2\n3,Fast As a Shark,2\n",
       "utf8"
     );
+    writeFileSync(eventsVortex, "", "utf8");
     writeMinimalXlsx(workbookXlsx);
     {
       const inst = await DuckDBInstance.create(chinookDb);
@@ -158,6 +160,7 @@ describe("DripView RemoteDB & AI integration", () => {
       env.mockVscode.Uri.file(tracksCsv),
       env.mockVscode.Uri.file(chinookDb),
       env.mockVscode.Uri.file(workbookXlsx),
+      env.mockVscode.Uri.file(eventsVortex),
     ];
 
     const mockContext = createMockContext(env.mockVscode);
@@ -213,6 +216,10 @@ describe("DripView RemoteDB & AI integration", () => {
       );
 
       const fullDisc = await execDiscoverSources(mockContext, {});
+      assert.ok(
+        fullDisc.dataFiles.some((f) => f.path === eventsVortex),
+        "execDiscoverSources should include .vortex workspace files"
+      );
       assert.ok(
         fullDisc.remoteConnections.some(
           (r) =>

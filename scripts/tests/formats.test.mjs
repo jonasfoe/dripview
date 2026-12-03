@@ -669,4 +669,112 @@ describe("DripView format engines and DuckDBProvider", () => {
       provider.dispose();
     }
   });
+
+  it("reads and attaches Vortex (.vortex) files when vortex extension is available", async (t) => {
+    const { DuckDBProvider } = env.exports;
+    const vortexPath = join(env.workDir, "sample.vortex");
+    const hostDbPath = join(env.workDir, "vortex-host.duckdb");
+
+    {
+      const inst = await DuckDBInstance.create();
+      const conn = await inst.connect();
+      try {
+        try {
+          await conn.run("LOAD vortex");
+        } catch {
+          await conn.run("INSTALL vortex");
+          await conn.run("LOAD vortex");
+        }
+        const escaped = vortexPath.replace(/'/g, "''");
+        await conn.run(
+          `COPY (
+            SELECT 1 AS id, 'hello' AS msg, 3.14::DECIMAL(4,2) AS score, [1, 2] AS arr, {a: 10, b: 'x'} AS obj
+            UNION ALL
+            SELECT 2, 'vortex', NULL, [3], {a: 20, b: 'y'}
+          ) TO '${escaped}' (FORMAT VORTEX)`
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        t.skip(`vortex extension unavailable offline: ${msg}`);
+        return;
+      } finally {
+        conn.disconnectSync();
+        inst.closeSync();
+      }
+    }
+
+    const provider = new DuckDBProvider(vortexPath);
+    try {
+      await provider.connect();
+      const schema = await provider.getSchema({ lazyCounts: true });
+      assert.deepEqual(
+        schema.tables.map((tbl) => tbl.name),
+        ["data"]
+      );
+      const dataTable = schema.tables[0];
+      assert.equal(dataTable.rowCount, 2);
+      assert.equal(Boolean(dataTable.rowCountEstimated), false);
+      assert.deepEqual(
+        dataTable.columns.map((c) => c.name),
+        ["id", "msg", "score", "arr", "obj"]
+      );
+
+      const page0 = await provider.getTableData("data", 0, "id", "DESC");
+      assert.equal(page0.totalRows, 2);
+      assert.equal(page0.rows[0][0], 2);
+      assert.equal(page0.rows[0][1], "vortex");
+      assert.equal(page0.rows[0][2], null);
+      assert.ok(page0.rows.every((row) => row.every((cell) => cell !== "[object Object]")));
+      assert.deepEqual(JSON.parse(page0.rows[0][3]), [3]);
+      assert.deepEqual(JSON.parse(page0.rows[0][4]), { a: 20, b: "y" });
+
+      const countRes = await provider.runQuery('SELECT COUNT(*)::BIGINT FROM "data"');
+      assert.equal(countRes.rows[0][0], 2);
+      const sumRes = await provider.runQuery('SUMMARIZE "data"');
+      assert.equal(sumRes.rows.length, 5);
+    } finally {
+      provider.dispose();
+    }
+
+    {
+      const inst = await DuckDBInstance.create(hostDbPath);
+      const conn = await inst.connect();
+      try {
+        await conn.run(
+          "CREATE TABLE labels (id INTEGER, tag VARCHAR); INSERT INTO labels VALUES (1, 'primary'), (2, 'secondary');"
+        );
+      } finally {
+        conn.disconnectSync();
+        inst.closeSync();
+      }
+    }
+
+    const attachProvider = new DuckDBProvider(hostDbPath);
+    try {
+      await attachProvider.connect();
+      const alias = await attachProvider.attachFile(vortexPath, "events_vtx");
+      assert.equal(alias, "events_vtx");
+
+      const attachedSchema = await attachProvider.getSchema({ lazyCounts: true });
+      const attachedEntry = attachedSchema.tables.find((tbl) => tbl.name === "events_vtx");
+      assert.ok(attachedEntry && attachedEntry.catalog === "temp");
+
+      const joined = await attachProvider.runQuery(
+        'SELECT l.id, l.tag, v.msg FROM "labels" l JOIN "temp"."main"."events_vtx" v USING (id) ORDER BY l.id'
+      );
+      assert.deepEqual(joined.rows, [
+        [1, "primary", "hello"],
+        [2, "secondary", "vortex"],
+      ]);
+
+      await new Promise((resolve) => setTimeout(resolve, 1250));
+      assert.equal(attachProvider.isConnectionOpen(), false);
+      const replayed = await attachProvider.runQuery(
+        'SELECT msg FROM "temp"."main"."events_vtx" WHERE id = 2'
+      );
+      assert.deepEqual(replayed.rows, [["vortex"]]);
+    } finally {
+      attachProvider.dispose();
+    }
+  });
 });

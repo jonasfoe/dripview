@@ -228,6 +228,7 @@ describe("DripView pure unit tests", () => {
     assert.equal(stripDataExtension("metrics.jsonl.gz"), "metrics");
     assert.equal(stripDataExtension("metrics.jsonl.zst"), "metrics");
     assert.equal(stripDataExtension("archive.parquet"), "archive");
+    assert.equal(stripDataExtension("events.vortex"), "events");
 
     const {
       isMzPeakFile,
@@ -235,11 +236,14 @@ describe("DripView pure unit tests", () => {
       buildZipfsMemberUri,
       assignZipContainerTableNames,
       resolveArchiveMemberTable,
+      SUPPORTED_DATA_EXTENSIONS,
+      ATTACHABLE_DATA_EXTENSIONS,
     } = env.exports;
     assert.equal(isMzPeakFile("/data/sample.mzpeak"), true);
     assert.equal(isMzPeakFile("/data/sample.parquet"), false);
     assert.equal(isZipContainerMemberSupported("spectra_metadata.parquet"), true);
     assert.equal(isZipContainerMemberSupported("mzpeak_index.json"), true);
+    assert.equal(isZipContainerMemberSupported("events.vortex"), false);
     assert.equal(isZipContainerMemberSupported("__MACOSX/._spectra.parquet"), false);
     assert.equal(isZipContainerMemberSupported("._hidden.parquet"), false);
     assert.equal(isZipContainerMemberSupported("README.md"), false);
@@ -301,14 +305,49 @@ describe("DripView pure unit tests", () => {
       findSingleFileFormatSpec("vec.arrow")?.requiredExtension,
       "nanoarrow"
     );
+    assert.deepEqual(findSingleFileFormatSpec("events.vortex"), {
+      id: "vortex",
+      extensions: [".vortex"],
+      readerFn: "read_vortex",
+      requiredExtension: "vortex",
+      rowCountStrategy: "exact",
+      zipContainerSupported: false,
+    });
     assert.equal(findSingleFileFormatSpec("events.csv.zst")?.id, "csv");
     assert.equal(findSingleFileFormatSpec("metrics.tsv.gz")?.id, "tsv");
     assert.equal(findSingleFileFormatSpec("logs.jsonl")?.id, "json");
+    assert.ok(SUPPORTED_DATA_EXTENSIONS.includes("vortex"));
+    assert.ok(ATTACHABLE_DATA_EXTENSIONS.includes("vortex"));
+
+    const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+    const pkg = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8"));
+    const dataViewerEditor = pkg.contributes.customEditors.find(
+      (e) => e.viewType === "dripview.dataViewer"
+    );
+    assert.ok(
+      dataViewerEditor?.selector?.some((s) => s.filenamePattern === "*.vortex"),
+      "package.json customEditors should register *.vortex"
+    );
+    assert.ok(
+      pkg.contributes.menus["explorer/context"]?.[0]?.when?.includes(
+        "resourceExtname == .vortex"
+      ),
+      "package.json explorer/context should include .vortex"
+    );
+    assert.ok(
+      pkg.dataViewerDeepLink?.formats?.includes("vortex"),
+      "package.json dataViewerDeepLink.formats should include vortex"
+    );
 
     const singleAdapter = createDuckDBSourceAdapter("/tmp/demo.parquet");
     assert.equal(singleAdapter.kind, "single-file");
     assert.equal(singleAdapter.isInMemoryDataSource, true);
     assert.equal(singleAdapter.holdsFileLock(), false);
+
+    const vortexAdapter = createDuckDBSourceAdapter("/tmp/events.vortex");
+    assert.equal(vortexAdapter.kind, "single-file");
+    assert.equal(vortexAdapter.isInMemoryDataSource, true);
+    assert.equal(vortexAdapter.holdsFileLock(), false);
 
     const xlsxAdapter = createDuckDBSourceAdapter("/tmp/book.xlsx");
     assert.equal(xlsxAdapter.kind, "xlsx");

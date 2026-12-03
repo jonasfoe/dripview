@@ -24,6 +24,14 @@ export const SINGLE_FILE_FORMAT_SPECS: readonly SingleFileFormatSpec[] = [
     zipContainerSupported: true,
   },
   {
+    id: "vortex",
+    extensions: [".vortex"],
+    readerFn: "read_vortex",
+    requiredExtension: "vortex",
+    rowCountStrategy: "exact",
+    zipContainerSupported: false,
+  },
+  {
     id: "arrow_ipc",
     extensions: [".arrow", ".arrows", ".ipc", ".feather"],
     readerFn: "read_arrow",

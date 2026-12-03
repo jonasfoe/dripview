@@ -4,6 +4,7 @@ import { escapeSqlLiteral, quoteIdent } from "./duckdbFormats";
 
 export type DuckDBExtensionName =
   | "nanoarrow"
+  | "vortex"
   | "sqlite"
   | "excel"
   | "zipfs"
@@ -18,6 +19,11 @@ const EXTENSION_SPECS: Record<
     installSql: "INSTALL nanoarrow FROM community",
     errorPrefix:
       "Failed to load DuckDB 'nanoarrow' extension for Arrow/Feather files (first open requires internet access to download it)",
+  },
+  vortex: {
+    installSql: "INSTALL vortex",
+    errorPrefix:
+      "Failed to load DuckDB 'vortex' extension for Vortex (.vortex) files (first open requires internet access to download it; prebuilt binaries are available on Linux, Apple Silicon macOS, and Windows x64)",
   },
   sqlite: {
     installSql: "INSTALL sqlite",

@@ -948,4 +948,81 @@ describe("DripViewSession host behavior and single-source-of-truth", () => {
       mzSession.dispose();
     }
   });
+
+  it("opens .vortex files and applies deep-link highlighting when vortex extension is available", async (t) => {
+    const { DripViewSession } = env.exports.ai;
+    const vortexPath = join(sessionDir, "session-sample.vortex");
+
+    {
+      const inst = await DuckDBInstance.create();
+      const conn = await inst.connect();
+      try {
+        try {
+          await conn.run("LOAD vortex");
+        } catch {
+          await conn.run("INSTALL vortex");
+          await conn.run("LOAD vortex");
+        }
+        const escaped = vortexPath.replace(/'/g, "''");
+        await conn.run(
+          `COPY (SELECT 1 AS id, 'alpha' AS msg UNION ALL SELECT 2, 'beta') TO '${escaped}' (FORMAT VORTEX)`
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        t.skip(`vortex extension unavailable offline: ${msg}`);
+        return;
+      } finally {
+        conn.disconnectSync();
+        inst.closeSync();
+      }
+    }
+
+    const mockContext = createMockContext(env.mockVscode);
+    const { webview, postedMessages, dispatch } = createMockWebview();
+    const vtxSession = new DripViewSession(
+      mockContext,
+      webview,
+      env.mockVscode.Uri.file(vortexPath)
+    );
+
+    try {
+      await vtxSession.initialize({
+        version: 1,
+        kind: "value",
+        row: 1,
+        column: "msg",
+      });
+      await dispatch({ type: "ready" });
+
+      const errMsg = postedMessages.find((m) => m.type === "error");
+      if (
+        errMsg &&
+        String(errMsg.message).includes("Failed to load DuckDB 'vortex' extension")
+      ) {
+        t.skip(`vortex extension unavailable offline: ${errMsg.message}`);
+        return;
+      }
+
+      const schemaMsg = postedMessages.find((m) => m.type === "schemaLoaded");
+      assert.ok(schemaMsg, "Expected schemaLoaded for .vortex");
+      assert.deepEqual(
+        schemaMsg.schema.tables.map((tbl) => tbl.name),
+        ["data"]
+      );
+      assert.equal(schemaMsg.schema.tables[0].rowCount, 2);
+      assert.equal(Boolean(schemaMsg.schema.tables[0].rowCountEstimated), false);
+
+      const queryMsg = postedMessages.find((m) => m.type === "queryResult");
+      assert.ok(queryMsg, "Expected queryResult for .vortex deep-link");
+      assert.equal(queryMsg.table, "data");
+      assert.equal(queryMsg.highlightRow, 1);
+      assert.equal(queryMsg.highlightColumn, "msg");
+      assert.deepEqual(queryMsg.rows, [
+        [1, "alpha"],
+        [2, "beta"],
+      ]);
+    } finally {
+      vtxSession.dispose();
+    }
+  });
 });

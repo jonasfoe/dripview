@@ -194,7 +194,8 @@ export async function showAttachPicker(
     if (opts.includeDataFiles) {
       items.push({
         label: "$(file-add) Attach Data File…",
-        description: "CSV, TSV, Parquet, Arrow, Excel (.xlsx), JSON, .gz/.zst",
+        description:
+          "CSV, TSV, Parquet, Vortex, Arrow, Excel (.xlsx), JSON, .gz/.zst",
         action: "dataFile",
       });
     }

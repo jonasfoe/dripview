@@ -26,7 +26,7 @@ const DUCKDB_KEYWORDS = [
   "IF", "REPLACE", "TEMPORARY", "TEMP", "RECURSIVE",
   "RETURNING", "CONFLICT", "DO", "NOTHING",
   "BEGIN", "COMMIT", "ROLLBACK", "TRANSACTION",
-  "READ_CSV", "READ_PARQUET", "READ_JSON",
+  "READ_CSV", "READ_PARQUET", "READ_VORTEX", "READ_JSON",
   "ATTACH", "DETACH", "USE",
 ];
 
@@ -55,7 +55,7 @@ const DUCKDB_FUNCTIONS = [
   "generate_series", "struct_pack", "struct_extract",
   "json_extract", "json_extract_string", "json_type",
   "json_array_length", "json_keys", "json_valid",
-  "read_csv", "read_parquet", "read_json",
+  "read_csv", "read_parquet", "read_vortex", "read_json",
   "read_csv_auto", "read_json_auto",
   "to_json", "from_json",
   "encode", "decode",

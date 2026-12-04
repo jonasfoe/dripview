@@ -12,6 +12,7 @@ import type {
   RemoteConnectionParams,
   RemoteWhereFilter,
 } from "./dataProvider";
+import { resolveDuckDBRemoteTlsConfig } from "./duckdbExtensions";
 import { DuckDBProvider } from "./duckdbProvider";
 import { RemoteDbProvider } from "./remoteDbProvider";
 import type { SchemaInfo, SortDir } from "./shared/types";
@@ -391,6 +392,14 @@ export async function createProviderForUri(
       throw new Error(
         "Unable to obtain database credentials for DuckDB ATTACH (check dripgrepDb.trustedCredentialExtensions or switch dripview.remoteEngine to 'native')."
       );
+    }
+    return new RemoteDbProvider(uriStr, summary, api);
+  }
+
+  const tls = resolveDuckDBRemoteTlsConfig(params);
+  if (!tls.supported) {
+    if (!tls.allowNativeFallback || engineMode === "duckdb") {
+      throw new Error(tls.reason);
     }
     return new RemoteDbProvider(uriStr, summary, api);
   }

@@ -1,5 +1,7 @@
 import type { DeepLinkTarget, SchemaInfo, SortDir } from "./shared/types";
 
+export type RemoteSslMode = "require" | "pin-cert" | "disable" | "skip-verify";
+
 export interface RemoteConnectionParams {
   id: string;
   name: string;
@@ -9,7 +11,9 @@ export interface RemoteConnectionParams {
   database: string;
   user: string;
   password: string;
-  ssl: "disable" | "require" | "skip-verify";
+  ssl: RemoteSslMode;
+  sslCertFingerprint256?: string;
+  sslCertSummary?: string;
   defaultEnabled: boolean;
   readOnly: true;
 }

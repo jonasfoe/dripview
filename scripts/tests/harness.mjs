@@ -591,6 +591,7 @@ export async function loadTestEnv() {
 
   const paths = {
     provider: join(bundleDir, "provider.cjs"),
+    extensions: join(bundleDir, "extensions.cjs"),
     formats: join(bundleDir, "formats.cjs"),
     types: join(bundleDir, "types.cjs"),
     cellInspect: join(bundleDir, "cell-inspect.cjs"),
@@ -609,6 +610,15 @@ export async function loadTestEnv() {
         entryPoints: [join(REPO_ROOT, "src", "duckdbProvider.ts")],
         bundle: true,
         outfile: paths.provider,
+        platform: "node",
+        format: "cjs",
+        target: "node20",
+        external: ["@duckdb/node-bindings"],
+      }),
+      esbuild.build({
+        entryPoints: [join(REPO_ROOT, "src", "duckdbExtensions.ts")],
+        bundle: true,
+        outfile: paths.extensions,
         platform: "node",
         format: "cjs",
         target: "node20",
@@ -737,6 +747,7 @@ export async function loadTestEnv() {
 
     const exports = {
       ...require(paths.provider),
+      extensions: require(paths.extensions),
       formats: require(paths.formats),
       ...require(paths.types),
       ...require(paths.cellInspect),

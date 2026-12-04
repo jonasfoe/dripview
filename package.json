@@ -350,7 +350,7 @@
             "native"
           ],
           "default": "auto",
-          "description": "Engine used for remote database connections (dripdb://): 'auto' tries DuckDB ATTACH and falls back to the connection provider's native driver if unavailable."
+          "description": "Engine used for remote database connections (dripdb://): 'auto' uses DuckDB ATTACH when it can enforce the connection's TLS policy and routes to DripDB's verified/pinned native driver otherwise."
         },
         "dripview.maxQueryRows": {
           "type": "integer",
@@ -394,11 +394,12 @@
     "build": "node esbuild.config.js",
     "watch": "node esbuild.config.js --watch",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.webview.json --noEmit",
-    "smoke-test": "node --test scripts/tests/unit.test.mjs scripts/tests/formats.test.mjs scripts/tests/ai.test.mjs scripts/tests/session.test.mjs",
+    "smoke-test": "node --test scripts/tests/unit.test.mjs scripts/tests/formats.test.mjs scripts/tests/ai.test.mjs scripts/tests/session.test.mjs scripts/tests/tls.test.mjs",
     "test:unit": "node --test scripts/tests/unit.test.mjs",
     "test:formats": "node --test scripts/tests/formats.test.mjs",
     "test:ai": "node --test scripts/tests/ai.test.mjs",
     "test:session": "node --test scripts/tests/session.test.mjs",
+    "test:tls": "node --test scripts/tests/tls.test.mjs",
     "package": "npm run build && npx --yes @vscode/vsce package",
     "package:darwin-arm64": "npm run build && npx --yes @vscode/vsce package --target darwin-arm64",
     "package:darwin-x64": "npm run build && npx --yes @vscode/vsce package --target darwin-x64",

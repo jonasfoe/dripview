@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-05
+
 ### Fixed
 - **Remote database TLS & certificate-pinning enforcement:** DuckDB remote `ATTACH` now explicitly forwards DripDB's TLS policy (`SSLMODE 'verify-full'` + `SSLROOTCERT 'system'` for PostgreSQL `require`, `SSLMODE 'require'` / `SSL_MODE 'required'` for `skip-verify`, and `disable`/`disabled` only when opted out), routes certificate-pinned (`pin-cert`) and strict MySQL (`require`) connections cleanly to DripDB's verified/pinned native driver in `auto` mode, and fails closed in `duckdb` mode or secondary `ATTACH` without silently downgrading TLS.
 

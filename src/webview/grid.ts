@@ -54,10 +54,15 @@ export interface GridController {
   handleTableCountUpdated(msg: TableCountUpdatedMsg): void;
   focusColumn(colName: string): boolean;
   clearHighlight(): void;
+  applyColumnSort(colName: string, nextDir: SortDir | null): void;
+  toggleColumnVisual(colName: string, mode: "bars" | "pills"): void;
+  runValueCountsForColumn(colName: string): void;
+  syncInspectedColumnHeader(): void;
   showColumnContextMenu(
     pos: { x: number; y: number },
     colName: string,
-    colIdx?: number
+    colIdx?: number,
+    tableName?: string
   ): void;
   showCellContextMenu(e: MouseEvent, ri: number, ci: number): void;
 }
@@ -85,6 +90,7 @@ export function createGridController(deps: {
     columnType: string;
   }) => void;
   onBeforeSort: (colName: string, nextDir: SortDir | null) => void;
+  onInspectColumn: (colName: string, tableName?: string) => void;
   onAppendUndoRedoMenu: (menu: HTMLElement) => void;
 }): GridController {
   const {
@@ -101,6 +107,7 @@ export function createGridController(deps: {
     onClearColumnFilters,
     onOpenFilterPopover,
     onBeforeSort,
+    onInspectColumn,
     onAppendUndoRedoMenu,
   } = deps;
 
@@ -275,7 +282,7 @@ export function createGridController(deps: {
       th.addEventListener("click", (e) => {
         if (state.layout.justResizedColumn) return;
         const target = e.target as HTMLElement;
-        if (target.closest(".col-resizer")) {
+        if (target.closest(".col-resizer, .col-inspect-btn")) {
           return;
         }
 
@@ -364,10 +371,62 @@ export function createGridController(deps: {
     });
   }
 
+  function toggleColumnVisual(colName: string, mode: "bars" | "pills"): void {
+    const visKey = getColWidthKey(state.source, colName);
+    const currentVisual = state.layout.columnVisuals.get(visKey);
+    if (currentVisual === mode) {
+      state.layout.columnVisuals.delete(visKey);
+    } else {
+      state.layout.columnVisuals.set(visKey, mode);
+    }
+    renderGrid();
+  }
+
+  function runValueCountsForColumn(colName: string): void {
+    const fromClause = buildQueryFromClause(state.source, state.schemaTables);
+    if (!fromClause) return;
+    const qCol = quoteIdentSql(colName);
+    editor.setValue(
+      `SELECT ${qCol}, COUNT(*) AS count\nFROM ${fromClause}\nGROUP BY ${qCol}\nORDER BY count DESC`
+    );
+    state.editorDirty = true;
+    onRunQuery();
+  }
+
+  function syncInspectedColumnHeader(): void {
+    els.dataGrid
+      .querySelectorAll<HTMLButtonElement>(".col-inspect-btn")
+      .forEach((btn) => {
+        const idx = parseInt(btn.getAttribute("data-col-idx") ?? "-1", 10);
+        const colName = idx >= 0 ? state.columns[idx]?.name : undefined;
+        const active = Boolean(
+          state.inspector.open && colName && state.inspector.column === colName
+        );
+        btn.classList.toggle("active", active);
+      });
+  }
+
+  function initColumnInspectButtons(): void {
+    els.dataGrid
+      .querySelectorAll<HTMLButtonElement>(".col-inspect-btn")
+      .forEach((btn) => {
+        btn.addEventListener("click", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          const idx = parseInt(btn.getAttribute("data-col-idx") ?? "-1", 10);
+          const colName = idx >= 0 ? state.columns[idx]?.name : undefined;
+          if (colName) {
+            onInspectColumn(colName);
+          }
+        });
+      });
+  }
+
   function showColumnContextMenu(
     pos: { x: number; y: number },
     colName: string,
-    colIdx?: number
+    colIdx?: number,
+    tableName?: string
   ): void {
     ui.closeContextMenu();
     const menu = document.createElement("div");
@@ -377,6 +436,11 @@ export function createGridController(deps: {
     const resultId = getResultId(state.source);
 
     if (colIdx !== undefined) {
+      ui.addContextMenuItem(menu, "Inspect column", () => {
+        onInspectColumn(colName);
+      });
+      ui.addContextMenuSeparator(menu);
+
       const isSortedCol = sortColumn === colName;
       ui.addContextMenuItem(
         menu,
@@ -434,11 +498,7 @@ export function createGridController(deps: {
       if (fromClause) {
         ui.addContextMenuSeparator(menu);
         ui.addContextMenuItem(menu, "Value counts (GROUP BY)", () => {
-          editor.setValue(
-            `SELECT ${qCol}, COUNT(*) AS count\nFROM ${fromClause}\nGROUP BY ${qCol}\nORDER BY count DESC`
-          );
-          state.editorDirty = true;
-          onRunQuery();
+          runValueCountsForColumn(colName);
         });
       }
 
@@ -450,27 +510,13 @@ export function createGridController(deps: {
         ui.addContextMenuItem(
           menu,
           `${currentVisual === "bars" ? "✓ " : ""}Show data bars`,
-          () => {
-            if (currentVisual === "bars") {
-              state.layout.columnVisuals.delete(visKey);
-            } else {
-              state.layout.columnVisuals.set(visKey, "bars");
-            }
-            renderGrid();
-          }
+          () => toggleColumnVisual(colName, "bars")
         );
       }
       ui.addContextMenuItem(
         menu,
         `${currentVisual === "pills" ? "✓ " : ""}Color by value (pills)`,
-        () => {
-          if (currentVisual === "pills") {
-            state.layout.columnVisuals.delete(visKey);
-          } else {
-            state.layout.columnVisuals.set(visKey, "pills");
-          }
-          renderGrid();
-        }
+        () => toggleColumnVisual(colName, "pills")
       );
 
       ui.addContextMenuSeparator(menu);
@@ -489,6 +535,11 @@ export function createGridController(deps: {
           col: colIdx,
           unique: true,
         });
+      });
+      ui.addContextMenuSeparator(menu);
+    } else if (tableName) {
+      ui.addContextMenuItem(menu, "Inspect column", () => {
+        onInspectColumn(colName, tableName);
       });
       ui.addContextMenuSeparator(menu);
     }
@@ -1090,8 +1141,12 @@ export function createGridController(deps: {
           : "";
       const typeFamily = getColumnTypeFamily(col.type);
 
+      const isInspected =
+        state.inspector.open && state.inspector.column === col.name;
+      const inspectBtn = `<button type="button" class="col-inspect-btn${isInspected ? " active" : ""}" data-col-idx="${i}" title="Inspect column summary & distribution" aria-label="Inspect column ${esc(col.name)}"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg></button>`;
+
       html += `<th class="${sortClass}${sortedClass}${filteredClass}${highlightClass}" data-col-idx="${i}" title="${thTitle}">`;
-      html += `<div class="th-top"><span class="col-name">${esc(col.name)}</span>${filterIcon}${arrow}</div>`;
+      html += `<div class="th-top"><span class="col-name">${esc(col.name)}</span>${filterIcon}${arrow}${inspectBtn}</div>`;
       html += `<span class="col-type col-type-${typeFamily}"><span class="col-type-dot" aria-hidden="true"></span>${esc(col.type)}</span>`;
       html += `<div class="col-resizer" data-col="${i}"></div>`;
       html += "</th>";
@@ -1128,6 +1183,7 @@ export function createGridController(deps: {
     initColumnResize();
     initSortHeaders();
     initColumnHeaderContextMenu();
+    initColumnInspectButtons();
     selection.bindGridSelection();
     if (state.selection.anchor || state.selection.focus) {
       selection.applySelectionVisuals();
@@ -1424,6 +1480,10 @@ export function createGridController(deps: {
     handleTableCountUpdated,
     focusColumn,
     clearHighlight,
+    applyColumnSort,
+    toggleColumnVisual,
+    runValueCountsForColumn,
+    syncInspectedColumnHeader,
     showColumnContextMenu,
     showCellContextMenu,
   };

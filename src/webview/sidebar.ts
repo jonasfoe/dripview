@@ -26,7 +26,8 @@ export function createSidebarController(deps: {
   onShowColumnContextMenu: (
     pos: { x: number; y: number },
     colName: string,
-    colIdx?: number
+    colIdx?: number,
+    tableName?: string
   ) => void;
 }): SidebarController {
   const {
@@ -204,7 +205,12 @@ export function createSidebarController(deps: {
           e.preventDefault();
           e.stopPropagation();
           const me = e as MouseEvent;
-          onShowColumnContextMenu({ x: me.clientX, y: me.clientY }, col.name);
+          onShowColumnContextMenu(
+            { x: me.clientX, y: me.clientY },
+            col.name,
+            undefined,
+            t.name
+          );
         });
 
         const colType = document.createElement("span");

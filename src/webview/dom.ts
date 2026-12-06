@@ -61,6 +61,13 @@ export interface WebviewElements {
   diffPanel: HTMLElement;
   diffSummary: HTMLElement;
   diffGrid: HTMLElement;
+  inspectorResizer: HTMLElement;
+  columnInspector: HTMLElement;
+  inspectorColName: HTMLElement;
+  inspectorColType: HTMLElement;
+  inspectorCopyNameBtn: HTMLButtonElement;
+  inspectorCloseBtn: HTMLButtonElement;
+  inspectorBody: HTMLElement;
 }
 
 export function getElements(): WebviewElements {
@@ -126,6 +133,13 @@ export function getElements(): WebviewElements {
     diffPanel: $("diff-panel"),
     diffSummary: $("diff-summary"),
     diffGrid: $("diff-grid"),
+    inspectorResizer: $("inspector-resizer"),
+    columnInspector: $("column-inspector"),
+    inspectorColName: $("inspector-col-name"),
+    inspectorColType: $("inspector-col-type"),
+    inspectorCopyNameBtn: $("inspector-copy-name-btn") as HTMLButtonElement,
+    inspectorCloseBtn: $("inspector-close-btn") as HTMLButtonElement,
+    inspectorBody: $("inspector-body"),
   };
 }
 

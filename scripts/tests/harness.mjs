@@ -779,7 +779,7 @@ export async function loadTestEnv() {
           contents: `
             export { validateReadOnlySql } from "./src/aiSqlGuard";
             export { ensureAiNoticeAcknowledged, AI_PRIVACY_NOTICE_KEY } from "./src/aiNotice";
-            export { DripViewSession } from "./src/viewerSession";
+            export { DripViewSession, computeTableColumnSummary } from "./src/viewerSession";
             export { sessionRegistry, SessionRegistry } from "./src/sessionRegistry";
             export {
               execGetActiveContext,

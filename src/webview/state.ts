@@ -8,6 +8,7 @@ import {
   type CellRange,
   type ColumnFilter,
   type ColumnInfo,
+  type ColumnSummaryStats,
   type HighlightSearch,
   type QueryResultMsg,
   type SchemaTable,
@@ -98,6 +99,14 @@ export interface PreviewState {
   pendingRequest: PendingCellRequest | null;
 }
 
+export interface InspectorState {
+  open: boolean;
+  column: string | null;
+  loading: boolean;
+  summary: ColumnSummaryStats | null;
+  error: string | null;
+}
+
 export interface ViewerState {
   source: ViewSource;
   pendingTable: string | null;
@@ -126,6 +135,7 @@ export interface ViewerState {
   selection: SelectionState;
   layout: GridLayoutState;
   preview: PreviewState;
+  inspector: InspectorState;
   chart: ChartState;
   diff: {
     hasSnapshot: boolean;
@@ -176,6 +186,13 @@ export function createInitialState(): ViewerState {
       column: null,
       rawValue: null,
       pendingRequest: null,
+    },
+    inspector: {
+      open: false,
+      column: null,
+      loading: false,
+      summary: null,
+      error: null,
     },
     chart: {
       type: "bar",
@@ -808,7 +825,7 @@ export function computeColWidth(
 ): number {
   const sampleCount = Math.min(rows.length, 500);
   if (measureText) {
-    const headerW = measureText(col.name || "", "header") + 38;
+    const headerW = measureText(col.name || "", "header") + 46;
     const typeW = measureText((col.type || "").toLowerCase(), "type") + 30;
     let maxCellPx = 0;
     for (let i = 0; i < sampleCount; i++) {
@@ -827,7 +844,7 @@ export function computeColWidth(
 
   const headerWidth = Math.ceil(
     Math.max(
-      (col.name || "").length * 6.8 + 38,
+      (col.name || "").length * 6.8 + 46,
       (col.type || "").length * 5.4 + 30
     )
   );

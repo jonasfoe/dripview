@@ -774,11 +774,15 @@ body.vscode-high-contrast-light .btn-ai {
 
 .result-area {
   flex: 1;
+  display: flex;
+  flex-direction: row;
   overflow: hidden;
   position: relative;
 }
 
 .empty-state {
+  flex: 1;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -796,6 +800,8 @@ body.vscode-high-contrast-light .btn-ai {
 /* Grid */
 
 .grid-wrapper {
+  flex: 1;
+  min-width: 0;
   height: 100%;
   overflow: hidden;
   display: flex;
@@ -836,7 +842,7 @@ body.vscode-high-contrast-light .btn-ai {
   );
   z-index: 3;
   text-align: left;
-  padding: 5px 9px;
+  padding: 5px 5px 5px 9px;
   border-bottom: 2px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.2));
   white-space: nowrap;
   overflow: hidden;
@@ -918,13 +924,13 @@ body.vscode-high-contrast-light .btn-ai {
 .th-top {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
   min-width: 0;
 }
 
 .sort-arrow {
   display: inline-block;
-  width: 11px;
+  width: 9px;
   text-align: center;
   font-size: 9px;
   line-height: 1;
@@ -1657,6 +1663,8 @@ body.vscode-high-contrast-light .btn-ai {
 /* ─── Chart Panel ─── */
 
 .chart-panel {
+  flex: 1;
+  min-width: 0;
   height: 100%;
   display: flex;
   flex-direction: column;
@@ -1713,6 +1721,8 @@ body.vscode-high-contrast-light .btn-ai {
 /* ─── Diff Panel ─── */
 
 .diff-panel {
+  flex: 1;
+  min-width: 0;
   height: 100%;
   display: flex;
   flex-direction: column;
@@ -1870,4 +1880,471 @@ body.vscode-high-contrast-light .btn-ai {
       var(--vscode-editorGroupHeader-tabsBackground, transparent)
     );
   border-bottom-color: var(--vscode-focusBorder, #007fd4);
+}
+
+/* ─── Header inspect hover icon ─── */
+
+.col-inspect-btn {
+  margin-left: auto;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: none;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--vscode-editor-background) 88%, transparent);
+  box-shadow: none;
+  color: color-mix(
+    in srgb,
+    var(--vscode-editor-foreground) 78%,
+    var(--vscode-descriptionForeground, var(--vscode-editor-foreground))
+  );
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s, background 0.12s, color 0.12s;
+}
+
+.data-grid th:hover .col-inspect-btn,
+.col-inspect-btn:focus-visible {
+  opacity: 0.88;
+  pointer-events: auto;
+}
+
+.col-inspect-btn.active {
+  opacity: 1;
+  pointer-events: auto;
+  color: var(--vscode-textLink-foreground, var(--vscode-focusBorder));
+  background: color-mix(
+    in srgb,
+    var(--vscode-toolbar-hoverBackground, rgba(128, 128, 128, 0.22)) 65%,
+    transparent
+  );
+}
+
+.data-grid th:hover .col-inspect-btn.active {
+  background: color-mix(in srgb, var(--vscode-editor-background) 88%, transparent);
+}
+
+.col-inspect-btn:hover {
+  opacity: 1 !important;
+  color: var(--vscode-editor-foreground);
+  background: var(--vscode-toolbar-hoverBackground, rgba(128, 128, 128, 0.25)) !important;
+}
+
+/* ─── Column Summary & Distribution Drawer ─── */
+
+.inspector-resizer {
+  width: 4px;
+  cursor: col-resize;
+  background: transparent;
+  flex-shrink: 0;
+  transition: background 0.12s;
+}
+
+.inspector-resizer:hover,
+.inspector-resizer.active {
+  background: var(--vscode-focusBorder, #007acc);
+}
+
+.column-inspector {
+  width: 280px;
+  min-width: 210px;
+  max-width: min(480px, 60vw);
+  background: var(--vscode-sideBar-background, var(--vscode-editor-background));
+  border-left: 1px solid var(--vscode-sideBar-border, var(--vscode-panel-border, transparent));
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+@media (max-width: 680px) {
+  .inspector-resizer {
+    display: none !important;
+  }
+  .column-inspector {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 25;
+    width: min(290px, 86vw) !important;
+    box-shadow: -4px 0 14px rgba(0, 0, 0, 0.28);
+  }
+}
+
+.inspector-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 10px 8px 12px;
+  border-bottom: 1px solid var(--vscode-panel-border, transparent);
+  flex-shrink: 0;
+}
+
+.inspector-title-group {
+  min-width: 0;
+  flex: 1;
+}
+
+.inspector-col-name {
+  display: block;
+  font-size: 13px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  user-select: text;
+}
+
+.inspector-col-type {
+  display: block;
+  font-size: 11px;
+  color: var(--vscode-descriptionForeground);
+  text-transform: lowercase;
+  margin-top: 1px;
+}
+
+.inspector-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.inspector-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 10px 12px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  font-size: 12px;
+}
+
+.inspector-scope {
+  font-size: 11px;
+  color: var(--vscode-descriptionForeground);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.inspector-scope-badge {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 9px;
+  font-size: 10px;
+  background: var(--vscode-badge-background);
+  color: var(--vscode-badge-foreground);
+}
+
+.inspector-loading,
+.inspector-error {
+  color: var(--vscode-descriptionForeground);
+  font-size: 12px;
+  padding: 12px 0;
+}
+
+.inspector-error {
+  color: var(--vscode-errorForeground, #f48771);
+}
+
+.inspector-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.inspector-section-title {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.6px;
+  color: var(--vscode-descriptionForeground);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.inspector-completeness-bar {
+  height: 7px;
+  border-radius: 4px;
+  overflow: hidden;
+  display: flex;
+  background: rgba(128, 128, 128, 0.18);
+}
+
+.inspector-completeness-bar .seg-valid {
+  background: var(--vscode-charts-blue, var(--vscode-textLink-foreground, #3794ff));
+}
+
+.inspector-completeness-bar .seg-empty {
+  background: var(--vscode-charts-yellow, #cca700);
+}
+
+.inspector-completeness-bar .seg-null {
+  background: rgba(128, 128, 128, 0.35);
+}
+
+.inspector-kpis {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.inspector-kpi {
+  background: rgba(128, 128, 128, 0.08);
+  border: 1px solid rgba(128, 128, 128, 0.14);
+  border-radius: 4px;
+  padding: 5px 7px;
+  text-align: left;
+  color: inherit;
+  font: inherit;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+button.inspector-kpi {
+  cursor: pointer;
+  transition: background 0.12s, border-color 0.12s;
+}
+
+button.inspector-kpi:hover {
+  background: var(--vscode-list-hoverBackground);
+  border-color: var(--vscode-focusBorder, rgba(128, 128, 128, 0.35));
+}
+
+.inspector-kpi-label {
+  font-size: 10px;
+  color: var(--vscode-descriptionForeground);
+}
+
+.inspector-kpi-value {
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.inspector-hist-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.inspector-hist-svg {
+  width: 100%;
+  height: 76px;
+  display: block;
+}
+
+.inspector-hist-bar {
+  fill: var(--vscode-charts-blue, var(--vscode-textLink-foreground, #4fc1ff));
+  opacity: 0.82;
+  cursor: pointer;
+  transition: opacity 0.1s;
+}
+
+.inspector-hist-bar:hover {
+  opacity: 1;
+}
+
+.inspector-hist-bar-zero {
+  fill: rgba(128, 128, 128, 0.18);
+  cursor: default;
+}
+
+.inspector-hist-axis {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 10px;
+  color: var(--vscode-descriptionForeground);
+  font-variant-numeric: tabular-nums;
+}
+
+.inspector-hist-axis span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.inspector-stats-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px 8px;
+}
+
+.inspector-stat-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 6px;
+  padding: 2px 4px;
+  border-radius: 3px;
+  font-variant-numeric: tabular-nums;
+  min-width: 0;
+}
+
+button.inspector-stat-item {
+  background: none;
+  border: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+
+button.inspector-stat-item:hover {
+  background: var(--vscode-list-hoverBackground);
+}
+
+.inspector-stat-label {
+  font-size: 11px;
+  color: var(--vscode-descriptionForeground);
+  flex-shrink: 0;
+}
+
+.inspector-stat-val {
+  font-size: 11px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  user-select: text;
+}
+
+.inspector-top-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.inspector-top-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: 3px;
+  overflow: hidden;
+  background: rgba(128, 128, 128, 0.06);
+}
+
+.inspector-top-btn {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 3px 6px;
+  background: none;
+  border: none;
+  color: inherit;
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.inspector-top-btn:hover {
+  background: var(--vscode-list-hoverBackground);
+}
+
+.inspector-top-fill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  background: color-mix(in srgb, var(--vscode-textLink-foreground, #3794ff) 20%, transparent);
+  pointer-events: none;
+}
+
+.inspector-top-label {
+  position: relative;
+  z-index: 1;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.inspector-top-count {
+  position: relative;
+  z-index: 1;
+  font-size: 10px;
+  color: var(--vscode-descriptionForeground);
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.inspector-top-exclude {
+  background: none;
+  border: none;
+  color: var(--vscode-descriptionForeground);
+  font-size: 11px;
+  padding: 2px 5px;
+  cursor: pointer;
+  opacity: 0;
+  flex-shrink: 0;
+  border-radius: 3px;
+}
+
+.inspector-top-row:hover .inspector-top-exclude,
+.inspector-top-exclude:focus-visible {
+  opacity: 0.8;
+}
+
+.inspector-top-exclude:hover {
+  opacity: 1 !important;
+  color: var(--vscode-editor-foreground);
+  background: var(--vscode-toolbar-hoverBackground, rgba(128, 128, 128, 0.22));
+}
+
+.inspector-top-other {
+  font-size: 11px;
+  color: var(--vscode-descriptionForeground);
+  padding: 2px 6px;
+  font-style: italic;
+}
+
+.inspector-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding-top: 6px;
+  border-top: 1px solid var(--vscode-panel-border, transparent);
+}
+
+.inspector-action-btn {
+  background: rgba(128, 128, 128, 0.12);
+  border: 1px solid rgba(128, 128, 128, 0.2);
+  color: var(--vscode-editor-foreground);
+  border-radius: 4px;
+  padding: 3px 8px;
+  font-size: 11px;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.inspector-action-btn:hover {
+  background: var(--vscode-list-hoverBackground);
+  border-color: var(--vscode-focusBorder, rgba(128, 128, 128, 0.4));
+}
+
+.inspector-action-btn.active {
+  border-color: var(--vscode-textLink-foreground, var(--vscode-focusBorder));
+  color: var(--vscode-textLink-foreground, var(--vscode-editor-foreground));
 }

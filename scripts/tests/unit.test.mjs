@@ -1179,7 +1179,7 @@ describe("DripView pure unit tests", () => {
       [["SATFPRAMEAL"]],
       380
     );
-    assert.ok(medW < 155, `Expected compact fallback width, got ${medW}`);
+    assert.ok(medW < 160, `Expected compact fallback width, got ${medW}`);
 
     const measurer = (text, role) =>
       text.length * (role === "header" ? 6.5 : role === "type" ? 5 : 6);
@@ -1190,7 +1190,7 @@ describe("DripView pure unit tests", () => {
       380,
       measurer
     );
-    assert.equal(measuredW, 142);
+    assert.equal(measuredW, 150);
 
     const headerBoundName = "GenreId";
     const headerBoundW = computeColWidth(
@@ -1201,8 +1201,8 @@ describe("DripView pure unit tests", () => {
       measurer
     );
     assert.ok(
-      headerBoundW >= measurer(headerBoundName, "header") + 38,
-      `Expected header width ${headerBoundW} to reserve space for padding + sort arrow`
+      headerBoundW >= measurer(headerBoundName, "header") + 46,
+      `Expected header width ${headerBoundW} to reserve space for padding + sort arrow + inspect icon`
     );
   });
 
@@ -1760,5 +1760,106 @@ describe("DripView pure unit tests", () => {
     const redone1 = popViewRedo(hist, snapC);
     assert.equal(redone1?.sql, "SELECT 1");
     assert.equal(hist.undoStack.length, 2);
+  });
+
+  it("computes in-memory column summaries across numeric, date, text, boolean, constant, and all-null columns", () => {
+    const {
+      isBucketableDateColumnType,
+      formatDateBucketLabel,
+      computeColumnSummaryInMemory,
+    } = env.exports;
+
+    assert.equal(isBucketableDateColumnType("DATE"), true);
+    assert.equal(isBucketableDateColumnType("TIMESTAMPTZ"), true);
+    assert.equal(isBucketableDateColumnType("INTERVAL"), false);
+    assert.equal(isBucketableDateColumnType("VARCHAR"), false);
+    assert.equal(
+      formatDateBucketLabel(Date.UTC(2026, 0, 15, 9, 5), false),
+      "2026-01-15"
+    );
+    assert.equal(
+      formatDateBucketLabel(Date.UTC(2026, 0, 15, 9, 5), true),
+      "2026-01-15 09:05"
+    );
+
+    const cols = [
+      { name: "num", type: "DOUBLE" },
+      { name: "dt", type: "DATE" },
+      { name: "txt", type: "VARCHAR" },
+      { name: "flag", type: "BOOLEAN" },
+      { name: "const_col", type: "INTEGER" },
+      { name: "empty_col", type: "VARCHAR" },
+    ];
+    const rows = [
+      [-5, "2026-01-01", "alpha", true, 7, null],
+      [0, "2026-01-10", "", false, 7, null],
+      [10, "2026-01-20", "alpha", true, 7, null],
+      [20, "2026-02-01", "beta", true, 7, null],
+      [null, null, null, null, null, null],
+    ];
+
+    const numSum = computeColumnSummaryInMemory(rows, cols, "num", {
+      scope: "query",
+      truncated: true,
+    });
+    assert.ok(numSum);
+    assert.equal(numSum.scope, "query");
+    assert.equal(numSum.truncated, true);
+    assert.equal(numSum.totalRows, 5);
+    assert.equal(numSum.nonNullCount, 4);
+    assert.equal(numSum.nullCount, 1);
+    assert.equal(numSum.distinctCount, 4);
+    assert.equal(numSum.min, "-5");
+    assert.equal(numSum.max, "20");
+    assert.equal(numSum.mean, 6.25);
+    assert.equal(numSum.sum, 25);
+    assert.equal(numSum.zeroCount, 1);
+    assert.equal(numSum.negativeCount, 1);
+    assert.equal(numSum.median, 5);
+    assert.ok(numSum.stdDev && numSum.stdDev > 10);
+    assert.equal(numSum.histogramKind, "numeric");
+    assert.equal(numSum.histogram?.length, 16);
+    assert.equal(
+      numSum.histogram?.reduce((acc, b) => acc + b.count, 0),
+      4
+    );
+    assert.equal(numSum.topValues?.length, 4);
+
+    const dtSum = computeColumnSummaryInMemory(rows, cols, "dt");
+    assert.ok(dtSum);
+    assert.equal(dtSum.min, "2026-01-01");
+    assert.equal(dtSum.max, "2026-02-01");
+    assert.equal(dtSum.histogramKind, "date");
+    assert.equal(dtSum.histogram?.length, 16);
+    assert.equal(
+      dtSum.histogram?.reduce((acc, b) => acc + b.count, 0),
+      4
+    );
+
+    const txtSum = computeColumnSummaryInMemory(rows, cols, "txt");
+    assert.ok(txtSum);
+    assert.equal(txtSum.emptyStringCount, 1);
+    assert.equal(txtSum.minLength, 0);
+    assert.equal(txtSum.maxLength, 5);
+    assert.equal(txtSum.avgLength, (5 + 0 + 5 + 4) / 4);
+    assert.equal(txtSum.topValues?.[0].value, "alpha");
+    assert.equal(txtSum.topValues?.[0].count, 2);
+
+    const flagSum = computeColumnSummaryInMemory(rows, cols, "flag");
+    assert.ok(flagSum);
+    assert.equal(flagSum.topValues?.[0].value, "true");
+    assert.equal(flagSum.topValues?.[0].count, 3);
+
+    const constSum = computeColumnSummaryInMemory(rows, cols, "const_col");
+    assert.ok(constSum);
+    assert.equal(constSum.histogram, undefined);
+    assert.equal(constSum.stdDev, 0);
+
+    const allNullSum = computeColumnSummaryInMemory(rows, cols, "empty_col");
+    assert.ok(allNullSum);
+    assert.equal(allNullSum.nonNullCount, 0);
+    assert.equal(allNullSum.nullCount, 5);
+    assert.equal(allNullSum.distinctCount, 0);
+    assert.deepEqual(allNullSum.topValues, []);
   });
 });

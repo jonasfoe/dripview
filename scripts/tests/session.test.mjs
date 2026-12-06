@@ -1391,4 +1391,224 @@ describe("DripViewSession host behavior and single-source-of-truth", () => {
       session.dispose();
     }
   });
+
+  it("computes DuckDB, filtered, query, and RemoteDbProvider column summaries via getColumnSummary", async () => {
+    const { RemoteDbProvider, ai } = env.exports;
+    const { DripViewSession, computeTableColumnSummary } = ai;
+    const sumParquet = join(sessionDir, "summary-test.parquet");
+
+    {
+      const inst = await DuckDBInstance.create();
+      const conn = await inst.connect();
+      try {
+        const escaped = sumParquet.replace(/'/g, "''");
+        await conn.run(`
+          COPY (
+            SELECT * FROM (VALUES
+              (-10, '2026-01-01'::DATE, 'alpha'),
+              (0,   '2026-01-05'::DATE, 'alpha'),
+              (10,  '2026-01-10'::DATE, ''),
+              (20,  '2026-01-15'::DATE, 'beta'),
+              (30,  '2026-01-20'::DATE, 'gamma'),
+              (40,  '2026-01-25'::DATE, 'delta'),
+              (50,  '2026-01-30'::DATE, 'epsilon'),
+              (60,  '2026-02-05'::DATE, 'zeta'),
+              (70,  '2026-02-10'::DATE, 'eta'),
+              (80,  '2026-02-15'::DATE, 'theta'),
+              (90,  '2026-02-20'::DATE, 'iota'),
+              (100, '2026-02-25'::DATE, 'kappa'),
+              (NULL, NULL, NULL)
+            ) t(val, dt, cat)
+          ) TO '${escaped}' (FORMAT PARQUET)
+        `);
+      } finally {
+        conn.disconnectSync();
+        inst.closeSync();
+      }
+    }
+
+    const mockContext = createMockContext(env.mockVscode);
+    const { webview, postedMessages, dispatch } = createMockWebview();
+    const session = new DripViewSession(
+      mockContext,
+      webview,
+      env.mockVscode.Uri.file(sumParquet)
+    );
+
+    try {
+      await session.initialize();
+      await dispatch({ type: "ready" });
+
+      const initRes = postedMessages.find((m) => m.type === "queryResult");
+      assert.ok(initRes);
+
+      // Numeric table column summary
+      await dispatch({
+        type: "getColumnSummary",
+        column: "val",
+        resultId: initRes.resultId,
+      });
+      const numMsg = postedMessages[postedMessages.length - 1];
+      assert.equal(numMsg.type, "columnSummary");
+      assert.equal(numMsg.column, "val");
+      assert.equal(numMsg.summary.scope, "table");
+      assert.equal(numMsg.summary.totalRows, 13);
+      assert.equal(numMsg.summary.nonNullCount, 12);
+      assert.equal(numMsg.summary.nullCount, 1);
+      assert.equal(numMsg.summary.min, "-10");
+      assert.equal(numMsg.summary.max, "100");
+      assert.equal(numMsg.summary.zeroCount, 1);
+      assert.equal(numMsg.summary.negativeCount, 1);
+      assert.equal(numMsg.summary.histogramKind, "numeric");
+      assert.equal(numMsg.summary.histogram.length, 16);
+      assert.equal(
+        numMsg.summary.histogram.reduce((a, b) => a + b.count, 0),
+        12
+      );
+
+      // Date table column summary
+      await dispatch({
+        type: "getColumnSummary",
+        column: "dt",
+        resultId: initRes.resultId,
+      });
+      const dtMsg = postedMessages[postedMessages.length - 1];
+      assert.equal(dtMsg.summary.histogramKind, "date");
+      assert.equal(dtMsg.summary.min, "2026-01-01");
+      assert.equal(dtMsg.summary.max, "2026-02-25");
+      assert.equal(
+        dtMsg.summary.histogram.reduce((a, b) => a + b.count, 0),
+        12
+      );
+
+      // Text table column summary (top 10 + otherCount + empty string)
+      await dispatch({
+        type: "getColumnSummary",
+        column: "cat",
+        resultId: initRes.resultId,
+      });
+      const catMsg = postedMessages[postedMessages.length - 1];
+      assert.equal(catMsg.summary.emptyStringCount, 1);
+      assert.equal(catMsg.summary.topValues.length, 10);
+      assert.equal(catMsg.summary.topValues[0].value, "alpha");
+      assert.equal(catMsg.summary.topValues[0].count, 2);
+      assert.equal(catMsg.summary.otherCount, 1);
+
+      // Filtered table summary reflects filtered subset
+      await dispatch({
+        type: "selectTable",
+        table: "data",
+        page: 0,
+        filters: [{ id: "f1", column: "val", op: "gte", value: "50", columnType: "INTEGER" }],
+      });
+      const filteredRes = postedMessages[postedMessages.length - 1];
+      await dispatch({
+        type: "getColumnSummary",
+        column: "val",
+        resultId: filteredRes.resultId,
+      });
+      const filteredSumMsg = postedMessages[postedMessages.length - 1];
+      assert.equal(filteredSumMsg.summary.scope, "filtered_table");
+      assert.equal(filteredSumMsg.summary.totalRows, 6);
+      assert.equal(filteredSumMsg.summary.nullCount, 0);
+      assert.equal(filteredSumMsg.summary.min, "50");
+      assert.equal(filteredSumMsg.summary.max, "100");
+
+      // Missing column returns clean error message
+      await dispatch({
+        type: "getColumnSummary",
+        column: "does_not_exist",
+        resultId: filteredRes.resultId,
+      });
+      const missingMsg = postedMessages[postedMessages.length - 1];
+      assert.equal(missingMsg.type, "columnSummary");
+      assert.ok(missingMsg.error?.includes("does_not_exist"));
+
+      // Custom query summary runs in memory
+      await dispatch({
+        type: "runQuery",
+        sql: 'SELECT val * 2 AS doubled FROM "data" WHERE val IS NOT NULL',
+      });
+      const qRes = postedMessages[postedMessages.length - 1];
+      await dispatch({
+        type: "getColumnSummary",
+        column: "doubled",
+        resultId: qRes.resultId,
+      });
+      const qSumMsg = postedMessages[postedMessages.length - 1];
+      assert.equal(qSumMsg.summary.scope, "query");
+      assert.equal(qSumMsg.summary.max, "200");
+
+      // SUMMARIZE query summary runs in memory
+      await dispatch({ type: "summarize", table: "data" });
+      const sumQueryRes = postedMessages[postedMessages.length - 1];
+      await dispatch({
+        type: "getColumnSummary",
+        column: "column_name",
+        resultId: sumQueryRes.resultId,
+      });
+      const sumColMsg = postedMessages[postedMessages.length - 1];
+      assert.equal(sumColMsg.summary.scope, "query");
+      assert.equal(sumColMsg.summary.totalRows, 3);
+
+      // RemoteDbProvider uses dialect-safe SQL without DuckDB-only syntax
+      const remoteQueries = [];
+      const remoteProvider = new RemoteDbProvider(
+        "dripdb://conn/1",
+        { id: "1", uri: "dripdb://conn/1", name: "pg", detail: "d", format: "postgres" },
+        {
+          version: 1,
+          async getSchema() {
+            return { tables: [] };
+          },
+          async getTableData() {
+            throw new Error("unused");
+          },
+          async runReadOnlyQuery(_uri, sql) {
+            remoteQueries.push(sql);
+            if (sql.includes("GROUP BY")) {
+              return {
+                columns: [
+                  { name: "_bin", type: "INTEGER" },
+                  { name: "_cnt", type: "BIGINT" },
+                ],
+                rows: [
+                  [0, 3],
+                  [15, 2],
+                ],
+                totalRows: 2,
+                timeMs: 1,
+              };
+            }
+            return {
+              columns: [],
+              rows: [[10, 9, 5, 1, 100, 50, 450, 0, 0]],
+              totalRows: 1,
+              timeMs: 1,
+            };
+          },
+        }
+      );
+      const remoteSummary = await computeTableColumnSummary({
+        provider: remoteProvider,
+        table: "public.orders",
+        column: "amount",
+        columnType: "NUMERIC",
+      });
+      assert.equal(remoteSummary.totalRows, 10);
+      assert.equal(remoteSummary.nullCount, 1);
+      assert.equal(remoteSummary.mean, 50);
+      assert.equal(remoteSummary.histogram?.length, 16);
+      assert.ok(
+        remoteQueries.every(
+          (sql) =>
+            !sql.includes("QUANTILE_CONT") &&
+            !sql.includes("FILTER (") &&
+            !sql.includes("::BIGINT")
+        )
+      );
+    } finally {
+      session.dispose();
+    }
+  });
 });

@@ -7,6 +7,7 @@ import type {
   AiRunQueryResult,
   AiSessionContext,
 } from "./aiTypes";
+import { computeTableColumnSummary } from "./columnSummary";
 import { createProviderForUri } from "./connectionResolver";
 import { sessionRegistry } from "./sessionRegistry";
 import type { IDataProvider, IQueryResult } from "./dataProvider";
@@ -40,6 +41,7 @@ import {
   MAX_QUERY_ROWS,
   PAGE_SIZE,
   buildWhereClauseSql,
+  computeColumnSummaryInMemory,
   computeTableDiff,
   extractHighlightSearch,
   filterRowsByColumnFilters,
@@ -69,6 +71,7 @@ import {
 } from "./shared/types";
 
 export { getViewerHtml };
+export { computeTableColumnSummary };
 export {
   buildWrappedQuerySql,
   buildWrappedSortedSql,
@@ -90,6 +93,7 @@ export class DripViewSession implements vscode.Disposable {
   private hasSentInitialTable = false;
   private disposed = false;
   private navGen = 0;
+  private summaryGen = 0;
   private readonly attachedSourceAliases = new Map<string, string>();
   private activeResult: {
     id: number;
@@ -1752,6 +1756,84 @@ export class DripViewSession implements vscode.Disposable {
             void vscode.window.showInformationMessage(
               "Install or update DripGrep (dripgrep.dripgrep) to search column schemas across your workspace datasets."
             );
+          }
+          break;
+        }
+        case "getColumnSummary": {
+          if (!this.activeResult) break;
+          if (
+            msg.resultId !== undefined &&
+            this.activeResult.id !== msg.resultId
+          ) {
+            break;
+          }
+          const resultId = this.activeResult.id;
+          const col = this.activeResult.columns.find(
+            (c) => c.name === msg.column
+          );
+          if (!col) {
+            await this.webview.postMessage({
+              type: "columnSummary",
+              resultId,
+              column: msg.column,
+              error: `Column "${msg.column}" is not in the active result.`,
+            });
+            break;
+          }
+          const mySummaryGen = ++this.summaryGen;
+          const isStale = () =>
+            this.disposed ||
+            this.summaryGen !== mySummaryGen ||
+            this.activeResult?.id !== resultId;
+
+          if (this.activeResult.source.kind === "query") {
+            const summary = computeColumnSummaryInMemory(
+              this.activeResult.rows,
+              this.activeResult.columns,
+              col.name,
+              {
+                scope: "query",
+                truncated: this.activeResult.truncated,
+              }
+            );
+            if (!isStale() && summary) {
+              await this.webview.postMessage({
+                type: "columnSummary",
+                resultId,
+                column: col.name,
+                summary,
+              });
+            }
+            break;
+          }
+
+          if (!this.provider) break;
+          try {
+            const summary = await computeTableColumnSummary({
+              provider: this.provider,
+              table: this.activeResult.source.table,
+              column: col.name,
+              columnType: col.type,
+              schemaTables: this.cachedSchema?.tables,
+              filters: this.activeResult.source.filters,
+              isStale,
+            });
+            if (isStale()) break;
+            await this.webview.postMessage({
+              type: "columnSummary",
+              resultId,
+              column: col.name,
+              summary,
+            });
+          } catch (sumErr: unknown) {
+            if (isStale()) break;
+            await this.webview.postMessage({
+              type: "columnSummary",
+              resultId,
+              column: col.name,
+              error:
+                sumErr instanceof Error ? sumErr.message : String(sumErr),
+            });
           }
           break;
         }

@@ -16,6 +16,10 @@ import { createUiChrome, getElements } from "./dom";
 import { createEditor, type EditorController } from "./editor";
 import { createFiltersController, type FiltersController } from "./filters";
 import { createGridController, type GridController } from "./grid";
+import {
+  createInspectorController,
+  type InspectorController,
+} from "./inspector";
 import { createSelectionController } from "./selection";
 import { createSidebarController, type SidebarController } from "./sidebar";
 import {
@@ -62,6 +66,7 @@ const editor: EditorController = createEditor(els.queryEditorEl, {
 let grid!: GridController;
 let sidebar!: SidebarController;
 let filtersCtrl!: FiltersController;
+let inspector!: InspectorController;
 
 function updateResetButtonVisibility(): void {
   const hasAnyTable = Boolean(
@@ -262,6 +267,29 @@ function handleApplyFilterInput(input: {
   applyFilters(nextFilters, label);
 }
 
+function handleApplyFilterBatch(
+  inputs: {
+    id?: string;
+    column: string;
+    op: ColumnFilterOp;
+    value?: string;
+    columnType?: string;
+  }[],
+  label: string
+): void {
+  let nextFilters = getActiveFilters(state.source);
+  for (const input of inputs) {
+    nextFilters = upsertColumnFilter(nextFilters, {
+      id: input.id ?? `f_${nextFilterId++}`,
+      column: input.column,
+      op: input.op,
+      value: input.value,
+      columnType: input.columnType,
+    });
+  }
+  applyFilters(nextFilters, label);
+}
+
 function handleRemoveFilter(id: string): void {
   const current = getActiveFilters(state.source);
   const target = current.find((f) => f.id === id);
@@ -355,6 +383,19 @@ filtersCtrl = createFiltersController({
   onAppendUndoRedoMenu: appendUndoRedoMenu,
 });
 
+inspector = createInspectorController({
+  state,
+  els,
+  bridge,
+  onApplyFilter: handleApplyFilterInput,
+  onApplyFilterBatch: handleApplyFilterBatch,
+  onOpenFilterPopover: (opts) => filtersCtrl.openFilterPopover(opts),
+  onSortColumn: (colName, dir) => grid.applyColumnSort(colName, dir),
+  onToggleVisual: (colName, mode) => grid.toggleColumnVisual(colName, mode),
+  onValueCounts: (colName) => grid.runValueCountsForColumn(colName),
+  onInspectorChanged: () => grid.syncInspectedColumnHeader(),
+});
+
 grid = createGridController({
   state,
   els,
@@ -371,6 +412,7 @@ grid = createGridController({
   onBeforeSort: (colName, nextDir) => {
     recordViewTransition(nextDir ? `sort ${colName}` : "clear sort");
   },
+  onInspectColumn: (colName, tableName) => inspectColumn(colName, tableName),
   onAppendUndoRedoMenu: appendUndoRedoMenu,
 });
 
@@ -381,8 +423,8 @@ sidebar = createSidebarController({
   ui,
   onSelectTable: selectTable,
   onSelectColumn: selectColumn,
-  onShowColumnContextMenu: (pos, colName, colIdx) =>
-    grid.showColumnContextMenu(pos, colName, colIdx),
+  onShowColumnContextMenu: (pos, colName, colIdx, tableName) =>
+    grid.showColumnContextMenu(pos, colName, colIdx, tableName),
 });
 
 const charts = createChartsController({ state, els, bridge });
@@ -398,6 +440,36 @@ const diff = createDiffController({
 // ─── Core orchestration ───
 
 let pendingColumnFocus: { table: string; column: string } | null = null;
+let pendingInspectorColumn: { table: string; column: string } | null = null;
+
+function inspectColumn(colName: string, tableName?: string): void {
+  if (tableName) {
+    const activeTable = getActiveTable(state.source);
+    const contextTable = getContextTable(state.source);
+    const hasCol = state.columns.some((c) => c.name === colName);
+    if (
+      !state.isLoadingResult &&
+      hasCol &&
+      (activeTable === tableName ||
+        (activeTable === null && contextTable === tableName))
+    ) {
+      pendingInspectorColumn = null;
+      if (state.activeView !== "table") {
+        switchView("table");
+      }
+      grid.focusColumn(colName);
+      inspector.openColumn(colName);
+      return;
+    }
+    pendingInspectorColumn = { table: tableName, column: colName };
+    selectTable(tableName, colName);
+    return;
+  }
+  if (state.activeView !== "table") {
+    switchView("table");
+  }
+  inspector.openColumn(colName);
+}
 
 function runQuery(opts?: { skipHistoryRecord?: boolean }): void {
   const selected = editor.getSelectedText().trim();
@@ -412,6 +484,7 @@ function runQuery(opts?: { skipHistoryRecord?: boolean }): void {
     recordViewTransition("run query");
   }
   pendingColumnFocus = null;
+  pendingInspectorColumn = null;
   state.editorDirty = true;
   updateResetButtonVisibility();
   state.pendingTable = null;
@@ -435,6 +508,7 @@ function runExplain(): void {
   if (!sql) return;
   recordViewTransition("explain query");
   pendingColumnFocus = null;
+  pendingInspectorColumn = null;
   state.pendingTable = null;
   state.isLoadingResult = true;
   clearHighlightTarget(state);
@@ -493,14 +567,22 @@ function selectColumn(tableName: string, colName: string): void {
       switchView("table");
     }
     grid.focusColumn(colName);
+    if (state.inspector.open) {
+      inspector.openColumn(colName);
+    }
     return;
   }
+  pendingInspectorColumn = state.inspector.open
+    ? { table: tableName, column: colName }
+    : null;
   selectTable(tableName, colName);
 }
 
 function renderResult(result: QueryResultMsg): void {
   const focusTarget = pendingColumnFocus;
+  const inspectTarget = pendingInspectorColumn;
   pendingColumnFocus = null;
+  pendingInspectorColumn = null;
   state.pendingTable = null;
   state.isLoadingResult = false;
   applyQueryResultToState(state, result);
@@ -568,6 +650,15 @@ function renderResult(result: QueryResultMsg): void {
   }
 
   grid.renderPagination();
+  if (
+    inspectTarget &&
+    result.table === inspectTarget.table &&
+    state.columns.some((c) => c.name === inspectTarget.column)
+  ) {
+    inspector.openColumn(inspectTarget.column);
+  } else {
+    inspector.syncForNewResult();
+  }
 }
 
 function switchView(view: "table" | "chart" | "diff"): void {
@@ -578,6 +669,7 @@ function switchView(view: "table" | "chart" | "diff"): void {
   els.gridWrapper.style.display = view === "table" ? "flex" : "none";
   els.chartPanel.style.display = view === "chart" ? "flex" : "none";
   els.diffPanel.style.display = view === "diff" ? "flex" : "none";
+  inspector.syncVisibilityForActiveView(view);
 
   if (view === "chart") {
     charts.populateChartControls();
@@ -669,6 +761,9 @@ bridge.onMessage((msg: WebviewIncomingMessage) => {
     case "chartData":
       charts.handleChartData(msg);
       break;
+    case "columnSummary":
+      inspector.handleColumnSummary(msg);
+      break;
     case "snapshotSaved":
       diff.handleSnapshotSaved(msg);
       break;
@@ -691,6 +786,7 @@ bridge.onMessage((msg: WebviewIncomingMessage) => {
       break;
     case "queryCancelled":
       pendingColumnFocus = null;
+      pendingInspectorColumn = null;
       state.pendingTable = null;
       state.isLoadingResult = false;
       sidebar.syncSidebarActiveState();
@@ -702,6 +798,7 @@ bridge.onMessage((msg: WebviewIncomingMessage) => {
       break;
     case "error":
       pendingColumnFocus = null;
+      pendingInspectorColumn = null;
       state.pendingTable = null;
       state.isLoadingResult = false;
       sidebar.syncSidebarActiveState();
@@ -831,6 +928,7 @@ els.jsonBtn.addEventListener("click", (e) => {
 });
 els.refreshBtn.addEventListener("click", () => {
   pendingColumnFocus = null;
+  pendingInspectorColumn = null;
   state.pendingTable = null;
   state.isLoadingResult = true;
   ui.showLoading();
@@ -954,6 +1052,8 @@ document.addEventListener("keydown", (e) => {
       selection.clearCellSelection();
     } else if (!hadOverlay && state.highlight) {
       grid.clearHighlight();
+    } else if (!hadOverlay && state.inspector.open) {
+      inspector.close();
     }
   }
 });

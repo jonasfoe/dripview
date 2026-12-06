@@ -215,6 +215,28 @@ export function getViewerHtml(
             <table class="data-grid diff-grid" id="diff-grid"></table>
           </div>
         </div>
+        <div class="inspector-resizer" id="inspector-resizer" style="display:none" title="Drag to resize column inspector (double-click to reset)"></div>
+        <aside class="column-inspector" id="column-inspector" style="display:none" aria-label="Column Summary">
+          <div class="inspector-header">
+            <div class="inspector-title-group">
+              <span class="inspector-col-name" id="inspector-col-name"></span>
+              <span class="inspector-col-type" id="inspector-col-type"></span>
+            </div>
+            <div class="inspector-header-actions">
+              <button type="button" class="icon-btn" id="inspector-copy-name-btn" title="Copy column name" aria-label="Copy column name">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>
+                </svg>
+              </button>
+              <button type="button" class="icon-btn" id="inspector-close-btn" title="Close column inspector (Esc)" aria-label="Close column inspector">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M18 6 6 18"/><path d="m6 6 12 12"/>
+                </svg>
+              </button>
+            </div>
+          </div>
+          <div class="inspector-body" id="inspector-body"></div>
+        </aside>
       </div>
 
       <div class="pagination" id="pagination" style="display:none"></div>

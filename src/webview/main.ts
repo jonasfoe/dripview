@@ -52,6 +52,14 @@ const modKey = isMac ? "Cmd" : "Ctrl";
 let nextFilterId = 1;
 let isRestoringHistory = false;
 let focusEditorAfterResult = false;
+let pendingHistoryTransition: ViewSnapshot | null = null;
+let pendingHistoryOp: {
+  direction: "undo" | "redo";
+  current: ViewSnapshot;
+  notice: string;
+} | null = null;
+let pendingResetEditorDirty = false;
+let pendingRestoreEditor: { sql: string; editorDirty: boolean } | null = null;
 
 const editor: EditorController = createEditor(els.queryEditorEl, {
   onRun: () => runQuery(),
@@ -112,23 +120,21 @@ function recordViewTransition(label: string): void {
   if (isRestoringHistory) return;
   const snap = captureCurrentSnapshot(label);
   if (snap) {
-    pushViewHistory(viewHistory, snap);
+    pendingHistoryTransition = snap;
   }
 }
 
-function restoreViewSnapshot(snap: ViewSnapshot, noticePrefix: string): void {
-  const label = snap.label;
+function restoreViewSnapshot(snap: ViewSnapshot): void {
   pendingColumnFocus = null;
+  pendingInspectorColumn = null;
+  pendingResetEditorDirty = false;
+  pendingRestoreEditor = { sql: snap.sql, editorDirty: snap.editorDirty };
   isRestoringHistory = true;
   try {
-    state.editorDirty = snap.editorDirty;
-    editor.setValue(snap.sql, undefined, { addToHistory: false });
-    updateResetButtonVisibility();
     clearHighlightTarget(state);
     ui.showLoading();
     ui.clearError();
     if (snap.kind === "table" && snap.table) {
-      state.page = 0;
       state.pendingTable = snap.table;
       state.isLoadingResult = true;
       sidebar.syncSidebarActiveState();
@@ -154,27 +160,36 @@ function restoreViewSnapshot(snap: ViewSnapshot, noticePrefix: string): void {
         skipHistory: true,
       });
     }
-    ui.showStatusNotice(`${noticePrefix} ${label}`);
   } finally {
     isRestoringHistory = false;
   }
 }
 
 function undoView(): boolean {
+  const top = viewHistory.undoStack[viewHistory.undoStack.length - 1];
   const cur = captureCurrentSnapshot("Undo");
-  if (!cur) return false;
-  const target = popViewUndo(viewHistory, cur);
-  if (!target) return false;
-  restoreViewSnapshot(target, "Undid");
+  if (!top || !cur) return false;
+  pendingHistoryTransition = null;
+  pendingHistoryOp = {
+    direction: "undo",
+    current: cur,
+    notice: `Undid ${top.label}`,
+  };
+  restoreViewSnapshot(top);
   return true;
 }
 
 function redoView(): boolean {
+  const top = viewHistory.redoStack[viewHistory.redoStack.length - 1];
   const cur = captureCurrentSnapshot("Redo");
-  if (!cur) return false;
-  const target = popViewRedo(viewHistory, cur);
-  if (!target) return false;
-  restoreViewSnapshot(target, "Redid");
+  if (!top || !cur) return false;
+  pendingHistoryTransition = null;
+  pendingHistoryOp = {
+    direction: "redo",
+    current: cur,
+    notice: `Redid ${top.label}`,
+  };
+  restoreViewSnapshot(top);
   return true;
 }
 
@@ -205,28 +220,12 @@ function appendUndoRedoMenu(menu: HTMLElement): void {
 function applyFilters(nextFilters: ColumnFilter[], label: string): void {
   if (state.source.kind === "empty") return;
   recordViewTransition(label);
-  state.page = 0;
   clearHighlightTarget(state);
   ui.showLoading();
   ui.clearError();
 
   if (state.source.kind === "table") {
-    state.source.filters = nextFilters;
-    if (!state.editorDirty) {
-      editor.setValue(
-        buildMirroredTableSql(
-          state.source.table,
-          state.schemaTables,
-          nextFilters,
-          state.source.sortColumn,
-          state.source.sortDir
-        ),
-        undefined,
-        { addToHistory: false }
-      );
-    }
-    filtersCtrl.renderFilterBar();
-    updateResetButtonVisibility();
+    state.isLoadingResult = true;
     bridge.postMessage({
       type: "selectTable",
       table: state.source.table,
@@ -237,6 +236,7 @@ function applyFilters(nextFilters: ColumnFilter[], label: string): void {
       filters: nextFilters,
     });
   } else if (state.source.resultId !== null) {
+    state.isLoadingResult = true;
     bridge.postMessage({
       type: "filterQueryResult",
       resultId: state.source.resultId,
@@ -350,7 +350,7 @@ function resetToDefaultTable(): void {
   if (!targetTable) return;
   if (isDefaultTableView(state, editor.getValue())) return;
   recordViewTransition("reset query");
-  state.editorDirty = false;
+  pendingResetEditorDirty = true;
   selectTable(targetTable, undefined, { skipHistory: true });
 }
 
@@ -529,18 +529,9 @@ function selectTable(
     recordViewTransition(`switch to ${name}`);
   }
   pendingColumnFocus = focusCol ? { table: name, column: focusCol } : null;
-  state.page = 0;
   state.pendingTable = name;
   state.isLoadingResult = true;
   clearHighlightTarget(state);
-  if (!state.editorDirty) {
-    editor.setValue(
-      buildMirroredTableSql(name, state.schemaTables, [], null, "ASC"),
-      undefined,
-      { addToHistory: false }
-    );
-  }
-  updateResetButtonVisibility();
   ui.showLoading();
   ui.clearError();
   sidebar.syncSidebarActiveState();
@@ -581,10 +572,31 @@ function selectColumn(tableName: string, colName: string): void {
 function renderResult(result: QueryResultMsg): void {
   const focusTarget = pendingColumnFocus;
   const inspectTarget = pendingInspectorColumn;
+  const historyOp = pendingHistoryOp;
+  const historyTransition = pendingHistoryTransition;
+  const restoreEditor = pendingRestoreEditor;
+  const resetEditorDirty = pendingResetEditorDirty;
   pendingColumnFocus = null;
   pendingInspectorColumn = null;
+  pendingHistoryOp = null;
+  pendingHistoryTransition = null;
+  pendingRestoreEditor = null;
+  pendingResetEditorDirty = false;
   state.pendingTable = null;
   state.isLoadingResult = false;
+
+  let historyNotice: string | null = null;
+  if (historyOp) {
+    if (historyOp.direction === "undo") {
+      popViewUndo(viewHistory, historyOp.current);
+    } else {
+      popViewRedo(viewHistory, historyOp.current);
+    }
+    historyNotice = historyOp.notice;
+  } else if (historyTransition) {
+    pushViewHistory(viewHistory, historyTransition);
+  }
+
   applyQueryResultToState(state, result);
   if (
     focusTarget &&
@@ -602,14 +614,47 @@ function renderResult(result: QueryResultMsg): void {
   }
   sidebar.syncSidebarActiveState();
 
-  if (result.executedSql) {
+  if (restoreEditor) {
+    state.editorDirty = restoreEditor.editorDirty;
+    editor.setValue(restoreEditor.sql, undefined, { addToHistory: false });
+  } else if (resetEditorDirty) {
+    state.editorDirty = false;
+    if (state.source.kind === "table") {
+      editor.setValue(
+        buildMirroredTableSql(
+          state.source.table,
+          state.schemaTables,
+          state.source.filters,
+          state.source.sortColumn,
+          state.source.sortDir
+        ),
+        undefined,
+        { addToHistory: false }
+      );
+    }
+  } else if (result.executedSql) {
     editor.setValue(result.executedSql, undefined, { addToHistory: false });
     state.editorDirty = !result.table;
+  } else if (state.source.kind === "table" && !state.editorDirty) {
+    editor.setValue(
+      buildMirroredTableSql(
+        state.source.table,
+        state.schemaTables,
+        state.source.filters,
+        state.source.sortColumn,
+        state.source.sortDir
+      ),
+      undefined,
+      { addToHistory: false }
+    );
   }
 
   filtersCtrl.renderFilterBar();
   updateResetButtonVisibility();
   grid.renderStatusBar();
+  if (historyNotice) {
+    ui.showStatusNotice(historyNotice);
+  }
 
   if (focusEditorAfterResult) {
     focusEditorAfterResult = false;
@@ -787,6 +832,10 @@ bridge.onMessage((msg: WebviewIncomingMessage) => {
     case "queryCancelled":
       pendingColumnFocus = null;
       pendingInspectorColumn = null;
+      pendingHistoryOp = null;
+      pendingHistoryTransition = null;
+      pendingRestoreEditor = null;
+      pendingResetEditorDirty = false;
       state.pendingTable = null;
       state.isLoadingResult = false;
       sidebar.syncSidebarActiveState();
@@ -799,6 +848,10 @@ bridge.onMessage((msg: WebviewIncomingMessage) => {
     case "error":
       pendingColumnFocus = null;
       pendingInspectorColumn = null;
+      pendingHistoryOp = null;
+      pendingHistoryTransition = null;
+      pendingRestoreEditor = null;
+      pendingResetEditorDirty = false;
       state.pendingTable = null;
       state.isLoadingResult = false;
       sidebar.syncSidebarActiveState();

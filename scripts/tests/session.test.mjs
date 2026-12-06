@@ -1514,11 +1514,31 @@ describe("DripViewSession host behavior and single-source-of-truth", () => {
       assert.equal(filteredSumMsg.summary.min, "50");
       assert.equal(filteredSumMsg.summary.max, "100");
 
+      // Failing filtered selectTable emits error and preserves prior active result state
+      await dispatch({
+        type: "selectTable",
+        table: "data",
+        page: 0,
+        filters: [{ id: "f_bad", column: "val", op: "eq", value: "not_a_number", columnType: "INTEGER" }],
+      });
+      const badFilterMsg = postedMessages[postedMessages.length - 1];
+      assert.equal(badFilterMsg.type, "error");
+      const beforePreserveRefresh = postedMessages.length;
+      await dispatch({ type: "refresh" });
+      const preservedAfterErr = postedMessages
+        .slice(beforePreserveRefresh)
+        .find((m) => m.type === "queryResult");
+      assert.ok(preservedAfterErr);
+      assert.equal(preservedAfterErr.totalRows, 6);
+      assert.deepEqual(preservedAfterErr.filters, [
+        { id: "f1", column: "val", op: "gte", value: "50", columnType: "INTEGER" },
+      ]);
+
       // Missing column returns clean error message
       await dispatch({
         type: "getColumnSummary",
         column: "does_not_exist",
-        resultId: filteredRes.resultId,
+        resultId: preservedAfterErr.resultId,
       });
       const missingMsg = postedMessages[postedMessages.length - 1];
       assert.equal(missingMsg.type, "columnSummary");

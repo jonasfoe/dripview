@@ -15,7 +15,6 @@ import type { SelectionController } from "./selection";
 import {
   VIRTUAL_ROW_HEIGHT,
   VIRTUAL_THRESHOLD,
-  buildMirroredTableSql,
   buildQueryFromClause,
   canExportSource,
   canSortSource,
@@ -237,26 +236,11 @@ export function createGridController(deps: {
     onBeforeSort(colName, nextDir);
     const sortColumn = nextDir ? colName : null;
     const sortDir: SortDir = nextDir ?? "ASC";
-    state.source.sortColumn = sortColumn;
-    state.source.sortDir = sortDir;
-    state.page = 0;
     clearHighlightTarget(state);
     ui.showLoading();
 
     if (state.source.kind === "table") {
-      if (!state.editorDirty) {
-        editor.setValue(
-          buildMirroredTableSql(
-            state.source.table,
-            state.schemaTables,
-            state.source.filters,
-            sortColumn,
-            sortDir
-          ),
-          undefined,
-          { addToHistory: false }
-        );
-      }
+      state.isLoadingResult = true;
       bridge.postMessage({
         type: "selectTable",
         table: state.source.table,
@@ -1394,16 +1378,15 @@ export function createGridController(deps: {
         });
         return;
       }
-      state.page = targetPage;
-      state.pageSize = targetSize;
       clearHighlightTarget(state);
       ui.showLoading();
       if (state.source.kind === "table") {
+        state.isLoadingResult = true;
         bridge.postMessage({
           type: "selectTable",
           table: state.source.table,
-          page: state.page,
-          pageSize: state.pageSize,
+          page: targetPage,
+          pageSize: targetSize,
           sortColumn: state.source.sortColumn,
           sortDir: state.source.sortDir,
           filters: state.source.filters,
@@ -1412,8 +1395,8 @@ export function createGridController(deps: {
         bridge.postMessage({
           type: "getQueryPage",
           resultId: state.source.resultId,
-          page: state.page,
-          pageSize: state.pageSize,
+          page: targetPage,
+          pageSize: targetSize,
         });
       }
     };
@@ -1439,7 +1422,6 @@ export function createGridController(deps: {
     pageSizeSelect?.addEventListener("change", () => {
       const nextSize = parseInt(pageSizeSelect.value, 10);
       if (!Number.isFinite(nextSize) || nextSize <= 0) return;
-      state.pageSize = nextSize;
       requestPage(0, nextSize);
     });
 

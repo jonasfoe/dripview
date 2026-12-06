@@ -1,10 +1,17 @@
 import assert from "node:assert/strict";
-import { copyFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { after, before, describe, it } from "node:test";
 import { gzipSync } from "node:zlib";
 import { DuckDBInstance } from "@duckdb/node-api";
-import { REPO_ROOT, loadTestEnv, writeMinimalXlsx, writeStoredZip } from "./harness.mjs";
+import {
+  REPO_ROOT,
+  loadTestEnv,
+  writeDimensionedXlsx,
+  writeMinimalXlsx,
+  writeStoredZip,
+} from "./harness.mjs";
 
 let env;
 
@@ -289,27 +296,49 @@ describe("DripView format engines and DuckDBProvider", () => {
     }
   });
 
-  it("queries Chinook SQLite when fixture and sqlite extension are available", async (t) => {
+  it("queries generated SQLite database when sqlite extension is available", async (t) => {
     const { DuckDBProvider } = env.exports;
-    const chinookSqlite = join(
-      REPO_ROOT,
-      "..",
-      "testdata",
-      "chinook",
-      "chinook.sqlite"
-    );
-    if (!existsSync(chinookSqlite)) {
-      t.skip("external ../testdata/chinook/chinook.sqlite not present");
-      return;
+    const sampleSqlite = join(env.workDir, "sample.sqlite");
+    const db = new DatabaseSync(sampleSqlite);
+    try {
+      db.exec(`
+        CREATE TABLE Customer (
+          CustomerId INTEGER PRIMARY KEY,
+          FirstName TEXT NOT NULL,
+          Country TEXT NOT NULL
+        );
+        CREATE TABLE Invoice (
+          InvoiceId INTEGER PRIMARY KEY,
+          CustomerId INTEGER NOT NULL,
+          Total REAL NOT NULL
+        );
+        INSERT INTO Customer VALUES
+          (1, 'Luis', 'Brazil'),
+          (2, 'Leonie', 'Germany'),
+          (3, 'Francois', 'Canada'),
+          (36, 'Hannah', 'Germany'),
+          (38, 'Niklas', 'Germany');
+        INSERT INTO Invoice VALUES
+          (29, 36, 1.98),
+          (30, 36, 3.96),
+          (31, 1, 5.94);
+      `);
+    } finally {
+      db.close();
     }
-    const sqliteProvider = new DuckDBProvider(chinookSqlite);
+
+    const sqliteProvider = new DuckDBProvider(sampleSqlite);
     try {
       await sqliteProvider.connect();
       const schema = await sqliteProvider.getSchema();
       const cust = schema.tables.find((tbl) => tbl.name === "Customer");
-      assert.ok(cust && cust.rowCount === 59);
+      assert.ok(cust && cust.rowCount === 5);
       const rows = await sqliteProvider.getTableData("Customer", 0);
-      assert.ok(rows.rows.length > 0);
+      assert.equal(rows.rows.length, 5);
+      const hannah = await sqliteProvider.runQuery(
+        'SELECT "FirstName" FROM "Customer" WHERE "CustomerId" = 36'
+      );
+      assert.equal(hannah.rows[0][0], "Hannah");
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (msg.includes("Failed to load DuckDB 'sqlite' extension")) {
@@ -322,7 +351,7 @@ describe("DripView format engines and DuckDBProvider", () => {
     }
   });
 
-  it("queries synthetic and Chinook XLSX workbooks when excel extension is available", async (t) => {
+  it("queries synthetic (with and without dimension tags) XLSX workbooks when excel extension is available", async (t) => {
     const { DuckDBProvider, readXlsxSheetNames } = env.exports;
     const synthXlsx = join(env.workDir, "synthetic.xlsx");
     writeMinimalXlsx(synthXlsx);
@@ -349,69 +378,48 @@ describe("DripView format engines and DuckDBProvider", () => {
       synthXlsxProvider.dispose();
     }
 
-    const chinookXlsx = join(
-      REPO_ROOT,
-      "..",
-      "testdata",
-      "chinook",
-      "chinook.xlsx"
-    );
-    if (existsSync(chinookXlsx)) {
-      const sheets = readXlsxSheetNames(chinookXlsx);
+    const dimXlsx = join(env.workDir, "dimensioned.xlsx");
+    writeDimensionedXlsx(dimXlsx);
+    const sheets = readXlsxSheetNames(dimXlsx);
+    assert.deepEqual(sheets, ["Artist", "Customer", "Invoice"]);
+
+    const xlsxProvider = new DuckDBProvider(dimXlsx);
+    try {
+      await xlsxProvider.connect();
+      const schema = await xlsxProvider.getSchema();
+      assert.equal(schema.tables.length, 3);
       assert.ok(
-        sheets.includes("Artist") &&
-          sheets.includes("Customer") &&
-          sheets.length === 11
+        schema.tables.every(
+          (tbl) =>
+            tbl.rowCount > 0 &&
+            tbl.rowCountEstimated === true &&
+            tbl.columns.length === 0
+        )
       );
-      const xlsxProvider = new DuckDBProvider(chinookXlsx);
-      try {
-        await xlsxProvider.connect();
-        const schema = await xlsxProvider.getSchema();
-        assert.equal(schema.tables.length, 11);
-        assert.ok(
-          schema.tables.every(
-            (tbl) =>
-              tbl.rowCount > 0 &&
-              tbl.rowCountEstimated === true &&
-              tbl.columns.length === 0
-          )
-        );
-        assert.equal(
-          schema.tables.find((tbl) => tbl.name === "Artist")?.rowCount,
-          275
-        );
-        assert.equal(
-          schema.tables.find((tbl) => tbl.name === "PlaylistTrack")?.rowCount,
-          8715
-        );
-        assert.equal(
-          schema.tables.find((tbl) => tbl.name === "Track")?.rowCount,
-          3503
-        );
-        const invoiceData = await xlsxProvider.getTableData("Invoice", 0);
-        assert.ok(
-          invoiceData.totalRows === 412 && invoiceData.rows.length > 0
-        );
-        const refreshedSchema = await xlsxProvider.getSchema();
-        const invEntry = refreshedSchema.tables.find(
-          (tbl) => tbl.name === "Invoice"
-        );
-        assert.ok(
-          invEntry &&
-            invEntry.rowCount === 412 &&
-            !invEntry.rowCountEstimated &&
-            invEntry.columns.length > 0
-        );
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        if (msg.includes("Failed to load DuckDB 'excel' extension")) {
-          t.skip(`chinook excel extension unavailable offline: ${msg}`);
-          return;
-        }
-        throw err;
-      } finally {
-        xlsxProvider.dispose();
+      assert.equal(schema.tables.find((tbl) => tbl.name === "Artist")?.rowCount, 3);
+      assert.equal(schema.tables.find((tbl) => tbl.name === "Customer")?.rowCount, 5);
+      assert.equal(schema.tables.find((tbl) => tbl.name === "Invoice")?.rowCount, 4);
+
+      const invoiceData = await xlsxProvider.getTableData("Invoice", 0);
+      assert.ok(invoiceData.totalRows === 4 && invoiceData.rows.length === 4);
+
+      const refreshedSchema = await xlsxProvider.getSchema();
+      const invEntry = refreshedSchema.tables.find((tbl) => tbl.name === "Invoice");
+      assert.ok(
+        invEntry &&
+          invEntry.rowCount === 4 &&
+          !invEntry.rowCountEstimated &&
+          invEntry.columns.length === 3
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes("Failed to load DuckDB 'excel' extension")) {
+        t.skip(`dimensioned excel extension unavailable offline: ${msg}`);
+        return;
       }
+      throw err;
+    } finally {
+      xlsxProvider.dispose();
     }
   });
 

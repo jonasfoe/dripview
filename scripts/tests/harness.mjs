@@ -122,6 +122,82 @@ export function writeMinimalXlsx(outPath, opts = {}) {
   writeStoredZip(outPath, files);
 }
 
+export function writeDimensionedXlsx(outPath) {
+  const buildSheet = (headers, rows) => {
+    const colLetter = (idx) => String.fromCharCode(65 + idx);
+    const totalRows = rows.length + 1;
+    const dimRef = `A1:${colLetter(headers.length - 1)}${totalRows}`;
+    const makeCell = (ref, val) =>
+      typeof val === "number"
+        ? `<c r="${ref}"><v>${val}</v></c>`
+        : `<c r="${ref}" t="inlineStr"><is><t>${val}</t></is></c>`;
+
+    const headerCells = headers.map((h, i) => makeCell(`${colLetter(i)}1`, h)).join("");
+    const dataRows = rows
+      .map((row, rIdx) => {
+        const rNum = rIdx + 2;
+        const cells = row.map((v, cIdx) => makeCell(`${colLetter(cIdx)}${rNum}`, v)).join("");
+        return `<row r="${rNum}">${cells}</row>`;
+      })
+      .join("");
+
+    return (
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+      `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">` +
+      `<dimension ref="${dimRef}"/>` +
+      `<sheetData><row r="1">${headerCells}</row>${dataRows}</sheetData></worksheet>`
+    );
+  };
+
+  const files = [
+    [
+      "[Content_Types].xml",
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-officedocument.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/worksheets/sheet3.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>',
+    ],
+    [
+      "_rels/.rels",
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>',
+    ],
+    [
+      "xl/workbook.xml",
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Artist" sheetId="1" r:id="rId1"/><sheet name="Customer" sheetId="2" r:id="rId2"/><sheet name="Invoice" sheetId="3" r:id="rId3"/></sheets></workbook>',
+    ],
+    [
+      "xl/_rels/workbook.xml.rels",
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/><Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet3.xml"/></Relationships>',
+    ],
+    [
+      "xl/worksheets/sheet1.xml",
+      buildSheet(["ArtistId", "Name"], [
+        [1, "AC/DC"],
+        [2, "Accept"],
+        [74, "Faith No More"],
+      ]),
+    ],
+    [
+      "xl/worksheets/sheet2.xml",
+      buildSheet(["CustomerId", "FirstName", "Country"], [
+        [1, "Luis", "Brazil"],
+        [2, "Leonie", "Germany"],
+        [3, "Francois", "Canada"],
+        [36, "Hannah", "Germany"],
+        [38, "Niklas", "Germany"],
+      ]),
+    ],
+    [
+      "xl/worksheets/sheet3.xml",
+      buildSheet(["InvoiceId", "CustomerId", "Total"], [
+        [29, 36, 1.98],
+        [30, 36, 3.96],
+        [31, 1, 5.94],
+        [32, 2, 8.91],
+      ]),
+    ],
+  ];
+
+  writeStoredZip(outPath, files);
+}
+
 export class MockLanguageModelTextPart {
   constructor(value) {
     this.value = value;

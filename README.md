@@ -95,6 +95,14 @@ npm run build
 npm run smoke-test
 ```
 
+To run the live MySQL 8.4, MariaDB 11, and PostgreSQL 16 DuckDB `ATTACH` integration tests locally with Docker:
+
+```bash
+docker compose -f test/compose.yml up -d --wait
+npm run test:integration
+docker compose -f test/compose.yml down
+```
+
 ## Package
 
 ```bash

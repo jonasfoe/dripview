@@ -8,6 +8,7 @@ const suites = [
   "formats.test.mjs",
   "ai.test.mjs",
   "session.test.mjs",
+  "tls.test.mjs",
 ].map((file) => join(testsDir, file));
 
 try {

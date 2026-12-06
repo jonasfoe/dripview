@@ -1,9 +1,12 @@
 import {
   DEFAULT_VIEWER_SETTINGS,
   PAGE_SIZE,
+  buildWhereClauseSql,
+  filtersEqual,
   getColumnTypeFamily,
   normalizeSqlForCopy,
   type CellRange,
+  type ColumnFilter,
   type ColumnInfo,
   type HighlightSearch,
   type QueryResultMsg,
@@ -20,6 +23,7 @@ export type ViewSource =
       resultId: number | null;
       sortColumn: string | null;
       sortDir: SortDir;
+      filters: ColumnFilter[];
       activeSql: string | null;
       canExport: boolean;
       truncated: boolean;
@@ -30,6 +34,7 @@ export type ViewSource =
       contextTable: string | null;
       sortColumn: string | null;
       sortDir: SortDir;
+      filters: ColumnFilter[];
       activeSql: string | null;
       canExport: boolean;
       truncated: boolean;
@@ -47,7 +52,7 @@ export interface PendingCellRequest {
   row: number;
   col: number;
   columnName: string;
-  action: "preview" | "copy" | "copyPair" | "search";
+  action: "preview" | "copy" | "copyPair" | "search" | "filterEq" | "filterNeq";
 }
 
 export interface DiffPageState {
@@ -215,6 +220,11 @@ export function getSortState(source: ViewSource): {
   return { sortColumn: source.sortColumn, sortDir: source.sortDir };
 }
 
+export function getActiveFilters(source: ViewSource): ColumnFilter[] {
+  if (source.kind === "empty") return [];
+  return source.filters;
+}
+
 export function canSortSource(source: ViewSource): boolean {
   if (source.kind === "table") return true;
   if (source.kind === "query") return source.resultId !== null;
@@ -238,7 +248,13 @@ export function getChartDataKey(source: ViewSource): string {
   const resultId = getResultId(source);
   const table = getActiveTable(source);
   const { sortColumn, sortDir } = getSortState(source);
-  return `${resultId ?? ""}|${table ?? ""}|${sortColumn ?? ""}|${sortDir}`;
+  const filters = getActiveFilters(source);
+  const base = `${resultId ?? ""}|${table ?? ""}|${sortColumn ?? ""}|${sortDir}`;
+  if (filters.length === 0) return base;
+  const fKey = filters
+    .map((f) => `${f.column}:${f.op}:${f.value ?? ""}`)
+    .join(",");
+  return `${base}|${fKey}`;
 }
 
 export function clearHighlightTarget(state: ViewerState): void {
@@ -306,6 +322,8 @@ export function applyQueryResultToState(
   const nextTruncated = Boolean(result.truncated);
   const nextResultId = result.resultId ?? null;
 
+  const nextFilters = result.filters ? result.filters.map((f) => ({ ...f })) : [];
+
   if (result.table) {
     state.source = {
       kind: "table",
@@ -313,6 +331,7 @@ export function applyQueryResultToState(
       resultId: nextResultId,
       sortColumn: nextSortColumn,
       sortDir: nextSortDir,
+      filters: nextFilters,
       activeSql: nextActiveSql,
       canExport: nextCanExport,
       truncated: nextTruncated,
@@ -324,6 +343,7 @@ export function applyQueryResultToState(
       contextTable: result.contextTable ?? null,
       sortColumn: nextSortColumn,
       sortDir: nextSortDir,
+      filters: nextFilters,
       activeSql: nextActiveSql,
       canExport: nextCanExport,
       truncated: nextTruncated,
@@ -372,12 +392,50 @@ export function quoteTableSql(
   return quoteIdentSql(entry?.tableName ?? name);
 }
 
+export function buildMirroredTableSql(
+  table: string,
+  schemaTables: readonly SchemaTable[],
+  filters: readonly ColumnFilter[] = [],
+  sortColumn: string | null = null,
+  sortDir: SortDir = "ASC"
+): string {
+  const quoted = quoteTableSql(table, schemaTables);
+  const parts = [`SELECT * FROM ${quoted}`];
+  const whereSql = buildWhereClauseSql(filters);
+  if (whereSql) {
+    parts.push(whereSql);
+  }
+  if (sortColumn) {
+    const dir: SortDir = sortDir === "DESC" ? "DESC" : "ASC";
+    parts.push(`ORDER BY ${quoteIdentSql(sortColumn)} ${dir}`);
+  }
+  return parts.join("\n");
+}
+
+export function isDefaultTableView(
+  state: ViewerState,
+  editorText: string
+): boolean {
+  if (state.source.kind !== "table") return false;
+  if (
+    state.editorDirty ||
+    state.source.filters.length > 0 ||
+    state.source.sortColumn !== null
+  ) {
+    return false;
+  }
+  const expected = `SELECT * FROM ${quoteTableSql(state.source.table, state.schemaTables)}`;
+  return editorText.trim() === expected;
+}
+
 export function buildQueryFromClause(
   source: ViewSource,
   schemaTables: readonly SchemaTable[]
 ): string | null {
   if (source.kind === "table") {
-    return quoteTableSql(source.table, schemaTables);
+    const quoted = quoteTableSql(source.table, schemaTables);
+    const whereSql = buildWhereClauseSql(source.filters);
+    return whereSql ? `${quoted}\n${whereSql}` : quoted;
   }
   if (source.kind !== "query" || !source.activeSql) {
     return null;
@@ -390,7 +448,106 @@ export function buildQueryFromClause(
   if (!/^(?:SELECT|WITH|FROM|VALUES|TABLE)\b/i.test(stripped)) {
     return null;
   }
-  return `(\n${clean}\n) AS _q`;
+  const whereSql = buildWhereClauseSql(source.filters);
+  return whereSql ? `(\n${clean}\n) AS _q\n${whereSql}` : `(\n${clean}\n) AS _q`;
+}
+
+export interface ViewSnapshot {
+  label: string;
+  kind: "table" | "query";
+  table: string | null;
+  filters: ColumnFilter[];
+  sortColumn: string | null;
+  sortDir: SortDir;
+  sql: string;
+  editorDirty: boolean;
+  baseSql: string | null;
+}
+
+export interface ViewHistoryState {
+  undoStack: ViewSnapshot[];
+  redoStack: ViewSnapshot[];
+  maxEntries: number;
+}
+
+export function createViewHistory(maxEntries = 50): ViewHistoryState {
+  return {
+    undoStack: [],
+    redoStack: [],
+    maxEntries,
+  };
+}
+
+function cloneViewSnapshot(snap: ViewSnapshot): ViewSnapshot {
+  return {
+    ...snap,
+    filters: snap.filters.map((f) => ({ ...f })),
+  };
+}
+
+export function viewSnapshotsEqual(a: ViewSnapshot, b: ViewSnapshot): boolean {
+  return (
+    a.kind === b.kind &&
+    a.table === b.table &&
+    a.sortColumn === b.sortColumn &&
+    a.sortDir === b.sortDir &&
+    a.sql === b.sql &&
+    a.editorDirty === b.editorDirty &&
+    a.baseSql === b.baseSql &&
+    filtersEqual(a.filters, b.filters)
+  );
+}
+
+export function pushViewHistory(
+  history: ViewHistoryState,
+  snapshot: ViewSnapshot
+): void {
+  const cloned = cloneViewSnapshot(snapshot);
+  const top = history.undoStack[history.undoStack.length - 1];
+  if (top && viewSnapshotsEqual(top, cloned)) {
+    return;
+  }
+  history.undoStack.push(cloned);
+  if (history.undoStack.length > history.maxEntries) {
+    history.undoStack.shift();
+  }
+  history.redoStack = [];
+}
+
+export function popViewUndo(
+  history: ViewHistoryState,
+  current: ViewSnapshot
+): ViewSnapshot | null {
+  const target = history.undoStack.pop();
+  if (!target) return null;
+  history.redoStack.push(
+    cloneViewSnapshot({
+      ...current,
+      label: target.label,
+    })
+  );
+  if (history.redoStack.length > history.maxEntries) {
+    history.redoStack.shift();
+  }
+  return cloneViewSnapshot(target);
+}
+
+export function popViewRedo(
+  history: ViewHistoryState,
+  current: ViewSnapshot
+): ViewSnapshot | null {
+  const target = history.redoStack.pop();
+  if (!target) return null;
+  history.undoStack.push(
+    cloneViewSnapshot({
+      ...current,
+      label: target.label,
+    })
+  );
+  if (history.undoStack.length > history.maxEntries) {
+    history.undoStack.shift();
+  }
+  return cloneViewSnapshot(target);
 }
 
 export function getCellClass(

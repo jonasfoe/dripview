@@ -1428,4 +1428,337 @@ describe("DripView pure unit tests", () => {
       autoCollapsed
     );
   });
+
+  it("builds dialect-aware filter SQL, smartly upserts filters, and matches rows in memory", () => {
+    const {
+      buildFilterPredicateSql,
+      buildWhereClauseSql,
+      upsertColumnFilter,
+      removeColumnFilter,
+      removeColumnFiltersForColumn,
+      formatFilterChipLabel,
+      filterRowsByColumnFilters,
+    } = env.exports;
+
+    // DuckDB / Postgres / MySQL SQL predicates
+    assert.equal(
+      buildFilterPredicateSql({
+        id: "1",
+        column: 'user"name',
+        op: "eq",
+        value: "O'Brien",
+        columnType: "VARCHAR",
+      }),
+      '"user""name" = \'O\'\'Brien\''
+    );
+    assert.equal(
+      buildFilterPredicateSql(
+        {
+          id: "2",
+          column: "score",
+          op: "gte",
+          value: "42.5",
+          columnType: "DOUBLE",
+        },
+        { dialect: "postgres" }
+      ),
+      '"score" >= 42.5'
+    );
+    assert.equal(
+      buildFilterPredicateSql(
+        {
+          id: "3",
+          column: "active",
+          op: "eq",
+          value: "true",
+          columnType: "BOOLEAN",
+        },
+        { dialect: "duckdb" }
+      ),
+      '"active" = TRUE'
+    );
+    assert.equal(
+      buildFilterPredicateSql(
+        {
+          id: "4",
+          column: "note",
+          op: "contains",
+          value: "50%_\\x",
+          columnType: "VARCHAR",
+        },
+        { dialect: "duckdb" }
+      ),
+      `CAST("note" AS VARCHAR) ILIKE '%50\\%\\_\\\\x%' ESCAPE '\\'`
+    );
+    assert.equal(
+      buildFilterPredicateSql(
+        {
+          id: "5",
+          column: "note`col",
+          op: "contains",
+          value: "abc",
+          columnType: "TEXT",
+        },
+        { dialect: "mysql" }
+      ),
+      "LOWER(CAST(`note``col` AS CHAR)) LIKE LOWER('%abc%') ESCAPE '\\\\'"
+    );
+    assert.equal(
+      buildWhereClauseSql([
+        { id: "a", column: "flag", op: "is_not_null" },
+        { id: "b", column: "age", op: "lt", value: "30", columnType: "INTEGER" },
+      ]),
+      'WHERE "flag" IS NOT NULL AND "age" < 30'
+    );
+    assert.equal(buildWhereClauseSql([]), "");
+
+    // Smart upsert rules
+    let list = upsertColumnFilter([], {
+      id: "f1",
+      column: "flag",
+      op: "is_null",
+    });
+    list = upsertColumnFilter(list, {
+      id: "f2",
+      column: "flag",
+      op: "eq",
+      value: "2",
+      columnType: "VARCHAR",
+    });
+    assert.deepEqual(list.map((f) => [f.id, f.op, f.value]), [
+      ["f2", "eq", "2"],
+    ]);
+
+    list = upsertColumnFilter(list, {
+      id: "f3",
+      column: "flag",
+      op: "is_null",
+    });
+    assert.deepEqual(list.map((f) => [f.id, f.op]), [["f3", "is_null"]]);
+
+    let range = upsertColumnFilter([], {
+      id: "r1",
+      column: "age",
+      op: "gte",
+      value: "18",
+      columnType: "INTEGER",
+    });
+    range = upsertColumnFilter(range, {
+      id: "r2",
+      column: "age",
+      op: "lte",
+      value: "65",
+      columnType: "INTEGER",
+    });
+    assert.equal(range.length, 2);
+
+    range = upsertColumnFilter(range, {
+      id: "r1",
+      column: "age",
+      op: "gt",
+      value: "21",
+      columnType: "INTEGER",
+    });
+    assert.equal(range[0].op, "gt");
+    assert.equal(range[0].value, "21");
+
+    const neqs = upsertColumnFilter(
+      [{ id: "n1", column: "c", op: "neq", value: "a" }],
+      { id: "n2", column: "c", op: "neq", value: "b" }
+    );
+    assert.equal(neqs.length, 2);
+    assert.equal(removeColumnFilter(neqs, "n1").length, 1);
+    assert.equal(removeColumnFiltersForColumn(neqs, "c").length, 0);
+
+    // Chip labels
+    assert.deepEqual(
+      formatFilterChipLabel({
+        id: "1",
+        column: "longcol",
+        op: "eq",
+        value: "12345678901234567890123456",
+        columnType: "VARCHAR",
+      }),
+      {
+        text: "longcol = '123456789012345678901234…'",
+        title: "longcol = '12345678901234567890123456'",
+      }
+    );
+
+    // In-memory filter matching
+    const cols = [
+      { name: "id", type: "INTEGER" },
+      { name: "name", type: "VARCHAR" },
+    ];
+    const rows = [
+      [1, "Alice"],
+      [2, null],
+      [10, "Bob"],
+    ];
+    assert.deepEqual(
+      filterRowsByColumnFilters(rows, cols, [
+        { id: "1", column: "id", op: "gt", value: "2", columnType: "INTEGER" },
+      ]),
+      [[10, "Bob"]]
+    );
+    assert.deepEqual(
+      filterRowsByColumnFilters(rows, cols, [
+        { id: "2", column: "name", op: "is_null" },
+      ]),
+      [[2, null]]
+    );
+    assert.deepEqual(
+      filterRowsByColumnFilters(rows, cols, [
+        { id: "3", column: "name", op: "contains", value: "LIC" },
+      ]),
+      [[1, "Alice"]]
+    );
+  });
+
+  it("derives wrapped filter+sort SQL without nesting and manages mirrored SQL, reset check, and view undo/redo", () => {
+    const { buildWrappedQuerySql, deriveActiveResultSql } =
+      env.exports.resultState;
+    const {
+      createInitialState,
+      applyQueryResultToState,
+      buildMirroredTableSql,
+      isDefaultTableView,
+      createViewHistory,
+      pushViewHistory,
+      popViewUndo,
+      popViewRedo,
+    } = env.exports.webviewState;
+
+    const schema = [{ name: "data", rowCount: 10, columns: [] }];
+    const filters = [{ id: "f1", column: "status", op: "eq", value: "open" }];
+
+    assert.equal(
+      buildWrappedQuerySql("SELECT * FROM data;", {
+        filters,
+        sortColumn: "id",
+        sortDir: "DESC",
+      }),
+      'SELECT * FROM (\nSELECT * FROM data\n) AS _q\nWHERE "status" = \'open\'\nORDER BY "id" DESC'
+    );
+    assert.equal(
+      buildWrappedQuerySql("SELECT * FROM data;", {}),
+      "SELECT * FROM data"
+    );
+
+    const tblDerived = deriveActiveResultSql(
+      {
+        kind: "table",
+        table: "data",
+        filters,
+        sortColumn: "id",
+        sortDir: "DESC",
+      },
+      schema,
+      "duckdb"
+    );
+    assert.equal(tblDerived.activeSql, 'SELECT * FROM "data" WHERE "status" = \'open\'');
+    assert.equal(
+      tblDerived.exportSql,
+      'SELECT * FROM "data" WHERE "status" = \'open\' ORDER BY "id" DESC'
+    );
+
+    const qDerived = deriveActiveResultSql(
+      {
+        kind: "query",
+        baseSql: "SELECT id, status FROM data",
+        filters,
+        sortColumn: "id",
+        sortDir: "ASC",
+      },
+      schema,
+      "duckdb"
+    );
+    assert.equal(qDerived.activeSql, "SELECT id, status FROM data");
+    assert.equal(
+      qDerived.exportSql,
+      'SELECT * FROM (\nSELECT id, status FROM data\n) AS _q\nWHERE "status" = \'open\'\nORDER BY "id" ASC'
+    );
+
+    assert.equal(buildMirroredTableSql("data", schema), 'SELECT * FROM "data"');
+    assert.equal(
+      buildMirroredTableSql("data", schema, filters, "id", "DESC"),
+      'SELECT * FROM "data"\nWHERE "status" = \'open\'\nORDER BY "id" DESC'
+    );
+
+    const wvState = createInitialState();
+    wvState.schemaTables = schema;
+    applyQueryResultToState(wvState, {
+      type: "queryResult",
+      resultId: 1,
+      columns: [{ name: "id", type: "INTEGER" }],
+      rows: [[1]],
+      totalRows: 1,
+      timeMs: 1,
+      table: "data",
+    });
+    assert.equal(isDefaultTableView(wvState, 'SELECT * FROM "data"'), true);
+    assert.equal(isDefaultTableView(wvState, 'SELECT * FROM "data" WHERE 1=1'), false);
+
+    // ViewHistory push/dedup/undo/redo/cap
+    const hist = createViewHistory(2);
+    const snapA = {
+      label: "filter a",
+      kind: "table",
+      table: "data",
+      filters: [],
+      sortColumn: null,
+      sortDir: "ASC",
+      sql: 'SELECT * FROM "data"',
+      editorDirty: false,
+      baseSql: null,
+    };
+    const snapB = {
+      label: "sort id",
+      kind: "table",
+      table: "data",
+      filters,
+      sortColumn: null,
+      sortDir: "ASC",
+      sql: 'SELECT * FROM "data"\nWHERE "status" = \'open\'',
+      editorDirty: false,
+      baseSql: null,
+    };
+    const snapC = {
+      label: "run custom",
+      kind: "table",
+      table: "data",
+      filters,
+      sortColumn: "id",
+      sortDir: "DESC",
+      sql: 'SELECT * FROM "data"\nWHERE "status" = \'open\'\nORDER BY "id" DESC',
+      editorDirty: false,
+      baseSql: null,
+    };
+    const current = {
+      label: "cur",
+      kind: "query",
+      table: null,
+      filters: [],
+      sortColumn: null,
+      sortDir: "ASC",
+      sql: "SELECT 1",
+      editorDirty: true,
+      baseSql: "SELECT 1",
+    };
+
+    pushViewHistory(hist, snapA);
+    pushViewHistory(hist, { ...snapA }); // dedup
+    assert.equal(hist.undoStack.length, 1);
+    pushViewHistory(hist, snapB);
+    pushViewHistory(hist, snapC); // capped at 2 -> snapA evicted
+    assert.equal(hist.undoStack.length, 2);
+    assert.equal(hist.undoStack[0].label, "sort id");
+
+    const undone1 = popViewUndo(hist, current);
+    assert.equal(undone1?.label, "run custom");
+    assert.equal(hist.redoStack.length, 1);
+    const redone1 = popViewRedo(hist, snapC);
+    assert.equal(redone1?.sql, "SELECT 1");
+    assert.equal(hist.undoStack.length, 2);
+  });
 });

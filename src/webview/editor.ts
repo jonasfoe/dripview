@@ -1,4 +1,4 @@
-import { EditorState } from "@codemirror/state";
+import { EditorState, Transaction } from "@codemirror/state";
 import { EditorView, keymap, placeholder } from "@codemirror/view";
 import { sql, PostgreSQL } from "@codemirror/lang-sql";
 import {
@@ -12,6 +12,10 @@ import {
   history,
   historyKeymap,
   indentWithTab,
+  redo,
+  redoDepth,
+  undo,
+  undoDepth,
 } from "@codemirror/commands";
 import {
   bracketMatching,
@@ -25,10 +29,22 @@ import { duckdbCompletion, updateSchema } from "./sql-completion";
 import type { SchemaTable } from "../shared/types";
 
 export interface EditorController {
+  readonly dom: HTMLElement;
   getValue(): string;
   getSelectedText(): string;
-  setValue(text: string, cursorPos?: number): void;
+  setValue(
+    text: string,
+    cursorPos?: number,
+    opts?: { addToHistory?: boolean }
+  ): void;
   focus(): void;
+  isFocused(): boolean;
+  undo(): boolean;
+  redo(): boolean;
+  canUndo(): boolean;
+  canRedo(): boolean;
+  selectAll(): void;
+  replaceSelection(text: string): void;
   updateSchema(tables: SchemaTable[]): void;
   insertAtCursor(text: string): void;
   destroy(): void;
@@ -59,6 +75,18 @@ export function createEditor(
         options.onExplain();
         return true;
       },
+    },
+    {
+      key: "Mod-z",
+      run: (view) => undo(view),
+    },
+    {
+      key: "Mod-Shift-z",
+      run: (view) => redo(view),
+    },
+    {
+      key: "Mod-y",
+      run: (view) => redo(view),
     },
   ]);
 
@@ -103,6 +131,7 @@ export function createEditor(
   const view = new EditorView({ state, parent });
 
   return {
+    dom: view.dom,
     getValue(): string {
       return view.state.doc.toString();
     },
@@ -110,7 +139,11 @@ export function createEditor(
       const { from, to } = view.state.selection.main;
       return from === to ? "" : view.state.sliceDoc(from, to);
     },
-    setValue(text: string, cursorPos?: number): void {
+    setValue(
+      text: string,
+      cursorPos?: number,
+      opts?: { addToHistory?: boolean }
+    ): void {
       suppressUserEdit = true;
       try {
         view.dispatch({
@@ -118,12 +151,44 @@ export function createEditor(
           ...(cursorPos !== undefined
             ? { selection: { anchor: Math.max(0, Math.min(cursorPos, text.length)) } }
             : {}),
+          ...(opts?.addToHistory === false
+            ? { annotations: Transaction.addToHistory.of(false) }
+            : {}),
         });
       } finally {
         suppressUserEdit = false;
       }
     },
     focus(): void {
+      view.focus();
+    },
+    isFocused(): boolean {
+      return view.hasFocus;
+    },
+    undo(): boolean {
+      return undo(view);
+    },
+    redo(): boolean {
+      return redo(view);
+    },
+    canUndo(): boolean {
+      return undoDepth(view.state) > 0;
+    },
+    canRedo(): boolean {
+      return redoDepth(view.state) > 0;
+    },
+    selectAll(): void {
+      view.dispatch({
+        selection: { anchor: 0, head: view.state.doc.length },
+      });
+      view.focus();
+    },
+    replaceSelection(text: string): void {
+      const { from, to } = view.state.selection.main;
+      view.dispatch({
+        changes: { from, to, insert: text },
+        selection: { anchor: from + text.length },
+      });
       view.focus();
     },
     updateSchema(tables: SchemaTable[]): void {

@@ -40,7 +40,12 @@ export interface WebviewElements {
   sidebarExpandBtn: HTMLElement;
   schemaFilterInput: HTMLInputElement;
   queryEditorWrapper: HTMLElement;
+  editorResetBtn: HTMLButtonElement;
   queryResizer: HTMLElement;
+  filterBar: HTMLElement;
+  filterChips: HTMLElement;
+  filterClearBtn: HTMLButtonElement;
+  filterEditSqlBtn: HTMLButtonElement;
   attachFileBtn: HTMLElement;
   viewToggleLeft: HTMLElement;
   viewToggleRight: HTMLElement;
@@ -100,7 +105,12 @@ export function getElements(): WebviewElements {
     sidebarExpandBtn: $("sidebar-expand-btn"),
     schemaFilterInput: $("schema-filter") as HTMLInputElement,
     queryEditorWrapper: $("query-editor-wrapper"),
+    editorResetBtn: $("editor-reset-btn") as HTMLButtonElement,
     queryResizer: $("query-resizer"),
+    filterBar: $("filter-bar"),
+    filterChips: $("filter-chips"),
+    filterClearBtn: $("filter-clear-btn") as HTMLButtonElement,
+    filterEditSqlBtn: $("filter-edit-sql-btn") as HTMLButtonElement,
     attachFileBtn: $("attach-file-btn"),
     viewToggleLeft: $("view-toggle-left"),
     viewToggleRight: $("view-toggle-right"),
@@ -155,7 +165,8 @@ export interface UiChrome {
     menu: HTMLElement,
     label: string,
     onClick: () => void,
-    title?: string
+    title?: string,
+    opts?: { disabled?: boolean; shortcut?: string }
   ): void;
   addContextMenuSeparator(menu: HTMLElement): void;
   mountContextMenu(
@@ -263,6 +274,7 @@ export function createUiChrome(
 
   function closeTransientPopovers(): void {
     closeContextMenu();
+    document.querySelectorAll(".filter-popover").forEach((el) => el.remove());
     els.historyDropdown.style.display = "none";
     els.actionsDropdown.style.display = "none";
   }
@@ -271,17 +283,33 @@ export function createUiChrome(
     menu: HTMLElement,
     label: string,
     onClick: () => void,
-    title?: string
+    title?: string,
+    opts?: { disabled?: boolean; shortcut?: string }
   ): void {
     const item = document.createElement("button");
     item.className = "dropdown-item";
-    item.textContent = label;
+    if (opts?.shortcut) {
+      const labelSpan = document.createElement("span");
+      labelSpan.className = "context-menu-label";
+      labelSpan.textContent = label;
+      const shortcutSpan = document.createElement("span");
+      shortcutSpan.className = "context-menu-shortcut";
+      shortcutSpan.textContent = opts.shortcut;
+      item.appendChild(labelSpan);
+      item.appendChild(shortcutSpan);
+    } else {
+      item.textContent = label;
+    }
     if (title) item.title = title;
-    item.addEventListener("click", (ev) => {
-      ev.stopPropagation();
-      closeContextMenu();
-      onClick();
-    });
+    if (opts?.disabled) {
+      item.disabled = true;
+    } else {
+      item.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        closeContextMenu();
+        onClick();
+      });
+    }
     menu.appendChild(item);
   }
 

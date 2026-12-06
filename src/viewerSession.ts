@@ -11,7 +11,9 @@ import { createProviderForUri } from "./connectionResolver";
 import { sessionRegistry } from "./sessionRegistry";
 import type { IDataProvider, IQueryResult } from "./dataProvider";
 import { quoteIdent, quoteTableRef } from "./duckdbFormats";
+import { quoteRemoteTable } from "./remoteDbProvider";
 import {
+  buildWrappedQuerySql,
   buildWrappedSortedSql,
   deriveActiveResultSql,
   isWrappableSelectSql,
@@ -37,8 +39,10 @@ import {
   CHART_MAX_ROWS,
   MAX_QUERY_ROWS,
   PAGE_SIZE,
+  buildWhereClauseSql,
   computeTableDiff,
   extractHighlightSearch,
+  filterRowsByColumnFilters,
   formatRangeAsTsv,
   normalizeMaxAutoColWidth,
   normalizePageSize,
@@ -47,6 +51,7 @@ import {
   truncateDiffCell,
   truncatePageRows,
   type ChartDataMsg,
+  type ColumnFilter,
   type ColumnInfo,
   type DeepLinkTarget,
   type DiffResultMsg,
@@ -59,11 +64,13 @@ import {
   type SettingsUpdatedMsg,
   type SnapshotSavedMsg,
   type SortDir,
+  type SqlDialect,
   type ViewerSettings,
 } from "./shared/types";
 
 export { getViewerHtml };
 export {
+  buildWrappedQuerySql,
   buildWrappedSortedSql,
   deriveActiveResultSql,
   isWrappableSelectSql,
@@ -292,12 +299,20 @@ export class DripViewSession implements vscode.Disposable {
     return requested;
   }
 
+  private getSqlDialect(): SqlDialect {
+    if (this.provider?.engineKind === "native") {
+      return this.provider.dialect ?? "mysql";
+    }
+    return "duckdb";
+  }
+
   private deriveActiveSql(): DerivedResultSql | null {
     if (!this.activeResult) return null;
     return deriveActiveResultSql(
       this.activeResult.source,
       this.cachedSchema?.tables,
-      this.provider?.engineKind
+      this.provider?.engineKind,
+      this.getSqlDialect()
     );
   }
 
@@ -311,6 +326,7 @@ export class DripViewSession implements vscode.Disposable {
       highlightFieldPath?: string;
       highlightSearch?: HighlightSearch;
       executedSql?: string;
+      initialFilters?: ColumnFilter[];
       initialSort?: { colIdx: number; dir: SortDir };
     }
   ): Promise<void> {
@@ -321,23 +337,27 @@ export class DripViewSession implements vscode.Disposable {
     const storedRows = cappedByHost
       ? result.rows.slice(0, maxRows)
       : result.rows;
+    const filteredRows = opts.initialFilters?.length
+      ? filterRowsByColumnFilters(storedRows, result.columns, opts.initialFilters)
+      : storedRows;
     const displayRows = opts.initialSort
       ? sortRowsByColumn(
-          storedRows,
+          filteredRows,
           opts.initialSort.colIdx,
           result.columns[opts.initialSort.colIdx].type,
           opts.initialSort.dir
         )
-      : storedRows;
+      : filteredRows;
     const truncated = Boolean(result.truncated || cappedByHost);
-    const totalRows = hostPaginated ? storedRows.length : result.totalRows;
+    const totalRows = hostPaginated ? displayRows.length : result.totalRows;
     const page = opts.page ?? 0;
     const pageSize = this.currentPageSize;
     const id = this.nextResultId++;
     const derived = deriveActiveResultSql(
       opts.source,
       this.cachedSchema?.tables,
-      this.provider?.engineKind
+      this.provider?.engineKind,
+      this.getSqlDialect()
     );
 
     this.activeDiff = null;
@@ -378,6 +398,7 @@ export class DripViewSession implements vscode.Disposable {
       pageSize,
       sortColumn: opts.source.sortColumn,
       sortDir: opts.source.sortDir,
+      filters: opts.source.filters?.length ? opts.source.filters : undefined,
       highlightRow: opts.highlightRow,
       highlightColumn: opts.highlightColumn,
       highlightFieldPath: opts.highlightFieldPath,
@@ -405,7 +426,8 @@ export class DripViewSession implements vscode.Disposable {
     const derived = deriveActiveResultSql(
       this.activeResult.source,
       this.cachedSchema?.tables,
-      this.provider?.engineKind
+      this.provider?.engineKind,
+      this.getSqlDialect()
     );
     await this.webview.postMessage({
       type: "queryResult",
@@ -421,6 +443,9 @@ export class DripViewSession implements vscode.Disposable {
       pageSize,
       sortColumn: this.activeResult.source.sortColumn ?? "",
       sortDir: this.activeResult.source.sortDir,
+      filters: this.activeResult.source.filters?.length
+        ? this.activeResult.source.filters
+        : undefined,
       activeSql: derived.activeSql,
       exportSql: derived.exportSql,
       canExport: derived.canExport,
@@ -504,7 +529,9 @@ export class DripViewSession implements vscode.Disposable {
       source.sortColumn,
       source.sortDir,
       undefined,
-      fetchSize
+      fetchSize,
+      undefined,
+      source.filters
     );
     return {
       resultId: active.id,
@@ -636,7 +663,6 @@ export class DripViewSession implements vscode.Disposable {
       if (table && rowIdx !== undefined) {
         const page = Math.floor(rowIdx / pageSize);
         const highlightRow = rowIdx % pageSize;
-        const offsetClause = page > 0 ? ` OFFSET ${page * pageSize}` : "";
         const result = await this.provider.getTableData(
           table,
           page,
@@ -651,7 +677,8 @@ export class DripViewSession implements vscode.Disposable {
         const derived = deriveActiveResultSql(
           source,
           this.cachedSchema?.tables,
-          this.provider.engineKind
+          this.provider.engineKind,
+          this.getSqlDialect()
         );
         await this.postQueryResult(result, {
           source,
@@ -660,7 +687,7 @@ export class DripViewSession implements vscode.Disposable {
           highlightColumn: target.column,
           highlightFieldPath,
           highlightSearch,
-          executedSql: `${derived.activeSql} LIMIT ${pageSize}${offsetClause}`,
+          executedSql: derived.activeSql,
         });
         if (isStale()) return;
         await this.maybeUpdateLazySchema(table, result);
@@ -687,7 +714,8 @@ export class DripViewSession implements vscode.Disposable {
           const derived = deriveActiveResultSql(
             source,
             this.cachedSchema?.tables,
-            this.provider.engineKind
+            this.provider.engineKind,
+            this.getSqlDialect()
           );
           await this.postQueryResult(result, {
             source,
@@ -699,7 +727,7 @@ export class DripViewSession implements vscode.Disposable {
             highlightSearch: schemaMode.highlightColumn
               ? highlightSearch
               : undefined,
-            executedSql: `${derived.activeSql} LIMIT ${pageSize}`,
+            executedSql: derived.activeSql,
           });
           if (isStale()) return;
           await this.maybeUpdateLazySchema(table, result);
@@ -770,7 +798,8 @@ export class DripViewSession implements vscode.Disposable {
       const derived = deriveActiveResultSql(
         source,
         this.cachedSchema?.tables,
-        this.provider.engineKind
+        this.provider.engineKind,
+        this.getSqlDialect()
       );
       await this.postQueryResult(result, {
         source,
@@ -778,7 +807,7 @@ export class DripViewSession implements vscode.Disposable {
         highlightColumn: target.column,
         highlightFieldPath,
         highlightSearch,
-        executedSql: `${derived.activeSql} LIMIT ${pageSize}`,
+        executedSql: derived.activeSql,
       });
       if (isStale()) return;
       await this.maybeUpdateLazySchema(table, result);
@@ -860,6 +889,9 @@ export class DripViewSession implements vscode.Disposable {
               prevSource?.kind === "table" &&
               schema.tables.some((t) => t.name === prevSource.table)
             ) {
+              const prevFilters = prevSource.filters?.length
+                ? prevSource.filters
+                : undefined;
               let page = prev!.page;
               let result = await this.provider.getTableData(
                 prevSource.table,
@@ -868,7 +900,8 @@ export class DripViewSession implements vscode.Disposable {
                 prevSource.sortDir,
                 undefined,
                 this.currentPageSize,
-                isStale
+                isStale,
+                prevFilters
               );
               if (isStale()) break;
               if (page > 0 && result.rows.length === 0 && result.totalRows > 0) {
@@ -883,7 +916,8 @@ export class DripViewSession implements vscode.Disposable {
                   prevSource.sortDir,
                   undefined,
                   this.currentPageSize,
-                  isStale
+                  isStale,
+                  prevFilters
                 );
                 if (isStale()) break;
               }
@@ -892,11 +926,24 @@ export class DripViewSession implements vscode.Disposable {
                 page,
               });
               if (isStale()) break;
-              await this.maybeUpdateLazySchema(prevSource.table, result);
+              if (!prevFilters?.length) {
+                await this.maybeUpdateLazySchema(prevSource.table, result);
+              }
             } else if (prevSource?.kind === "query" && prevSource.baseSql) {
               const baseSql = prevSource.baseSql;
+              const prevFilters = prevSource.filters?.length
+                ? prevSource.filters
+                : undefined;
+              const wrappableWithFilters =
+                Boolean(prevFilters) && isWrappableSelectSql(baseSql);
+              const execSql = wrappableWithFilters
+                ? buildWrappedQuerySql(baseSql, {
+                    filters: prevFilters,
+                    dialect: this.getSqlDialect(),
+                  })!
+                : baseSql;
               const result = await this.provider.runQuery(
-                baseSql,
+                execSql,
                 this.getMaxQueryRows()
               );
               if (isStale()) break;
@@ -905,6 +952,8 @@ export class DripViewSession implements vscode.Disposable {
                 schema.tables.some((t) => t.name === prevSource.contextTable)
                   ? prevSource.contextTable
                   : undefined;
+              const initialFilters =
+                prevFilters && !wrappableWithFilters ? prevFilters : undefined;
 
               if (prevSource.sortColumn && !prevSource.sqlAlreadySorted) {
                 const colIdx = result.columns.findIndex(
@@ -920,7 +969,9 @@ export class DripViewSession implements vscode.Disposable {
                       sortColumn: prevSource.sortColumn,
                       sortDir: dir,
                       sqlAlreadySorted: false,
+                      filters: prevFilters,
                     },
+                    initialFilters,
                     initialSort: { colIdx, dir },
                   });
                 } else {
@@ -929,7 +980,9 @@ export class DripViewSession implements vscode.Disposable {
                       kind: "query",
                       baseSql,
                       contextTable: ctxTable,
+                      filters: prevFilters,
                     },
+                    initialFilters,
                   });
                 }
               } else if (prevSource.sortColumn && prevSource.sqlAlreadySorted) {
@@ -941,7 +994,9 @@ export class DripViewSession implements vscode.Disposable {
                     sortColumn: prevSource.sortColumn,
                     sortDir: prevSource.sortDir,
                     sqlAlreadySorted: true,
+                    filters: prevFilters,
                   },
+                  initialFilters,
                 });
               } else {
                 await this.postQueryResult(result, {
@@ -949,7 +1004,9 @@ export class DripViewSession implements vscode.Disposable {
                     kind: "query",
                     baseSql,
                     contextTable: ctxTable,
+                    filters: prevFilters,
                   },
+                  initialFilters,
                 });
               }
             } else if (schema.tables.length > 0) {
@@ -967,6 +1024,10 @@ export class DripViewSession implements vscode.Disposable {
           }
           const sortColumn = msg.sortColumn || undefined;
           const sortDir = msg.sortDir;
+          const filters =
+            Array.isArray(msg.filters) && msg.filters.length > 0
+              ? msg.filters
+              : undefined;
           const result = await this.provider.getTableData(
             msg.table,
             msg.page ?? 0,
@@ -974,7 +1035,8 @@ export class DripViewSession implements vscode.Disposable {
             sortDir,
             undefined,
             this.currentPageSize,
-            isStale
+            isStale,
+            filters
           );
           if (isStale()) break;
           await this.postQueryResult(result, {
@@ -983,11 +1045,12 @@ export class DripViewSession implements vscode.Disposable {
               table: msg.table,
               sortColumn,
               sortDir,
+              filters,
             },
             page: msg.page ?? 0,
           });
           if (isStale()) break;
-          if (msg.table) {
+          if (msg.table && !filters?.length) {
             await this.maybeUpdateLazySchema(msg.table, result);
           }
           break;
@@ -996,14 +1059,51 @@ export class DripViewSession implements vscode.Disposable {
           if (!this.provider) break;
           opGen = ++this.navGen;
           const isStale = () => this.disposed || this.navGen !== opGen;
-          this.addToHistory(msg.sql);
+          if (!msg.skipHistory) {
+            this.addToHistory(msg.sql);
+          }
+          const filters =
+            Array.isArray(msg.filters) && msg.filters.length > 0
+              ? msg.filters
+              : undefined;
+          const wrappable = isWrappableSelectSql(msg.sql);
+          const execSql =
+            filters && wrappable
+              ? buildWrappedQuerySql(msg.sql, {
+                  filters,
+                  dialect: this.getSqlDialect(),
+                })!
+              : msg.sql;
           const result = await this.provider.runQuery(
-            msg.sql,
+            execSql,
             this.getMaxQueryRows()
           );
           if (isStale()) break;
+          const reqSortCol = msg.sortColumn || undefined;
+          const sortColIdx = reqSortCol
+            ? result.columns.findIndex((c) => c.name === reqSortCol)
+            : -1;
+          const sortDir: SortDir | undefined =
+            sortColIdx !== -1
+              ? msg.sortDir === "DESC"
+                ? "DESC"
+                : "ASC"
+              : undefined;
           await this.postQueryResult(result, {
-            source: { kind: "query", baseSql: msg.sql },
+            source: {
+              kind: "query",
+              baseSql: msg.sql,
+              contextTable: msg.contextTable,
+              sortColumn: sortColIdx !== -1 ? reqSortCol : undefined,
+              sortDir,
+              sqlAlreadySorted: false,
+              filters,
+            },
+            initialFilters: filters && !wrappable ? filters : undefined,
+            initialSort:
+              sortColIdx !== -1 && sortDir
+                ? { colIdx: sortColIdx, dir: sortDir }
+                : undefined,
           });
           break;
         }
@@ -1025,6 +1125,137 @@ export class DripViewSession implements vscode.Disposable {
           const requested =
             typeof msg.page === "number" ? Math.floor(msg.page) : 0;
           await this.postHostPaginatedPage(requested);
+          break;
+        }
+        case "filterQueryResult": {
+          if (
+            !this.activeResult ||
+            this.activeResult.source.kind !== "query" ||
+            this.activeResult.id !== msg.resultId
+          ) {
+            break;
+          }
+          opGen = ++this.navGen;
+          const isStale = () => this.disposed || this.navGen !== opGen;
+          const filters = Array.isArray(msg.filters) ? msg.filters : [];
+          const nextFilters = filters.length > 0 ? filters : undefined;
+          const querySource = this.activeResult.source;
+          const dialect = this.getSqlDialect();
+
+          if (msg.applyToSql) {
+            if (
+              !this.provider ||
+              !querySource.baseSql ||
+              !isWrappableSelectSql(querySource.baseSql)
+            ) {
+              break;
+            }
+            const needsSort = Boolean(
+              querySource.sortColumn && !querySource.sqlAlreadySorted
+            );
+            const bakedSql = buildWrappedQuerySql(querySource.baseSql, {
+              filters: nextFilters,
+              sortColumn: needsSort ? querySource.sortColumn : undefined,
+              sortDir: querySource.sortDir,
+              dialect,
+            });
+            if (!bakedSql) break;
+            this.addToHistory(bakedSql);
+            const result = await this.provider.runQuery(
+              bakedSql,
+              this.getMaxQueryRows()
+            );
+            if (isStale()) break;
+            await this.postQueryResult(result, {
+              source: {
+                kind: "query",
+                baseSql: bakedSql,
+                contextTable: querySource.contextTable,
+                sortColumn: querySource.sortColumn,
+                sortDir: querySource.sortDir,
+                sqlAlreadySorted: Boolean(querySource.sortColumn),
+              },
+              executedSql: bakedSql,
+            });
+            break;
+          }
+
+          if (
+            this.provider &&
+            querySource.baseSql &&
+            isWrappableSelectSql(querySource.baseSql)
+          ) {
+            const execSql = nextFilters
+              ? buildWrappedQuerySql(querySource.baseSql, {
+                  filters: nextFilters,
+                  dialect,
+                })!
+              : querySource.baseSql;
+            const result = await this.provider.runQuery(
+              execSql,
+              this.getMaxQueryRows()
+            );
+            if (isStale()) break;
+            const sortCol = querySource.sortColumn;
+            const sortColIdx =
+              sortCol && !querySource.sqlAlreadySorted
+                ? result.columns.findIndex((c) => c.name === sortCol)
+                : -1;
+            const sortDir: SortDir | undefined =
+              sortColIdx !== -1
+                ? querySource.sortDir === "DESC"
+                  ? "DESC"
+                  : "ASC"
+                : querySource.sqlAlreadySorted
+                  ? querySource.sortDir
+                  : undefined;
+            await this.postQueryResult(result, {
+              source: {
+                kind: "query",
+                baseSql: querySource.baseSql,
+                contextTable: querySource.contextTable,
+                sortColumn:
+                  sortColIdx !== -1 || querySource.sqlAlreadySorted
+                    ? sortCol
+                    : undefined,
+                sortDir,
+                sqlAlreadySorted: querySource.sqlAlreadySorted,
+                filters: nextFilters,
+              },
+              initialSort:
+                sortColIdx !== -1 && sortDir
+                  ? { colIdx: sortColIdx, dir: sortDir }
+                  : undefined,
+            });
+            break;
+          }
+
+          const filtered = filterRowsByColumnFilters(
+            this.activeResult.originalRows,
+            this.activeResult.columns,
+            nextFilters
+          );
+          if (querySource.sortColumn) {
+            const colIdx = this.activeResult.columns.findIndex(
+              (c) => c.name === querySource.sortColumn
+            );
+            if (colIdx !== -1) {
+              const dir: SortDir = querySource.sortDir === "DESC" ? "DESC" : "ASC";
+              this.activeResult.rows = sortRowsByColumn(
+                filtered,
+                colIdx,
+                this.activeResult.columns[colIdx].type,
+                dir
+              );
+            } else {
+              this.activeResult.rows = filtered;
+            }
+          } else {
+            this.activeResult.rows = filtered;
+          }
+          this.activeResult.totalRows = this.activeResult.rows.length;
+          querySource.filters = nextFilters;
+          await this.postHostPaginatedPage(0);
           break;
         }
         case "sortQueryResult": {
@@ -1049,11 +1280,12 @@ export class DripViewSession implements vscode.Disposable {
               break;
             }
             const dir: SortDir = msg.sortDir === "DESC" ? "DESC" : "ASC";
-            const wrappedSql = buildWrappedSortedSql(
-              querySource.baseSql,
-              msg.sortColumn,
-              dir
-            );
+            const wrappedSql = buildWrappedQuerySql(querySource.baseSql, {
+              filters: querySource.filters,
+              sortColumn: msg.sortColumn,
+              sortDir: dir,
+              dialect: "duckdb",
+            });
             if (!wrappedSql) break;
             this.addToHistory(wrappedSql);
             const result = await this.provider.runQuery(
@@ -1074,8 +1306,19 @@ export class DripViewSession implements vscode.Disposable {
             break;
           }
 
+          const baseRows =
+            querySource.filters?.length &&
+            (!querySource.baseSql || !isWrappableSelectSql(querySource.baseSql))
+              ? filterRowsByColumnFilters(
+                  this.activeResult.originalRows,
+                  this.activeResult.columns,
+                  querySource.filters
+                )
+              : this.activeResult.originalRows;
+
           if (!msg.sortColumn) {
-            this.activeResult.rows = this.activeResult.originalRows;
+            this.activeResult.rows = baseRows;
+            this.activeResult.totalRows = baseRows.length;
             querySource.sortColumn = undefined;
             querySource.sortDir = undefined;
             querySource.sqlAlreadySorted = false;
@@ -1086,11 +1329,12 @@ export class DripViewSession implements vscode.Disposable {
             if (colIdx === -1) break;
             const dir: SortDir = msg.sortDir === "DESC" ? "DESC" : "ASC";
             this.activeResult.rows = sortRowsByColumn(
-              this.activeResult.originalRows,
+              baseRows,
               colIdx,
               this.activeResult.columns[colIdx].type,
               dir
             );
+            this.activeResult.totalRows = this.activeResult.rows.length;
             querySource.sortColumn = msg.sortColumn;
             querySource.sortDir = dir;
             querySource.sqlAlreadySorted = false;
@@ -1210,6 +1454,43 @@ export class DripViewSession implements vscode.Disposable {
         case "countTableRows": {
           if (!this.provider || !msg.table) break;
           const table = msg.table;
+          const activeTableSource =
+            this.activeResult?.source.kind === "table" &&
+            this.activeResult.source.table === table
+              ? this.activeResult.source
+              : null;
+          const activeFilters = activeTableSource?.filters?.length
+            ? activeTableSource.filters
+            : undefined;
+          if (activeFilters) {
+            const dialect = this.getSqlDialect();
+            const quotedTable =
+              this.provider.engineKind === "native"
+                ? quoteRemoteTable(table, this.provider.dialect ?? "mysql")
+                : quoteTableRef(table, this.cachedSchema?.tables);
+            const whereSql = buildWhereClauseSql(activeFilters, { dialect });
+            const countSql =
+              dialect === "duckdb"
+                ? `SELECT COUNT(*)::BIGINT AS cnt FROM ${quotedTable} ${whereSql}`
+                : `SELECT COUNT(*) AS cnt FROM ${quotedTable} ${whereSql}`;
+            const res = await this.provider.runQuery(countSql, 1);
+            const count = Number(res.rows[0]?.[0] ?? 0);
+            if (this.activeResult && activeTableSource) {
+              this.activeResult.totalRows = count;
+              this.activeResult.totalRowsEstimated = false;
+              this.activeResult.hasMore =
+                (this.activeResult.page + 1) * this.currentPageSize < count;
+            }
+            await this.webview.postMessage({
+              type: "tableCountUpdated",
+              table,
+              rowCount: count,
+              rowCountEstimated: false,
+              resultId: msg.resultId ?? this.activeResult?.id,
+            });
+            break;
+          }
+
           let count: number;
           if (this.provider.countTableRows) {
             count = await this.provider.countTableRows(table);

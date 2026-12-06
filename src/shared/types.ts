@@ -723,6 +723,312 @@ export function computeTableDiff(
   };
 }
 
+export type ColumnFilterOp =
+  | "eq"
+  | "neq"
+  | "contains"
+  | "gt"
+  | "gte"
+  | "lt"
+  | "lte"
+  | "is_null"
+  | "is_not_null";
+
+export interface ColumnFilter {
+  id: string;
+  column: string;
+  op: ColumnFilterOp;
+  value?: string;
+  columnType?: string;
+}
+
+export type SqlDialect = "duckdb" | "postgres" | "mysql";
+
+export function isNullFilterOp(op: ColumnFilterOp): boolean {
+  return op === "is_null" || op === "is_not_null";
+}
+
+export function escapeSqlStringLiteral(val: string): string {
+  return `'${val.replace(/'/g, "''")}'`;
+}
+
+export function escapeSqlLikePattern(val: string): string {
+  return val.replace(/\\/g, "\\\\").replace(/%/g, "\\%").replace(/_/g, "\\_");
+}
+
+export function quoteIdentForDialect(
+  name: string,
+  dialect: SqlDialect = "duckdb"
+): string {
+  if (dialect === "mysql") {
+    return `\`${name.replace(/`/g, "``")}\``;
+  }
+  return `"${name.replace(/"/g, '""')}"`;
+}
+
+const FINITE_NUMERIC_LITERAL_RE = /^-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
+
+export function formatFilterLiteralSql(
+  filter: Pick<ColumnFilter, "value" | "columnType">,
+  _dialect: SqlDialect = "duckdb"
+): string {
+  const raw = filter.value ?? "";
+  const trimmed = raw.trim();
+  const colType = filter.columnType ?? "";
+  if (isNumericColumnType(colType) && FINITE_NUMERIC_LITERAL_RE.test(trimmed)) {
+    return trimmed;
+  }
+  if (getColumnTypeFamily(colType) === "bool") {
+    const lower = trimmed.toLowerCase();
+    if (lower === "true") return "TRUE";
+    if (lower === "false") return "FALSE";
+  }
+  return escapeSqlStringLiteral(raw);
+}
+
+export function buildFilterPredicateSql(
+  filter: ColumnFilter,
+  opts?: { dialect?: SqlDialect }
+): string {
+  const dialect = opts?.dialect ?? "duckdb";
+  const qCol = quoteIdentForDialect(filter.column, dialect);
+  switch (filter.op) {
+    case "is_null":
+      return `${qCol} IS NULL`;
+    case "is_not_null":
+      return `${qCol} IS NOT NULL`;
+    case "eq":
+      return `${qCol} = ${formatFilterLiteralSql(filter, dialect)}`;
+    case "neq":
+      return `${qCol} != ${formatFilterLiteralSql(filter, dialect)}`;
+    case "gt":
+      return `${qCol} > ${formatFilterLiteralSql(filter, dialect)}`;
+    case "gte":
+      return `${qCol} >= ${formatFilterLiteralSql(filter, dialect)}`;
+    case "lt":
+      return `${qCol} < ${formatFilterLiteralSql(filter, dialect)}`;
+    case "lte":
+      return `${qCol} <= ${formatFilterLiteralSql(filter, dialect)}`;
+    case "contains": {
+      const patternLit = escapeSqlStringLiteral(
+        `%${escapeSqlLikePattern(filter.value ?? "")}%`
+      );
+      if (dialect === "mysql") {
+        return `LOWER(CAST(${qCol} AS CHAR)) LIKE LOWER(${patternLit}) ESCAPE '\\\\'`;
+      }
+      return `CAST(${qCol} AS VARCHAR) ILIKE ${patternLit} ESCAPE '\\'`;
+    }
+  }
+}
+
+export function buildWhereClauseSql(
+  filters: readonly ColumnFilter[] | undefined,
+  opts?: { dialect?: SqlDialect }
+): string {
+  if (!filters || filters.length === 0) return "";
+  return `WHERE ${filters.map((f) => buildFilterPredicateSql(f, opts)).join(" AND ")}`;
+}
+
+export function upsertColumnFilter(
+  filters: readonly ColumnFilter[],
+  next: ColumnFilter
+): ColumnFilter[] {
+  const existingIdx = filters.findIndex((f) => f.id === next.id);
+  if (existingIdx !== -1) {
+    const updated = [...filters];
+    updated[existingIdx] = next;
+    return updated;
+  }
+  const nextVal = next.value ?? "";
+  const filtered = filters.filter((f) => {
+    if (f.column !== next.column) return true;
+    switch (next.op) {
+      case "is_null":
+        return false;
+      case "eq":
+        if (f.op === "is_null" || f.op === "eq") return false;
+        if (f.op === "neq" && (f.value ?? "") === nextVal) return false;
+        return true;
+      case "is_not_null":
+        return f.op !== "is_null" && f.op !== "is_not_null";
+      case "neq":
+        if (f.op === "is_null") return false;
+        if (f.op === "neq" && (f.value ?? "") === nextVal) return false;
+        return true;
+      case "gt":
+      case "gte":
+        return f.op !== "is_null" && f.op !== "gt" && f.op !== "gte";
+      case "lt":
+      case "lte":
+        return f.op !== "is_null" && f.op !== "lt" && f.op !== "lte";
+      case "contains":
+        if (f.op === "is_null") return false;
+        if (f.op === "contains" && (f.value ?? "") === nextVal) return false;
+        return true;
+    }
+  });
+  return [...filtered, next];
+}
+
+export function removeColumnFilter(
+  filters: readonly ColumnFilter[],
+  id: string
+): ColumnFilter[] {
+  return filters.filter((f) => f.id !== id);
+}
+
+export function removeColumnFiltersForColumn(
+  filters: readonly ColumnFilter[],
+  column: string
+): ColumnFilter[] {
+  return filters.filter((f) => f.column !== column);
+}
+
+export function filtersEqual(
+  a: readonly ColumnFilter[] | undefined,
+  b: readonly ColumnFilter[] | undefined
+): boolean {
+  const listA = a ?? [];
+  const listB = b ?? [];
+  if (listA.length !== listB.length) return false;
+  for (let i = 0; i < listA.length; i++) {
+    const fa = listA[i];
+    const fb = listB[i];
+    if (
+      fa.id !== fb.id ||
+      fa.column !== fb.column ||
+      fa.op !== fb.op ||
+      (fa.value ?? "") !== (fb.value ?? "")
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function formatFilterChipLabel(
+  filter: ColumnFilter,
+  maxValLen = 24
+): { text: string; title: string } {
+  const col = filter.column;
+  if (filter.op === "is_null") {
+    const label = `${col} IS NULL`;
+    return { text: label, title: label };
+  }
+  if (filter.op === "is_not_null") {
+    const label = `${col} IS NOT NULL`;
+    return { text: label, title: label };
+  }
+  const opLabel: Record<Exclude<ColumnFilterOp, "is_null" | "is_not_null">, string> = {
+    eq: "=",
+    neq: "!=",
+    contains: "contains",
+    gt: ">",
+    gte: ">=",
+    lt: "<",
+    lte: "<=",
+  };
+  const raw = filter.value ?? "";
+  const colType = filter.columnType ?? "";
+  const isBare =
+    (isNumericColumnType(colType) &&
+      FINITE_NUMERIC_LITERAL_RE.test(raw.trim())) ||
+    (getColumnTypeFamily(colType) === "bool" &&
+      (raw.trim().toLowerCase() === "true" ||
+        raw.trim().toLowerCase() === "false"));
+  const fullVal = isBare ? raw.trim() : `'${raw}'`;
+  const clippedRaw =
+    raw.length > maxValLen ? raw.slice(0, maxValLen) + "…" : raw;
+  const shortVal = isBare ? clippedRaw.trim() : `'${clippedRaw}'`;
+  return {
+    text: `${col} ${opLabel[filter.op]} ${shortVal}`,
+    title: `${col} ${opLabel[filter.op]} ${fullVal}`,
+  };
+}
+
+function compareValuesForFilter(
+  cellValue: unknown,
+  targetRaw: string,
+  colType: string
+): number {
+  if (isNumericColumnType(colType)) {
+    const biA = tryParseBigInt(cellValue);
+    const biB = tryParseBigInt(targetRaw);
+    if (biA !== null && biB !== null) {
+      return biA < biB ? -1 : biA > biB ? 1 : 0;
+    }
+    const na = tryParseFiniteNumber(cellValue);
+    const nb = tryParseFiniteNumber(targetRaw);
+    if (na !== null && nb !== null) {
+      return na < nb ? -1 : na > nb ? 1 : 0;
+    }
+  }
+  if (getColumnTypeFamily(colType) === "bool") {
+    const ba = toBoolRank(cellValue);
+    const bb = toBoolRank(targetRaw);
+    if (ba !== null && bb !== null) {
+      return ba - bb;
+    }
+  }
+  const sa = String(cellValue);
+  return sa < targetRaw ? -1 : sa > targetRaw ? 1 : 0;
+}
+
+export function matchesColumnFilter(
+  cellValue: unknown,
+  filter: ColumnFilter,
+  columnType = filter.columnType ?? ""
+): boolean {
+  const isNull = cellValue === null || cellValue === undefined;
+  if (filter.op === "is_null") return isNull;
+  if (filter.op === "is_not_null") return !isNull;
+  if (isNull) return false;
+  const target = filter.value ?? "";
+  if (filter.op === "contains") {
+    return String(cellValue).toLowerCase().includes(target.toLowerCase());
+  }
+  const cmp = compareValuesForFilter(cellValue, target, columnType);
+  switch (filter.op) {
+    case "eq":
+      return cmp === 0;
+    case "neq":
+      return cmp !== 0;
+    case "gt":
+      return cmp > 0;
+    case "gte":
+      return cmp >= 0;
+    case "lt":
+      return cmp < 0;
+    case "lte":
+      return cmp <= 0;
+  }
+}
+
+export function filterRowsByColumnFilters(
+  rows: readonly unknown[][],
+  columns: readonly ColumnInfo[],
+  filters: readonly ColumnFilter[] | undefined
+): unknown[][] {
+  if (!filters || filters.length === 0) return [...rows];
+  const resolved = filters
+    .map((f) => {
+      const colIdx = columns.findIndex((c) => c.name === f.column);
+      return colIdx === -1
+        ? null
+        : { filter: f, colIdx, colType: f.columnType ?? columns[colIdx].type };
+    })
+    .filter(
+      (x): x is { filter: ColumnFilter; colIdx: number; colType: string } =>
+        x !== null
+    );
+  if (resolved.length === 0) return [...rows];
+  return rows.filter((row) =>
+    resolved.every(({ filter, colIdx, colType }) =>
+      matchesColumnFilter(row[colIdx], filter, colType)
+    )
+  );
+}
+
 export type ExtensionMessage =
   | { type: "ready" }
   | { type: "getSchema" }
@@ -734,14 +1040,29 @@ export type ExtensionMessage =
       pageSize?: number;
       sortColumn?: string | null;
       sortDir?: SortDir;
+      filters?: ColumnFilter[];
     }
-  | { type: "runQuery"; sql: string }
+  | {
+      type: "runQuery";
+      sql: string;
+      filters?: ColumnFilter[];
+      sortColumn?: string | null;
+      sortDir?: SortDir;
+      contextTable?: string;
+      skipHistory?: boolean;
+    }
   | { type: "cancelQuery" }
   | {
       type: "getQueryPage";
       resultId: number;
       page?: number;
       pageSize?: number;
+    }
+  | {
+      type: "filterQueryResult";
+      resultId: number;
+      filters: ColumnFilter[];
+      applyToSql?: boolean;
     }
   | {
       type: "sortQueryResult";
@@ -818,6 +1139,7 @@ export interface QueryResultMsg {
   pageSize?: number;
   sortColumn?: string;
   sortDir?: string;
+  filters?: ColumnFilter[];
   highlightRow?: number;
   highlightColumn?: string;
   highlightFieldPath?: string;

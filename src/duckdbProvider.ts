@@ -48,6 +48,8 @@ import {
 import {
   MAX_QUERY_ROWS,
   PAGE_SIZE,
+  buildWhereClauseSql,
+  type ColumnFilter,
   type ColumnInfo,
   type DeepLinkTarget,
   type SchemaInfo,
@@ -393,7 +395,8 @@ export class DuckDBProvider implements IDataProvider {
     sortDirection?: SortDir,
     _where?: unknown,
     pageSize = PAGE_SIZE,
-    isStale?: () => boolean
+    isStale?: () => boolean,
+    filters?: readonly ColumnFilter[]
   ): Promise<QueryResult> {
     return this.withConnection(async (conn) => {
       if (isStale?.()) {
@@ -409,13 +412,20 @@ export class DuckDBProvider implements IDataProvider {
       const limit = Math.max(1, Math.floor(pageSize));
       const offset = page * limit;
       const quotedTable = this.quoteTableRef(table);
+      const hasFilters = Boolean(filters && filters.length > 0);
+      const whereSql = buildWhereClauseSql(filters, { dialect: "duckdb" });
       let dataSql = `SELECT * FROM ${quotedTable}`;
+      if (whereSql) {
+        dataSql += ` ${whereSql}`;
+      }
       if (sortCol) {
         const dir = sortDirection === "DESC" ? "DESC" : "ASC";
         dataSql += ` ORDER BY ${quoteIdent(sortCol)} ${dir}`;
       }
       dataSql += ` LIMIT ${limit + 1} OFFSET ${offset}`;
-      const countSql = `SELECT COUNT(*)::BIGINT FROM ${quotedTable}`;
+      const countSql = whereSql
+        ? `SELECT COUNT(*)::BIGINT FROM ${quotedTable} ${whereSql}`
+        : `SELECT COUNT(*)::BIGINT FROM ${quotedTable}`;
 
       const start = performance.now();
       const dataReader = await conn.runAndReadAll(dataSql);
@@ -425,15 +435,17 @@ export class DuckDBProvider implements IDataProvider {
 
       let totalRows: number;
       let totalRowsEstimated: boolean;
-      const cached = this.tableRowCountCache.get(table);
+      const cached = hasFilters ? undefined : this.tableRowCountCache.get(table);
 
       if (!hasMore) {
         totalRows = offset + rows.length;
         totalRowsEstimated = false;
-        this.tableRowCountCache.set(table, {
-          count: totalRows,
-          estimated: false,
-        });
+        if (!hasFilters) {
+          this.tableRowCountCache.set(table, {
+            count: totalRows,
+            estimated: false,
+          });
+        }
       } else if (cached && !cached.estimated) {
         totalRows = cached.count;
         totalRowsEstimated = false;
@@ -449,10 +461,12 @@ export class DuckDBProvider implements IDataProvider {
           const countReader = await conn.runAndReadAll(countSql);
           totalRows = Number(countReader.getRows()[0][0]);
           totalRowsEstimated = false;
-          this.tableRowCountCache.set(table, {
-            count: totalRows,
-            estimated: false,
-          });
+          if (!hasFilters) {
+            this.tableRowCountCache.set(table, {
+              count: totalRows,
+              estimated: false,
+            });
+          }
         } catch {
           if (totalRows < 0) totalRows = rows.length;
         }

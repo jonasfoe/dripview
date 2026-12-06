@@ -5,10 +5,31 @@ import type {
   IQueryResult,
   RemoteWhereFilter,
 } from "./dataProvider";
-import { PAGE_SIZE, type SchemaInfo, type SortDir } from "./shared/types";
+import {
+  PAGE_SIZE,
+  buildWhereClauseSql,
+  quoteIdentForDialect,
+  type ColumnFilter,
+  type SchemaInfo,
+  type SortDir,
+} from "./shared/types";
 
 function quotePgIdent(ident: string): string {
   return `"${ident.replace(/"/g, '""')}"`;
+}
+
+export function quoteRemoteTable(
+  table: string,
+  dialect: "mysql" | "postgres"
+): string {
+  if (dialect === "mysql") {
+    return `\`${table.replace(/`/g, "``")}\``;
+  }
+  if (table.includes(".")) {
+    const dot = table.indexOf(".");
+    return `${quotePgIdent(table.slice(0, dot))}.${quotePgIdent(table.slice(dot + 1))}`;
+  }
+  return quotePgIdent(table);
 }
 
 export class RemoteDbProvider implements IDataProvider {
@@ -46,15 +67,7 @@ export class RemoteDbProvider implements IDataProvider {
     if (typeof this.api.countTableRows === "function") {
       return this.api.countTableRows(this.uri, table);
     }
-    let quotedTable: string;
-    if (this.dialect === "mysql") {
-      quotedTable = `\`${table.replace(/`/g, "``")}\``;
-    } else if (table.includes(".")) {
-      const dot = table.indexOf(".");
-      quotedTable = `${quotePgIdent(table.slice(0, dot))}.${quotePgIdent(table.slice(dot + 1))}`;
-    } else {
-      quotedTable = quotePgIdent(table);
-    }
+    const quotedTable = quoteRemoteTable(table, this.dialect);
     const res = await this.runQuery(`SELECT COUNT(*) AS cnt FROM ${quotedTable}`, 1);
     return Number(res.rows[0]?.[0] ?? 0);
   }
@@ -65,8 +78,31 @@ export class RemoteDbProvider implements IDataProvider {
     sortCol?: string,
     sortDirection?: SortDir,
     where?: RemoteWhereFilter,
-    pageSize = PAGE_SIZE
+    pageSize = PAGE_SIZE,
+    _isStale?: () => boolean,
+    filters?: readonly ColumnFilter[]
   ): Promise<IQueryResult> {
+    if (filters && filters.length > 0) {
+      const limit = Math.max(1, Math.floor(pageSize));
+      const offset = Math.max(0, Math.floor(page)) * limit;
+      const quotedTable = quoteRemoteTable(table, this.dialect);
+      const whereSql = buildWhereClauseSql(filters, { dialect: this.dialect });
+      const orderSql = sortCol
+        ? ` ORDER BY ${quoteIdentForDialect(sortCol, this.dialect)} ${sortDirection === "DESC" ? "DESC" : "ASC"}`
+        : "";
+      const sql = `SELECT * FROM ${quotedTable} ${whereSql}${orderSql} LIMIT ${limit + 1} OFFSET ${offset}`;
+      const res = await this.api.runReadOnlyQuery(this.uri, sql);
+      const hasMore = res.rows.length > limit;
+      const rows = hasMore ? res.rows.slice(0, limit) : res.rows;
+      return {
+        columns: res.columns,
+        rows,
+        totalRows: hasMore ? -1 : offset + rows.length,
+        totalRowsEstimated: hasMore,
+        hasMore,
+        timeMs: res.timeMs,
+      };
+    }
     return this.api.getTableData(
       this.uri,
       table,

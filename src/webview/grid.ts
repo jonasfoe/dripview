@@ -1,7 +1,7 @@
 import {
   PAGE_SIZE_OPTIONS,
   getColumnTypeFamily,
-  isNumericColumnType,
+  type ColumnFilterOp,
   type ColumnInfo,
   type SortDir,
   type TableCountUpdatedMsg,
@@ -15,6 +15,7 @@ import type { SelectionController } from "./selection";
 import {
   VIRTUAL_ROW_HEIGHT,
   VIRTUAL_THRESHOLD,
+  buildMirroredTableSql,
   buildQueryFromClause,
   canExportSource,
   canSortSource,
@@ -25,6 +26,7 @@ import {
   computeColumnCenterScrollLeft,
   computeRowCenterScrollTop,
   computeVirtualWindow,
+  getActiveFilters,
   getActiveTable,
   getCategoryColorIndex,
   getCellClass,
@@ -36,7 +38,6 @@ import {
   isHighlightedCell,
   isTruncatedSource,
   quoteIdentSql,
-  quoteTableSql,
   type ColumnBarScale,
   type ColumnTextMeasurer,
   type ColumnVisualMode,
@@ -71,6 +72,20 @@ export function createGridController(deps: {
   cellPreview: CellPreviewController;
   onSelectTable: (table: string) => void;
   onRunQuery: () => void;
+  onApplyFilter: (filter: {
+    column: string;
+    op: ColumnFilterOp;
+    value?: string;
+    columnType?: string;
+  }) => void;
+  onClearColumnFilters: (column: string) => void;
+  onOpenFilterPopover: (opts: {
+    anchorRect: { left: number; top: number; bottom: number };
+    column: string;
+    columnType: string;
+  }) => void;
+  onBeforeSort: (colName: string, nextDir: SortDir | null) => void;
+  onAppendUndoRedoMenu: (menu: HTMLElement) => void;
 }): GridController {
   const {
     state,
@@ -82,6 +97,11 @@ export function createGridController(deps: {
     cellPreview,
     onSelectTable,
     onRunQuery,
+    onApplyFilter,
+    onClearColumnFilters,
+    onOpenFilterPopover,
+    onBeforeSort,
+    onAppendUndoRedoMenu,
   } = deps;
 
   let measureCtx: CanvasRenderingContext2D | null | undefined;
@@ -207,6 +227,7 @@ export function createGridController(deps: {
     if (!canSortSource(state.source)) return;
     if (state.source.kind === "empty") return;
 
+    onBeforeSort(colName, nextDir);
     const sortColumn = nextDir ? colName : null;
     const sortDir: SortDir = nextDir ?? "ASC";
     state.source.sortColumn = sortColumn;
@@ -216,13 +237,17 @@ export function createGridController(deps: {
     ui.showLoading();
 
     if (state.source.kind === "table") {
-      const quoted = quoteTableSql(state.source.table, state.schemaTables);
-      const orderClause = sortColumn
-        ? ` ORDER BY ${quoteIdentSql(sortColumn)} ${sortDir}`
-        : "";
       if (!state.editorDirty) {
         editor.setValue(
-          `SELECT * FROM ${quoted}${orderClause} LIMIT ${state.pageSize}`
+          buildMirroredTableSql(
+            state.source.table,
+            state.schemaTables,
+            state.source.filters,
+            sortColumn,
+            sortDir
+          ),
+          undefined,
+          { addToHistory: false }
         );
       }
       bridge.postMessage({
@@ -232,6 +257,7 @@ export function createGridController(deps: {
         pageSize: state.pageSize,
         sortColumn,
         sortDir,
+        filters: state.source.filters,
       });
     } else if (state.source.resultId !== null) {
       bridge.postMessage({
@@ -368,7 +394,43 @@ export function createGridController(deps: {
         );
       }
 
+      const colType = state.columns[colIdx]?.type ?? "";
       const fromClause = buildQueryFromClause(state.source, state.schemaTables);
+      ui.addContextMenuSeparator(menu);
+      ui.addContextMenuItem(menu, "Filter by value…", () => {
+        const th = els.dataGrid.querySelector(
+          `thead th[data-col-idx="${colIdx}"]`
+        ) as HTMLElement | null;
+        const rect = th?.getBoundingClientRect();
+        onOpenFilterPopover({
+          anchorRect: rect
+            ? { left: rect.left, top: rect.top, bottom: rect.bottom }
+            : { left: pos.x, top: pos.y, bottom: pos.y },
+          column: colName,
+          columnType: colType,
+        });
+      });
+      ui.addContextMenuItem(menu, "Filter: Exclude NULLs", () => {
+        onApplyFilter({
+          column: colName,
+          op: "is_not_null",
+          columnType: colType,
+        });
+      });
+      ui.addContextMenuItem(menu, "Filter: Only NULLs", () => {
+        onApplyFilter({
+          column: colName,
+          op: "is_null",
+          columnType: colType,
+        });
+      });
+      if (getActiveFilters(state.source).some((f) => f.column === colName)) {
+        const previewCol =
+          colName.length > 20 ? colName.slice(0, 20) + "…" : colName;
+        ui.addContextMenuItem(menu, `Clear filter on "${previewCol}"`, () => {
+          onClearColumnFilters(colName);
+        });
+      }
       if (fromClause) {
         ui.addContextMenuSeparator(menu);
         ui.addContextMenuItem(menu, "Value counts (GROUP BY)", () => {
@@ -377,32 +439,6 @@ export function createGridController(deps: {
           );
           state.editorDirty = true;
           onRunQuery();
-        });
-        ui.addContextMenuItem(menu, "Filter: Exclude NULLs", () => {
-          editor.setValue(
-            `SELECT *\nFROM ${fromClause}\nWHERE ${qCol} IS NOT NULL`
-          );
-          state.editorDirty = true;
-          onRunQuery();
-        });
-        ui.addContextMenuItem(menu, "Filter: Only NULLs", () => {
-          editor.setValue(
-            `SELECT *\nFROM ${fromClause}\nWHERE ${qCol} IS NULL`
-          );
-          state.editorDirty = true;
-          onRunQuery();
-        });
-        const colType = state.columns[colIdx]?.type ?? "";
-        ui.addContextMenuItem(menu, "Filter by value…", () => {
-          if (isNumericColumnType(colType)) {
-            const sql = `SELECT *\nFROM ${fromClause}\nWHERE ${qCol} = `;
-            editor.setValue(sql, sql.length);
-          } else {
-            const sql = `SELECT *\nFROM ${fromClause}\nWHERE ${qCol} = ''`;
-            editor.setValue(sql, sql.length - 1);
-          }
-          state.editorDirty = true;
-          editor.focus();
         });
       }
 
@@ -481,6 +517,7 @@ export function createGridController(deps: {
       );
     }
 
+    onAppendUndoRedoMenu(menu);
     ui.mountContextMenu(menu, pos, true);
   }
 
@@ -566,6 +603,75 @@ export function createGridController(deps: {
       cellPreview.openCellPreview(ri, ci);
     });
 
+    if (col?.name && state.source.kind !== "empty") {
+      ui.addContextMenuSeparator(menu);
+      if (isNull) {
+        ui.addContextMenuItem(menu, `Filter: ${col.name} IS NULL`, () => {
+          onApplyFilter({
+            column: col.name,
+            op: "is_null",
+            columnType: col.type,
+          });
+        });
+        ui.addContextMenuItem(menu, `Exclude: ${col.name} IS NOT NULL`, () => {
+          onApplyFilter({
+            column: col.name,
+            op: "is_not_null",
+            columnType: col.type,
+          });
+        });
+      } else {
+        const valPreview =
+          rawValue.length > 24 ? rawValue.slice(0, 24) + "…" : rawValue;
+        ui.addContextMenuItem(
+          menu,
+          `Filter: ${col.name} = ${valPreview}`,
+          () => {
+            if (truncated && resultId !== null) {
+              cellPreview.requestTruncatedCellAction({
+                resultId,
+                row: ri,
+                col: ci,
+                columnName: col.name,
+                action: "filterEq",
+              });
+            } else {
+              onApplyFilter({
+                column: col.name,
+                op: "eq",
+                value: rawValue,
+                columnType: col.type,
+              });
+            }
+          },
+          `Filter where ${col.name} = ${rawValue}`
+        );
+        ui.addContextMenuItem(
+          menu,
+          `Exclude: ${col.name} != ${valPreview}`,
+          () => {
+            if (truncated && resultId !== null) {
+              cellPreview.requestTruncatedCellAction({
+                resultId,
+                row: ri,
+                col: ci,
+                columnName: col.name,
+                action: "filterNeq",
+              });
+            } else {
+              onApplyFilter({
+                column: col.name,
+                op: "neq",
+                value: rawValue,
+                columnType: col.type,
+              });
+            }
+          },
+          `Exclude where ${col.name} = ${rawValue}`
+        );
+      }
+    }
+
     if (state.hasDripGrep && col?.name) {
       ui.addContextMenuSeparator(menu);
 
@@ -611,6 +717,7 @@ export function createGridController(deps: {
       );
     }
 
+    onAppendUndoRedoMenu(menu);
     ui.mountContextMenu(menu, { x: e.clientX, y: e.clientY }, true);
   }
 
@@ -964,21 +1071,27 @@ export function createGridController(deps: {
         : null
     );
 
+    const activeFilters = getActiveFilters(state.source);
     state.columns.forEach((col, i) => {
       const isSorted = canSort && sortColumn === col.name;
+      const isFiltered = activeFilters.some((f) => f.column === col.name);
       const arrow = canSort
         ? `<span class="sort-arrow${isSorted ? "" : " sort-arrow-idle"}" aria-hidden="true">${isSorted && sortDir === "DESC" ? "▼" : "▲"}</span>`
         : "";
+      const filterIcon = isFiltered
+        ? `<span class="filter-indicator" title="Column is filtered" aria-hidden="true"><svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor" stroke="none"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></svg></span>`
+        : "";
       const sortClass = canSort ? " col-sortable" : "";
       const sortedClass = isSorted ? " col-sorted" : "";
+      const filteredClass = isFiltered ? " col-filtered" : "";
       const highlightClass =
         state.highlight !== null && state.highlight.column === col.name
           ? " col-highlight"
           : "";
       const typeFamily = getColumnTypeFamily(col.type);
 
-      html += `<th class="${sortClass}${sortedClass}${highlightClass}" data-col-idx="${i}" title="${thTitle}">`;
-      html += `<div class="th-top"><span class="col-name">${esc(col.name)}</span>${arrow}</div>`;
+      html += `<th class="${sortClass}${sortedClass}${filteredClass}${highlightClass}" data-col-idx="${i}" title="${thTitle}">`;
+      html += `<div class="th-top"><span class="col-name">${esc(col.name)}</span>${filterIcon}${arrow}</div>`;
       html += `<span class="col-type col-type-${typeFamily}"><span class="col-type-dot" aria-hidden="true"></span>${esc(col.type)}</span>`;
       html += `<div class="col-resizer" data-col="${i}"></div>`;
       html += "</th>";
@@ -1237,6 +1350,7 @@ export function createGridController(deps: {
           pageSize: state.pageSize,
           sortColumn: state.source.sortColumn,
           sortDir: state.source.sortDir,
+          filters: state.source.filters,
         });
       } else if (state.source.kind === "query" && state.source.resultId !== null) {
         bridge.postMessage({
@@ -1270,15 +1384,6 @@ export function createGridController(deps: {
       const nextSize = parseInt(pageSizeSelect.value, 10);
       if (!Number.isFinite(nextSize) || nextSize <= 0) return;
       state.pageSize = nextSize;
-      if (!isDiff && state.source.kind === "table" && !state.editorDirty) {
-        const quoted = quoteTableSql(state.source.table, state.schemaTables);
-        const orderClause = state.source.sortColumn
-          ? ` ORDER BY ${quoteIdentSql(state.source.sortColumn)} ${state.source.sortDir}`
-          : "";
-        editor.setValue(
-          `SELECT * FROM ${quoted}${orderClause} LIMIT ${state.pageSize}`
-        );
-      }
       requestPage(0, nextSize);
     });
 

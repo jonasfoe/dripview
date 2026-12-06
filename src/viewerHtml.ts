@@ -71,6 +71,11 @@ export function getViewerHtml(
         </button>
         <div class="query-editor-wrapper" id="query-editor-wrapper">
           <div id="query-editor"></div>
+          <button type="button" class="editor-reset-btn" id="editor-reset-btn" style="display:none" title="Reset to default table query (SELECT *)" aria-label="Reset to default table query">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/>
+            </svg>
+          </button>
         </div>
         <div class="query-actions">
           <button class="btn btn-primary" id="run-btn" title="${modKey}+Enter (runs selection if highlighted)">
@@ -151,6 +156,14 @@ export function getViewerHtml(
         <div class="view-toggle-right" id="view-toggle-right" style="display:none">
           <button class="btn btn-secondary btn-sm" id="snapshot-btn" title="Save a snapshot of the current view to compare against another query or attached file/table (use + in Schema to attach files)">Snapshot</button>
           <button class="btn btn-secondary btn-sm" id="compare-btn" style="display:none">Compare</button>
+        </div>
+      </div>
+
+      <div class="filter-bar" id="filter-bar" style="display:none">
+        <div class="filter-chips" id="filter-chips"></div>
+        <div class="filter-bar-actions" id="filter-bar-actions">
+          <button type="button" class="status-link-btn" id="filter-clear-btn" title="Clear all active filters">Clear</button>
+          <button type="button" class="status-link-btn" id="filter-edit-sql-btn" style="display:none" title="Apply active filters to the SQL editor">Edit in SQL</button>
         </div>
       </div>
 

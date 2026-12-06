@@ -1,8 +1,12 @@
 import { quoteIdent, quoteTableRef } from "./duckdbFormats";
 import {
+  buildWhereClauseSql,
   normalizeSqlForCopy,
+  quoteIdentForDialect,
+  type ColumnFilter,
   type SchemaTable,
   type SortDir,
+  type SqlDialect,
 } from "./shared/types";
 
 export type ActiveResultSource =
@@ -11,6 +15,7 @@ export type ActiveResultSource =
       table: string;
       sortColumn?: string;
       sortDir?: SortDir;
+      filters?: ColumnFilter[];
     }
   | {
       kind: "query";
@@ -19,6 +24,7 @@ export type ActiveResultSource =
       sortColumn?: string;
       sortDir?: SortDir;
       sqlAlreadySorted?: boolean;
+      filters?: ColumnFilter[];
     };
 
 export interface DerivedResultSql {
@@ -35,25 +41,61 @@ export function isWrappableSelectSql(sql: string): boolean {
   return /^(?:SELECT|WITH|FROM|VALUES|TABLE)\b/i.test(stripped);
 }
 
+export function buildWrappedQuerySql(
+  baseSql: string,
+  opts: {
+    filters?: readonly ColumnFilter[];
+    sortColumn?: string;
+    sortDir?: SortDir;
+    dialect?: SqlDialect;
+  }
+): string | undefined {
+  const cleanBase = normalizeSqlForCopy(baseSql);
+  if (!cleanBase) return undefined;
+  const dialect = opts.dialect ?? "duckdb";
+  const whereSql = buildWhereClauseSql(opts.filters, { dialect });
+  if (!whereSql && !opts.sortColumn) {
+    return cleanBase;
+  }
+  let wrapped = `SELECT * FROM (\n${cleanBase}\n) AS _q`;
+  if (whereSql) {
+    wrapped += `\n${whereSql}`;
+  }
+  if (opts.sortColumn) {
+    const dir: SortDir = opts.sortDir === "DESC" ? "DESC" : "ASC";
+    wrapped += `\nORDER BY ${quoteIdentForDialect(opts.sortColumn, dialect)} ${dir}`;
+  }
+  return wrapped;
+}
+
 export function buildWrappedSortedSql(
   baseSql: string,
   sortColumn: string,
   sortDir: SortDir
 ): string | undefined {
-  const cleanBase = normalizeSqlForCopy(baseSql);
-  if (!cleanBase) return undefined;
-  const dir: SortDir = sortDir === "DESC" ? "DESC" : "ASC";
-  return `SELECT * FROM (\n${cleanBase}\n) AS _q\nORDER BY ${quoteIdent(sortColumn)} ${dir}`;
+  return buildWrappedQuerySql(baseSql, {
+    sortColumn,
+    sortDir,
+    dialect: "duckdb",
+  });
 }
 
 export function deriveActiveResultSql(
   source: ActiveResultSource,
   schemaTables: readonly SchemaTable[] | undefined,
-  engineKind: "duckdb" | "native" | undefined
+  engineKind: "duckdb" | "native" | undefined,
+  dialect?: SqlDialect
 ): DerivedResultSql {
   if (source.kind === "table") {
     const quotedTable = quoteTableRef(source.table, schemaTables);
-    const baseSql = `SELECT * FROM ${quotedTable}`;
+    const sqlDialect: SqlDialect =
+      engineKind === "native" ? (dialect ?? "mysql") : "duckdb";
+    const whereSql = buildWhereClauseSql(source.filters, {
+      dialect: sqlDialect,
+    });
+    const baseSql = whereSql
+      ? `SELECT * FROM ${quotedTable} ${whereSql}`
+      : `SELECT * FROM ${quotedTable}`;
     const dir: SortDir = source.sortDir === "DESC" ? "DESC" : "ASC";
     const orderedSql = source.sortColumn
       ? `${baseSql} ORDER BY ${quoteIdent(source.sortColumn)} ${dir}`
@@ -87,13 +129,16 @@ export function deriveActiveResultSql(
     };
   }
 
+  const needsSort = Boolean(source.sortColumn && !source.sqlAlreadySorted);
+  const hasFilters = Boolean(source.filters && source.filters.length > 0);
   const exportSql =
-    source.sortColumn && !source.sqlAlreadySorted && wrappable
-      ? buildWrappedSortedSql(
-          source.baseSql,
-          source.sortColumn,
-          source.sortDir === "DESC" ? "DESC" : "ASC"
-        )
+    wrappable && (hasFilters || needsSort)
+      ? buildWrappedQuerySql(source.baseSql, {
+          filters: source.filters,
+          sortColumn: needsSort ? source.sortColumn : undefined,
+          sortDir: source.sortDir,
+          dialect: "duckdb",
+        })
       : source.baseSql;
 
   return {

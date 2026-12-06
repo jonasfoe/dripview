@@ -295,9 +295,38 @@ textarea,
 }
 
 .query-editor-wrapper {
+  position: relative;
   flex: 1;
   min-width: 0;
   min-height: 36px;
+}
+
+.query-editor-wrapper.has-reset-btn .cm-content {
+  padding-right: 28px;
+}
+
+.editor-reset-btn {
+  position: absolute;
+  top: 5px;
+  right: 6px;
+  z-index: 3;
+  background: none;
+  border: none;
+  color: var(--vscode-descriptionForeground, var(--vscode-editor-foreground));
+  cursor: pointer;
+  padding: 3px;
+  border-radius: 4px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0.4;
+  transition: opacity 0.15s, background 0.15s, color 0.15s;
+}
+
+.editor-reset-btn:hover {
+  opacity: 0.95;
+  color: var(--vscode-editor-foreground);
+  background: var(--vscode-toolbar-hoverBackground, rgba(128, 128, 128, 0.16));
 }
 
 .query-editor-wrapper:not(.resized) .cm-scroller {
@@ -490,6 +519,21 @@ body.vscode-high-contrast-light .btn-ai {
   margin: 4px 6px;
 }
 
+.context-menu-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.context-menu-shortcut {
+  margin-left: auto;
+  padding-left: 16px;
+  opacity: 0.55;
+  font-size: 11px;
+  flex-shrink: 0;
+}
+
 /* ─── Query History Dropdown ─── */
 
 .history-dropdown {
@@ -596,6 +640,134 @@ body.vscode-high-contrast-light .btn-ai {
 .status-selection {
   color: var(--vscode-editor-foreground);
   font-weight: 500;
+}
+
+/* ─── Filter bar & popover ─── */
+
+.filter-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 4px 14px;
+  border-bottom: 1px solid var(--vscode-panel-border, transparent);
+  background: color-mix(in srgb, var(--vscode-editor-background) 96%, var(--vscode-textLink-foreground, #3794ff) 4%);
+  flex-shrink: 0;
+  font-size: 11px;
+}
+
+.filter-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+
+.filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 4px 1px 8px;
+  border-radius: 10px;
+  background: var(--vscode-badge-background);
+  color: var(--vscode-badge-foreground);
+  max-width: 280px;
+  line-height: 17px;
+}
+
+.filter-chip-label {
+  background: none;
+  border: none;
+  color: inherit;
+  font: inherit;
+  padding: 0;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 244px;
+}
+
+.filter-chip-label:hover {
+  text-decoration: underline;
+}
+
+.filter-chip-remove {
+  background: none;
+  border: none;
+  color: inherit;
+  font-size: 12px;
+  line-height: 1;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0.72;
+  flex-shrink: 0;
+}
+
+.filter-chip-remove:hover {
+  opacity: 1;
+  background: rgba(128, 128, 128, 0.25);
+}
+
+.filter-bar-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.filter-popover {
+  position: fixed;
+  width: 256px;
+  background: var(--vscode-dropdown-background, var(--vscode-editor-background));
+  border: 1px solid var(--vscode-dropdown-border, var(--vscode-panel-border));
+  border-radius: 6px;
+  z-index: 210;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.filter-popover-title {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--vscode-descriptionForeground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.filter-popover-select,
+.filter-popover-input {
+  width: 100%;
+  background: var(--vscode-input-background);
+  color: var(--vscode-input-foreground);
+  border: 1px solid var(--vscode-input-border, var(--vscode-panel-border, transparent));
+  border-radius: 4px;
+  padding: 4px 7px;
+  font-size: 12px;
+  font-family: inherit;
+}
+
+.filter-popover-select:focus,
+.filter-popover-input:focus {
+  outline: 1px solid var(--vscode-focusBorder);
+}
+
+.filter-popover-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
 }
 
 /* ─── Result area ─── */
@@ -728,6 +900,19 @@ body.vscode-high-contrast-light .btn-ai {
 
 .col-sorted {
   color: var(--vscode-textLink-foreground, var(--vscode-editor-foreground));
+}
+
+.col-filtered .col-name {
+  color: var(--vscode-textLink-foreground, var(--vscode-focusBorder));
+}
+
+.filter-indicator {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--vscode-textLink-foreground, var(--vscode-focusBorder));
+  opacity: 0.9;
 }
 
 .th-top {

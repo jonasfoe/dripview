@@ -1,4 +1,9 @@
-import type { DeepLinkTarget, SchemaInfo, SortDir } from "./shared/types";
+import type {
+  ColumnFilter,
+  DeepLinkTarget,
+  SchemaInfo,
+  SortDir,
+} from "./shared/types";
 
 export type RemoteSslMode = "require" | "pin-cert" | "disable" | "skip-verify";
 
@@ -107,7 +112,8 @@ export interface IDataProvider {
     sortDirection?: SortDir,
     where?: RemoteWhereFilter,
     pageSize?: number,
-    isStale?: () => boolean
+    isStale?: () => boolean,
+    filters?: readonly ColumnFilter[]
   ): Promise<IQueryResult>;
   describeTable?(table: string): Promise<IQueryResult>;
   countTableRows?(table: string): Promise<number>;

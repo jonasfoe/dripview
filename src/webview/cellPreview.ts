@@ -22,8 +22,14 @@ export function createCellPreviewController(deps: {
   state: ViewerState;
   els: WebviewElements;
   bridge: HostBridge;
+  onFilterCellValue?: (
+    colName: string,
+    op: "eq" | "neq",
+    value: string,
+    colType?: string
+  ) => void;
 }): CellPreviewController {
-  const { state, els, bridge } = deps;
+  const { state, els, bridge, onFilterCellValue } = deps;
 
   function canSearchCell(
     col: ColumnInfo | undefined,
@@ -153,6 +159,20 @@ export function createCellPreviewController(deps: {
         column: req.columnName,
         value: rawValue,
       });
+      return;
+    }
+
+    if (
+      (req.action === "filterEq" || req.action === "filterNeq") &&
+      rawValue !== null
+    ) {
+      const colType = state.columns[req.col]?.type ?? "";
+      onFilterCellValue?.(
+        req.columnName,
+        req.action === "filterEq" ? "eq" : "neq",
+        rawValue,
+        colType
+      );
     }
   }
 

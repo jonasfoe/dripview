@@ -1,5 +1,11 @@
 import {
+  removeColumnFilter,
+  removeColumnFiltersForColumn,
+  upsertColumnFilter,
+  type ColumnFilter,
+  type ColumnFilterOp,
   type QueryResultMsg,
+  type SortDir,
   type WebviewIncomingMessage,
 } from "../shared/types";
 import { getHostBridge } from "./bridge";
@@ -8,41 +14,326 @@ import { createChartsController } from "./charts";
 import { createDiffController } from "./diff";
 import { createUiChrome, getElements } from "./dom";
 import { createEditor, type EditorController } from "./editor";
+import { createFiltersController, type FiltersController } from "./filters";
 import { createGridController, type GridController } from "./grid";
 import { createSelectionController } from "./selection";
 import { createSidebarController, type SidebarController } from "./sidebar";
 import {
   applyQueryResultToState,
+  buildMirroredTableSql,
   canExportSource,
   clearHighlightTarget,
   createInitialState,
+  createViewHistory,
+  getActiveFilters,
   getActiveTable,
   getContextTable,
   getResultId,
-  quoteTableSql,
+  isDefaultTableView,
+  popViewRedo,
+  popViewUndo,
+  pushViewHistory,
+  type ViewSnapshot,
 } from "./state";
 
 const bridge = getHostBridge();
 const els = getElements();
 const state = createInitialState();
+const viewHistory = createViewHistory(50);
 const ui = createUiChrome(state, els);
 
 const isMac = navigator.userAgent.includes("Mac");
 const modKey = isMac ? "Cmd" : "Ctrl";
 
+let nextFilterId = 1;
+let isRestoringHistory = false;
+let focusEditorAfterResult = false;
+
 const editor: EditorController = createEditor(els.queryEditorEl, {
-  onRun: runQuery,
+  onRun: () => runQuery(),
   onExplain: runExplain,
   onUserEdit: (isEmpty) => {
     state.editorDirty = !isEmpty;
+    updateResetButtonVisibility();
   },
   placeholder: `Write SQL and press ${modKey}+Enter to run...`,
 });
 
 let grid!: GridController;
 let sidebar!: SidebarController;
+let filtersCtrl!: FiltersController;
 
-const cellPreview = createCellPreviewController({ state, els, bridge });
+function updateResetButtonVisibility(): void {
+  const hasAnyTable = Boolean(
+    getContextTable(state.source) ?? state.schemaTables[0]?.name
+  );
+  const showReset =
+    hasAnyTable &&
+    state.source.kind !== "empty" &&
+    !isDefaultTableView(state, editor.getValue());
+  els.editorResetBtn.style.display = showReset ? "flex" : "none";
+  els.queryEditorWrapper.classList.toggle("has-reset-btn", showReset);
+}
+
+function captureCurrentSnapshot(label: string): ViewSnapshot | null {
+  if (state.source.kind === "empty") return null;
+  if (state.source.kind === "table") {
+    return {
+      label,
+      kind: "table",
+      table: state.source.table,
+      filters: state.source.filters.map((f) => ({ ...f })),
+      sortColumn: state.source.sortColumn,
+      sortDir: state.source.sortDir,
+      sql: editor.getValue(),
+      editorDirty: state.editorDirty,
+      baseSql: null,
+    };
+  }
+  return {
+    label,
+    kind: "query",
+    table: state.source.contextTable,
+    filters: state.source.filters.map((f) => ({ ...f })),
+    sortColumn: state.source.sortColumn,
+    sortDir: state.source.sortDir,
+    sql: editor.getValue(),
+    editorDirty: state.editorDirty,
+    baseSql: state.source.activeSql,
+  };
+}
+
+function recordViewTransition(label: string): void {
+  if (isRestoringHistory) return;
+  const snap = captureCurrentSnapshot(label);
+  if (snap) {
+    pushViewHistory(viewHistory, snap);
+  }
+}
+
+function restoreViewSnapshot(snap: ViewSnapshot, noticePrefix: string): void {
+  const label = snap.label;
+  pendingColumnFocus = null;
+  isRestoringHistory = true;
+  try {
+    state.editorDirty = snap.editorDirty;
+    editor.setValue(snap.sql, undefined, { addToHistory: false });
+    updateResetButtonVisibility();
+    clearHighlightTarget(state);
+    ui.showLoading();
+    ui.clearError();
+    if (snap.kind === "table" && snap.table) {
+      state.page = 0;
+      state.pendingTable = snap.table;
+      state.isLoadingResult = true;
+      sidebar.syncSidebarActiveState();
+      bridge.postMessage({
+        type: "selectTable",
+        table: snap.table,
+        page: 0,
+        pageSize: state.pageSize,
+        sortColumn: snap.sortColumn,
+        sortDir: snap.sortDir,
+        filters: snap.filters,
+      });
+    } else if (snap.kind === "query" && snap.baseSql) {
+      state.pendingTable = null;
+      state.isLoadingResult = true;
+      bridge.postMessage({
+        type: "runQuery",
+        sql: snap.baseSql,
+        filters: snap.filters,
+        sortColumn: snap.sortColumn,
+        sortDir: snap.sortDir,
+        contextTable: snap.table ?? undefined,
+        skipHistory: true,
+      });
+    }
+    ui.showStatusNotice(`${noticePrefix} ${label}`);
+  } finally {
+    isRestoringHistory = false;
+  }
+}
+
+function undoView(): boolean {
+  const cur = captureCurrentSnapshot("Undo");
+  if (!cur) return false;
+  const target = popViewUndo(viewHistory, cur);
+  if (!target) return false;
+  restoreViewSnapshot(target, "Undid");
+  return true;
+}
+
+function redoView(): boolean {
+  const cur = captureCurrentSnapshot("Redo");
+  if (!cur) return false;
+  const target = popViewRedo(viewHistory, cur);
+  if (!target) return false;
+  restoreViewSnapshot(target, "Redid");
+  return true;
+}
+
+function appendUndoRedoMenu(menu: HTMLElement): void {
+  const undoSnap = viewHistory.undoStack[viewHistory.undoStack.length - 1];
+  const redoSnap = viewHistory.redoStack[viewHistory.redoStack.length - 1];
+  ui.addContextMenuSeparator(menu);
+  ui.addContextMenuItem(
+    menu,
+    undoSnap ? `Undo: ${undoSnap.label}` : "Undo",
+    () => {
+      undoView();
+    },
+    undoSnap ? `Undo ${undoSnap.label}` : "Nothing to undo",
+    { disabled: !undoSnap, shortcut: `${modKey}+Z` }
+  );
+  ui.addContextMenuItem(
+    menu,
+    redoSnap ? `Redo: ${redoSnap.label}` : "Redo",
+    () => {
+      redoView();
+    },
+    redoSnap ? `Redo ${redoSnap.label}` : "Nothing to redo",
+    { disabled: !redoSnap, shortcut: `${modKey}+Shift+Z` }
+  );
+}
+
+function applyFilters(nextFilters: ColumnFilter[], label: string): void {
+  if (state.source.kind === "empty") return;
+  recordViewTransition(label);
+  state.page = 0;
+  clearHighlightTarget(state);
+  ui.showLoading();
+  ui.clearError();
+
+  if (state.source.kind === "table") {
+    state.source.filters = nextFilters;
+    if (!state.editorDirty) {
+      editor.setValue(
+        buildMirroredTableSql(
+          state.source.table,
+          state.schemaTables,
+          nextFilters,
+          state.source.sortColumn,
+          state.source.sortDir
+        ),
+        undefined,
+        { addToHistory: false }
+      );
+    }
+    filtersCtrl.renderFilterBar();
+    updateResetButtonVisibility();
+    bridge.postMessage({
+      type: "selectTable",
+      table: state.source.table,
+      page: 0,
+      pageSize: state.pageSize,
+      sortColumn: state.source.sortColumn,
+      sortDir: state.source.sortDir,
+      filters: nextFilters,
+    });
+  } else if (state.source.resultId !== null) {
+    bridge.postMessage({
+      type: "filterQueryResult",
+      resultId: state.source.resultId,
+      filters: nextFilters,
+    });
+  }
+}
+
+function handleApplyFilterInput(input: {
+  id?: string;
+  column: string;
+  op: ColumnFilterOp;
+  value?: string;
+  columnType?: string;
+}): void {
+  const current = getActiveFilters(state.source);
+  const nextFilter: ColumnFilter = {
+    id: input.id ?? `f_${nextFilterId++}`,
+    column: input.column,
+    op: input.op,
+    value: input.value,
+    columnType: input.columnType,
+  };
+  const nextFilters = upsertColumnFilter(current, nextFilter);
+  const label = input.id
+    ? `edit filter ${input.column}`
+    : `filter ${input.column}`;
+  applyFilters(nextFilters, label);
+}
+
+function handleRemoveFilter(id: string): void {
+  const current = getActiveFilters(state.source);
+  const target = current.find((f) => f.id === id);
+  const nextFilters = removeColumnFilter(current, id);
+  applyFilters(
+    nextFilters,
+    target ? `remove filter ${target.column}` : "remove filter"
+  );
+}
+
+function handleClearColumnFilters(column: string): void {
+  const current = getActiveFilters(state.source);
+  const nextFilters = removeColumnFiltersForColumn(current, column);
+  applyFilters(nextFilters, `clear filter ${column}`);
+}
+
+function handleClearAllFilters(): void {
+  if (getActiveFilters(state.source).length === 0) return;
+  applyFilters([], "clear filters");
+}
+
+function editFiltersInSql(): void {
+  if (state.source.kind === "empty") return;
+  const filters = getActiveFilters(state.source);
+  if (filters.length === 0) return;
+  recordViewTransition("edit filters in SQL");
+
+  if (state.source.kind === "table") {
+    const sql = buildMirroredTableSql(
+      state.source.table,
+      state.schemaTables,
+      filters,
+      state.source.sortColumn,
+      state.source.sortDir
+    );
+    editor.setValue(sql);
+    state.editorDirty = true;
+    updateResetButtonVisibility();
+    focusEditorAfterResult = true;
+    runQuery({ skipHistoryRecord: true });
+  } else if (state.source.resultId !== null) {
+    clearHighlightTarget(state);
+    ui.showLoading();
+    ui.clearError();
+    focusEditorAfterResult = true;
+    bridge.postMessage({
+      type: "filterQueryResult",
+      resultId: state.source.resultId,
+      filters,
+      applyToSql: true,
+    });
+  }
+}
+
+function resetToDefaultTable(): void {
+  const targetTable =
+    getContextTable(state.source) ?? state.schemaTables[0]?.name;
+  if (!targetTable) return;
+  if (isDefaultTableView(state, editor.getValue())) return;
+  recordViewTransition("reset query");
+  state.editorDirty = false;
+  selectTable(targetTable, undefined, { skipHistory: true });
+}
+
+const cellPreview = createCellPreviewController({
+  state,
+  els,
+  bridge,
+  onFilterCellValue: (column, op, value, columnType) => {
+    handleApplyFilterInput({ column, op, value, columnType });
+  },
+});
 
 const selection = createSelectionController({
   state,
@@ -53,6 +344,17 @@ const selection = createSelectionController({
   onShowCellContextMenu: (e, ri, ci) => grid.showCellContextMenu(e, ri, ci),
 });
 
+filtersCtrl = createFiltersController({
+  state,
+  els,
+  ui,
+  onApplyFilter: handleApplyFilterInput,
+  onRemoveFilter: handleRemoveFilter,
+  onClearFilters: handleClearAllFilters,
+  onEditFiltersInSql: editFiltersInSql,
+  onAppendUndoRedoMenu: appendUndoRedoMenu,
+});
+
 grid = createGridController({
   state,
   els,
@@ -61,8 +363,15 @@ grid = createGridController({
   ui,
   selection,
   cellPreview,
-  onSelectTable: selectTable,
-  onRunQuery: runQuery,
+  onSelectTable: (table) => selectTable(table),
+  onRunQuery: () => runQuery(),
+  onApplyFilter: handleApplyFilterInput,
+  onClearColumnFilters: handleClearColumnFilters,
+  onOpenFilterPopover: (opts) => filtersCtrl.openFilterPopover(opts),
+  onBeforeSort: (colName, nextDir) => {
+    recordViewTransition(nextDir ? `sort ${colName}` : "clear sort");
+  },
+  onAppendUndoRedoMenu: appendUndoRedoMenu,
 });
 
 sidebar = createSidebarController({
@@ -90,7 +399,7 @@ const diff = createDiffController({
 
 let pendingColumnFocus: { table: string; column: string } | null = null;
 
-function runQuery(): void {
+function runQuery(opts?: { skipHistoryRecord?: boolean }): void {
   const selected = editor.getSelectedText().trim();
   const sql = selected || editor.getValue().trim();
   const nonCommentSql = sql
@@ -99,8 +408,12 @@ function runQuery(): void {
     .join("\n")
     .trim();
   if (!nonCommentSql) return;
+  if (!opts?.skipHistoryRecord) {
+    recordViewTransition("run query");
+  }
   pendingColumnFocus = null;
   state.editorDirty = true;
+  updateResetButtonVisibility();
   state.pendingTable = null;
   state.isLoadingResult = true;
   clearHighlightTarget(state);
@@ -120,6 +433,7 @@ function runExplain(): void {
   const selected = editor.getSelectedText().trim();
   const sql = selected || editor.getValue().trim();
   if (!sql) return;
+  recordViewTransition("explain query");
   pendingColumnFocus = null;
   state.pendingTable = null;
   state.isLoadingResult = true;
@@ -132,16 +446,27 @@ function runExplain(): void {
   bridge.postMessage({ type: "runQuery", sql: "EXPLAIN " + sql });
 }
 
-function selectTable(name: string, focusCol?: string): void {
+function selectTable(
+  name: string,
+  focusCol?: string,
+  opts?: { skipHistory?: boolean }
+): void {
+  if (!opts?.skipHistory) {
+    recordViewTransition(`switch to ${name}`);
+  }
   pendingColumnFocus = focusCol ? { table: name, column: focusCol } : null;
   state.page = 0;
   state.pendingTable = name;
   state.isLoadingResult = true;
   clearHighlightTarget(state);
-  const quoted = quoteTableSql(name, state.schemaTables);
   if (!state.editorDirty) {
-    editor.setValue(`SELECT * FROM ${quoted} LIMIT ${state.pageSize}`);
+    editor.setValue(
+      buildMirroredTableSql(name, state.schemaTables, [], null, "ASC"),
+      undefined,
+      { addToHistory: false }
+    );
   }
+  updateResetButtonVisibility();
   ui.showLoading();
   ui.clearError();
   sidebar.syncSidebarActiveState();
@@ -196,11 +521,18 @@ function renderResult(result: QueryResultMsg): void {
   sidebar.syncSidebarActiveState();
 
   if (result.executedSql) {
-    editor.setValue(result.executedSql);
+    editor.setValue(result.executedSql, undefined, { addToHistory: false });
     state.editorDirty = !result.table;
   }
 
+  filtersCtrl.renderFilterBar();
+  updateResetButtonVisibility();
   grid.renderStatusBar();
+
+  if (focusEditorAfterResult) {
+    focusEditorAfterResult = false;
+    editor.focus();
+  }
 
   els.emptyState.style.display = "none";
   ui.clearError();
@@ -288,6 +620,7 @@ function renderHistory(history: string[]): void {
         e.stopPropagation();
         editor.setValue(sql);
         state.editorDirty = true;
+        updateResetButtonVisibility();
         editor.focus();
         els.historyDropdown.style.display = "none";
       });
@@ -380,7 +713,109 @@ bridge.onMessage((msg: WebviewIncomingMessage) => {
 
 // ─── Toolbar & global event listeners ───
 
-els.runBtn.addEventListener("click", runQuery);
+els.runBtn.addEventListener("click", () => runQuery());
+els.editorResetBtn.addEventListener("click", resetToDefaultTable);
+
+els.queryEditorEl.addEventListener("contextmenu", (e) => {
+  const me = e as MouseEvent;
+  me.preventDefault();
+  me.stopPropagation();
+  ui.closeContextMenu();
+
+  const menu = document.createElement("div");
+  menu.className = "context-menu";
+  const selectedText = editor.getSelectedText();
+  const hasSelection = selectedText.length > 0;
+
+  ui.addContextMenuItem(
+    menu,
+    "Undo",
+    () => {
+      editor.undo();
+      editor.focus();
+    },
+    "Undo SQL edit",
+    { disabled: !editor.canUndo(), shortcut: `${modKey}+Z` }
+  );
+  ui.addContextMenuItem(
+    menu,
+    "Redo",
+    () => {
+      editor.redo();
+      editor.focus();
+    },
+    "Redo SQL edit",
+    { disabled: !editor.canRedo(), shortcut: `${modKey}+Shift+Z` }
+  );
+  ui.addContextMenuSeparator(menu);
+  ui.addContextMenuItem(
+    menu,
+    "Cut",
+    () => {
+      if (!selectedText) return;
+      void navigator.clipboard.writeText(selectedText);
+      editor.replaceSelection("");
+    },
+    undefined,
+    { disabled: !hasSelection, shortcut: `${modKey}+X` }
+  );
+  ui.addContextMenuItem(
+    menu,
+    "Copy",
+    () => {
+      if (!selectedText) return;
+      void navigator.clipboard.writeText(selectedText);
+    },
+    undefined,
+    { disabled: !hasSelection, shortcut: `${modKey}+C` }
+  );
+  ui.addContextMenuItem(
+    menu,
+    "Paste",
+    () => {
+      void navigator.clipboard
+        .readText()
+        .then((text) => {
+          if (text) editor.replaceSelection(text);
+        })
+        .catch(() => {
+          editor.focus();
+        });
+    },
+    undefined,
+    { shortcut: `${modKey}+V` }
+  );
+  ui.addContextMenuItem(
+    menu,
+    "Select All",
+    () => {
+      editor.selectAll();
+    },
+    undefined,
+    { shortcut: `${modKey}+A` }
+  );
+  ui.addContextMenuSeparator(menu);
+  ui.addContextMenuItem(
+    menu,
+    "Run Query",
+    () => runQuery(),
+    undefined,
+    { shortcut: `${modKey}+Enter` }
+  );
+  const resetTarget =
+    getContextTable(state.source) ?? state.schemaTables[0]?.name;
+  if (
+    resetTarget &&
+    state.source.kind !== "empty" &&
+    !isDefaultTableView(state, editor.getValue())
+  ) {
+    ui.addContextMenuItem(menu, "Reset to default table", () => {
+      resetToDefaultTable();
+    });
+  }
+
+  ui.mountContextMenu(menu, { x: me.clientX, y: me.clientY }, true);
+});
 els.askAiBtn.addEventListener("click", () => {
   bridge.postMessage({ type: "openAiChat" });
 });
@@ -478,17 +913,38 @@ els.queryResizer.addEventListener("dblclick", () => {
 });
 
 document.addEventListener("keydown", (e) => {
-  if ((e.ctrlKey || e.metaKey) && e.key === "l") {
+  const mod = (e.ctrlKey || e.metaKey) && !e.altKey;
+  if (mod && e.key.toLowerCase() === "l") {
     e.preventDefault();
     editor.focus();
+    return;
+  }
+  if (mod && (e.key.toLowerCase() === "z" || (e.key.toLowerCase() === "y" && !e.shiftKey))) {
+    const targetEl = e.target instanceof Element ? e.target : null;
+    if (
+      targetEl?.closest(
+        'input, textarea, select, [contenteditable="true"], .cm-editor'
+      )
+    ) {
+      return;
+    }
+    const isRedo = e.key.toLowerCase() === "y" || e.shiftKey;
+    const handled = isRedo ? redoView() : undoView();
+    if (handled) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+    return;
   }
   if (e.key === "Escape") {
     const hadOverlay =
       els.cellPreview.style.display !== "none" ||
       els.historyDropdown.style.display !== "none" ||
       els.actionsDropdown.style.display !== "none" ||
-      document.querySelector(".context-menu") !== null;
+      document.querySelector(".context-menu") !== null ||
+      document.querySelector(".filter-popover") !== null;
     cellPreview.closeCellPreview();
+    filtersCtrl.closeFilterPopover();
     ui.closeTransientPopovers();
     if (
       !hadOverlay &&

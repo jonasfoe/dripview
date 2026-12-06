@@ -1025,4 +1025,370 @@ describe("DripViewSession host behavior and single-source-of-truth", () => {
       vtxSession.dispose();
     }
   });
+
+  it("supports structured view filters in table, query, refresh, export, chart, and RemoteDbProvider modes", async () => {
+    const { RemoteDbProvider, ai } = env.exports;
+    const { DripViewSession } = ai;
+    const filterCsv = join(sessionDir, "filter-data.csv");
+    writeFileSync(
+      filterCsv,
+      [
+        "id,tag,score",
+        "1,alpha,10",
+        "2,50%_beta,20",
+        "3,,30",
+        "4,alpha,40",
+        "5,gamma,50",
+      ].join("\n"),
+      "utf8"
+    );
+
+    const mockContext = createMockContext(env.mockVscode);
+    const { webview, postedMessages, dispatch } = createMockWebview();
+    const session = new DripViewSession(
+      mockContext,
+      webview,
+      env.mockVscode.Uri.file(filterCsv)
+    );
+
+    try {
+      await session.initialize();
+      await dispatch({ type: "ready" });
+
+      const initSchema = postedMessages.find((m) => m.type === "schemaLoaded");
+      assert.equal(initSchema.schema.tables[0].rowCount, 5);
+
+      const initResult = postedMessages.find((m) => m.type === "queryResult");
+      assert.equal(initResult.executedSql, 'SELECT * FROM "data"');
+
+      // 1. Filtered selectTable (contains with %/_ + numeric range + ORDER BY)
+      const filters1 = [
+        { id: "f1", column: "tag", op: "contains", value: "50%_", columnType: "VARCHAR" },
+      ];
+      await dispatch({
+        type: "selectTable",
+        table: "data",
+        page: 0,
+        pageSize: 100,
+        filters: filters1,
+      });
+      const pctRes = postedMessages[postedMessages.length - 1];
+      assert.equal(pctRes.totalRows, 1);
+      assert.deepEqual(pctRes.rows, [[2, "50%_beta", 20]]);
+      assert.deepEqual(pctRes.filters, filters1);
+
+      // Schema table row count must NOT be overwritten by filtered table loads
+      const schemaUpdatesAfterFilter = postedMessages
+        .filter((m) => m.type === "schemaLoaded")
+        .pop();
+      assert.equal(schemaUpdatesAfterFilter.schema.tables[0].rowCount, 5);
+
+      // 2. IS NULL and IS NOT NULL + numeric filter + pagination + export
+      await dispatch({
+        type: "selectTable",
+        table: "data",
+        page: 0,
+        pageSize: 100,
+        filters: [{ id: "f2", column: "tag", op: "is_null" }],
+      });
+      const nullRes = postedMessages[postedMessages.length - 1];
+      assert.deepEqual(nullRes.rows, [[3, null, 30]]);
+
+      const rangeFilters = [
+        { id: "f3", column: "tag", op: "is_not_null" },
+        { id: "f4", column: "score", op: "gte", value: "20", columnType: "BIGINT" },
+      ];
+      await dispatch({
+        type: "selectTable",
+        table: "data",
+        page: 0,
+        pageSize: 10,
+        sortColumn: "id",
+        sortDir: "DESC",
+        filters: rangeFilters,
+      });
+      const page0 = postedMessages[postedMessages.length - 1];
+      assert.equal(page0.totalRows, 3);
+      assert.deepEqual(page0.rows, [
+        [5, "gamma", 50],
+        [4, "alpha", 40],
+        [2, "50%_beta", 20],
+      ]);
+
+      // Export reflects filtered + sorted dataset
+      const filteredExportPath = join(sessionDir, "filtered_export.csv");
+      env.mockState.saveDialogUri = env.mockVscode.Uri.file(filteredExportPath);
+      await dispatch({ type: "exportToFile", format: "csv" });
+      assert.deepEqual(
+        readFileSync(filteredExportPath, "utf8").trim().split("\n"),
+        ["id,tag,score", "5,gamma,50", "4,alpha,40", "2,50%_beta,20"]
+      );
+
+      // Chart data reflects filtered dataset
+      await dispatch({ type: "getChartData", resultId: page0.resultId });
+      const chartMsg = postedMessages[postedMessages.length - 1];
+      assert.equal(chartMsg.type, "chartData");
+      assert.equal(chartMsg.totalRows, 3);
+
+      // Refresh preserves table filters
+      const beforeRefresh = postedMessages.length;
+      await dispatch({ type: "refresh" });
+      const refreshedTbl = postedMessages
+        .slice(beforeRefresh)
+        .find((m) => m.type === "queryResult");
+      assert.equal(refreshedTbl.totalRows, 3);
+      assert.deepEqual(refreshedTbl.filters, rangeFilters);
+
+      // Filtered countTableRows must NOT overwrite cached schema rowCount
+      await dispatch({
+        type: "countTableRows",
+        table: "data",
+        resultId: refreshedTbl.resultId,
+      });
+      const filteredCountMsg = postedMessages[postedMessages.length - 1];
+      assert.equal(filteredCountMsg.type, "tableCountUpdated");
+      assert.equal(filteredCountMsg.rowCount, 3);
+      const schemaBeforeUnfiltered = postedMessages
+        .filter((m) => m.type === "schemaLoaded")
+        .pop();
+      assert.equal(schemaBeforeUnfiltered.schema.tables[0].rowCount, 5);
+
+      // Filtered multi-page pagination (pageSize min is 10)
+      const pagedCsv = join(sessionDir, "filter-paged.csv");
+      writeFileSync(
+        pagedCsv,
+        ["id,grp", ...Array.from({ length: 15 }, (_, i) => `${i + 1},${i % 2 === 0 ? "even" : "odd"}`)].join("\n"),
+        "utf8"
+      );
+      const pagedMock = createMockWebview();
+      const pagedSession = new DripViewSession(
+        createMockContext(env.mockVscode),
+        pagedMock.webview,
+        env.mockVscode.Uri.file(pagedCsv)
+      );
+      try {
+        await pagedSession.initialize();
+        await pagedMock.dispatch({ type: "ready" });
+        const oddFilter = [{ id: "pf1", column: "grp", op: "eq", value: "odd", columnType: "VARCHAR" }];
+        await pagedMock.dispatch({
+          type: "selectTable",
+          table: "data",
+          page: 0,
+          pageSize: 10,
+          filters: oddFilter,
+        });
+        const p0Odd = pagedMock.postedMessages[pagedMock.postedMessages.length - 1];
+        assert.equal(p0Odd.totalRows, 7);
+        assert.equal(p0Odd.rows.length, 7);
+
+        // Multi-page (> 10 rows) filtered pagination: page 0 -> 10 rows, page 1 -> 5 rows
+        await pagedMock.dispatch({
+          type: "selectTable",
+          table: "data",
+          page: 0,
+          pageSize: 10,
+          filters: [{ id: "pf3", column: "grp", op: "is_not_null" }],
+        });
+        const p0All = pagedMock.postedMessages[pagedMock.postedMessages.length - 1];
+        assert.equal(p0All.totalRows, 15);
+        assert.equal(p0All.rows.length, 10);
+
+        await pagedMock.dispatch({
+          type: "selectTable",
+          table: "data",
+          page: 1,
+          pageSize: 10,
+          filters: [{ id: "pf3", column: "grp", op: "is_not_null" }],
+        });
+        const p1All = pagedMock.postedMessages[pagedMock.postedMessages.length - 1];
+        assert.equal(p1All.totalRows, 15);
+        assert.equal(p1All.rows.length, 5);
+        assert.equal(p1All.rows[0][0], 11);
+      } finally {
+        pagedSession.dispose();
+      }
+
+      // 3. filterQueryResult on wrappable SQL (never nests AS _q, keeps baseSql clean)
+      const baseSql = 'SELECT id, tag, score FROM "data"';
+      await dispatch({ type: "runQuery", sql: baseSql });
+      const qInit = postedMessages[postedMessages.length - 1];
+
+      const qFilter1 = [
+        { id: "qf1", column: "tag", op: "eq", value: "alpha", columnType: "VARCHAR" },
+      ];
+      await dispatch({
+        type: "filterQueryResult",
+        resultId: qInit.resultId,
+        filters: qFilter1,
+      });
+      const qFiltered1 = postedMessages[postedMessages.length - 1];
+      assert.equal(qFiltered1.executedSql, undefined);
+      assert.equal(qFiltered1.activeSql, baseSql);
+      assert.equal(qFiltered1.totalRows, 2);
+      assert.equal((qFiltered1.exportSql.match(/AS _q/g) ?? []).length, 1);
+
+      const qFilter2 = [
+        ...qFilter1,
+        { id: "qf2", column: "score", op: "gt", value: "20", columnType: "BIGINT" },
+      ];
+      await dispatch({
+        type: "filterQueryResult",
+        resultId: qFiltered1.resultId,
+        filters: qFilter2,
+      });
+      const qFiltered2 = postedMessages[postedMessages.length - 1];
+      assert.equal(qFiltered2.totalRows, 1);
+      assert.deepEqual(qFiltered2.rows, [[4, "alpha", 40]]);
+      assert.equal((qFiltered2.exportSql.match(/AS _q/g) ?? []).length, 1);
+
+      // Refresh preserves query filters without nesting
+      const beforeQRefresh = postedMessages.length;
+      await dispatch({ type: "refresh" });
+      const refreshedQ = postedMessages
+        .slice(beforeQRefresh)
+        .find((m) => m.type === "queryResult");
+      assert.equal(refreshedQ.activeSql, baseSql);
+      assert.equal(refreshedQ.totalRows, 1);
+      assert.deepEqual(refreshedQ.filters, qFilter2);
+
+      // applyToSql ("Edit in SQL") bakes filters into executedSql and clears view chips
+      await dispatch({
+        type: "filterQueryResult",
+        resultId: refreshedQ.resultId,
+        filters: qFilter2,
+        applyToSql: true,
+      });
+      const bakedMsg = postedMessages[postedMessages.length - 1];
+      assert.equal(bakedMsg.filters, undefined);
+      assert.ok(bakedMsg.executedSql.includes("AS _q"));
+      assert.equal((bakedMsg.executedSql.match(/AS _q/g) ?? []).length, 1);
+
+      // sortQueryResult with wrapInSql preserves active filters too
+      await dispatch({
+        type: "runQuery",
+        sql: baseSql,
+        filters: qFilter1,
+        skipHistory: true,
+      });
+      const wrapSrc = postedMessages[postedMessages.length - 1];
+      await dispatch({
+        type: "sortQueryResult",
+        resultId: wrapSrc.resultId,
+        sortColumn: "id",
+        sortDir: "DESC",
+        wrapInSql: true,
+      });
+      const wrapSortFiltered = postedMessages[postedMessages.length - 1];
+      assert.equal(wrapSortFiltered.filters, undefined);
+      assert.ok(wrapSortFiltered.executedSql.includes(`"tag" = 'alpha'`));
+      assert.ok(wrapSortFiltered.executedSql.includes('ORDER BY "id" DESC'));
+      assert.deepEqual(wrapSortFiltered.rows, [
+        [4, "alpha", 40],
+        [1, "alpha", 10],
+      ]);
+
+      // 4. Non-wrappable SUMMARIZE query filters in memory and restores cleanly
+      await dispatch({ type: "summarize", table: "data" });
+      const sumMsg = postedMessages[postedMessages.length - 1];
+      const origSumRows = sumMsg.totalRows;
+      await dispatch({
+        type: "filterQueryResult",
+        resultId: sumMsg.resultId,
+        filters: [
+          { id: "sf1", column: "column_name", op: "eq", value: "tag", columnType: "VARCHAR" },
+        ],
+      });
+      const sumFiltered = postedMessages[postedMessages.length - 1];
+      assert.equal(sumFiltered.totalRows, 1);
+      assert.equal(sumFiltered.rows[0][0], "tag");
+
+      await dispatch({
+        type: "filterQueryResult",
+        resultId: sumMsg.resultId,
+        filters: [],
+      });
+      const sumCleared = postedMessages[postedMessages.length - 1];
+      assert.equal(sumCleared.totalRows, origSumRows);
+
+      // 5. Undo/redo restore via runQuery with filters + sortColumn + skipHistory
+      await dispatch({
+        type: "runQuery",
+        sql: baseSql,
+        filters: qFilter1,
+        sortColumn: "id",
+        sortDir: "DESC",
+        skipHistory: true,
+      });
+      const restoredMsg = postedMessages[postedMessages.length - 1];
+      assert.equal(restoredMsg.sortColumn, "id");
+      assert.equal(restoredMsg.sortDir, "DESC");
+      assert.deepEqual(restoredMsg.rows, [
+        [4, "alpha", 40],
+        [1, "alpha", 10],
+      ]);
+
+      // 6. RemoteDbProvider filtered getTableData routes via runReadOnlyQuery with dialect quoting
+      const executedRemoteSql = [];
+      const mockApi = {
+        version: 1,
+        async getSchema() {
+          return { tables: [] };
+        },
+        async getTableData() {
+          throw new Error("Should not call unfiltered getTableData when filters exist");
+        },
+        async runReadOnlyQuery(_uri, sql) {
+          executedRemoteSql.push(sql);
+          return {
+            columns: [{ name: "id", type: "INT" }],
+            rows: [[1], [2]],
+            totalRows: 2,
+            timeMs: 1,
+          };
+        },
+      };
+      const mysqlRemote = new RemoteDbProvider(
+        "dripdb://conn/1",
+        { id: "1", uri: "dripdb://conn/1", name: "my", detail: "d", format: "mysql" },
+        mockApi
+      );
+      const pgRemote = new RemoteDbProvider(
+        "dripdb://conn/2",
+        { id: "2", uri: "dripdb://conn/2", name: "pg", detail: "d", format: "postgres" },
+        mockApi
+      );
+      const myRes = await mysqlRemote.getTableData(
+        "users",
+        0,
+        "id",
+        "DESC",
+        undefined,
+        10,
+        undefined,
+        [{ id: "m1", column: "name", op: "contains", value: "ali", columnType: "VARCHAR" }]
+      );
+      assert.equal(myRes.rows.length, 2);
+      assert.ok(
+        executedRemoteSql[0].includes("FROM `users` WHERE LOWER(CAST(`name` AS CHAR)) LIKE LOWER('%ali%')") &&
+          executedRemoteSql[0].includes("ORDER BY `id` DESC LIMIT 11 OFFSET 0")
+      );
+
+      await pgRemote.getTableData(
+        "public.users",
+        1,
+        "id",
+        "ASC",
+        undefined,
+        10,
+        undefined,
+        [{ id: "p1", column: "age", op: "gte", value: "18", columnType: "INTEGER" }]
+      );
+      assert.ok(
+        executedRemoteSql[1].includes('FROM "public"."users" WHERE "age" >= 18 ORDER BY "id" ASC LIMIT 11 OFFSET 10')
+      );
+    } finally {
+      env.mockState.saveDialogUri = undefined;
+      session.dispose();
+    }
+  });
 });

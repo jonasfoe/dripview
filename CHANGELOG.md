@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-06
+
 ### Added
 - **Interactive view filter chips & inline filter popover:** Right-click any column header (**Filter by value…**, **Exclude NULLs**, **Only NULLs**) or grid cell (**Filter: `col = value`**, **Exclude: `col != value`**) to apply full-dataset filters as removable chips above the grid without nesting `_q` subqueries or overwriting custom SQL. Click any chip to edit its operator/value, click **Clear** to remove all filters, or click **Edit in SQL** when customizing queries to bake active filters into the SQL editor.
 - **SQL editor reset button & view/editor Undo/Redo:** Added a subtle top-right reset button (`↺`) inside the SQL editor to return to the unfiltered default `SELECT *` table view, reliable `Ctrl/Cmd+Z` and `Ctrl/Cmd+Shift+Z` / `Ctrl/Cmd+Y` undo/redo across both SQL edits and view transitions (filtering, sorting, switching tables, resetting), and **Undo** / **Redo** actions in right-click context menus.

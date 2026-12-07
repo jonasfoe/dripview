@@ -821,9 +821,10 @@ export function computeColWidth(
   colIdx: number,
   rows: readonly unknown[][],
   maxWidth: number,
-  measureText?: ColumnTextMeasurer
+  measureText?: ColumnTextMeasurer,
+  sampleLimit = 100
 ): number {
-  const sampleCount = Math.min(rows.length, 500);
+  const sampleCount = Math.min(rows.length, sampleLimit);
   if (measureText) {
     const headerW = measureText(col.name || "", "header") + 46;
     const typeW = measureText((col.type || "").toLowerCase(), "type") + 30;

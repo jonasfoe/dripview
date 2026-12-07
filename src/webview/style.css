@@ -301,8 +301,36 @@ textarea,
   min-height: 36px;
 }
 
-.query-editor-wrapper.has-reset-btn .cm-content {
+.query-editor-wrapper.has-reset-btn .cm-content,
+.query-editor-wrapper.has-reset-btn .query-textarea {
   padding-right: 28px;
+}
+
+.query-textarea {
+  display: block;
+  width: 100%;
+  min-height: 30px;
+  max-height: 160px;
+  box-sizing: border-box;
+  resize: none;
+  overflow-y: auto;
+  background-color: var(--vscode-input-background);
+  color: var(--vscode-input-foreground);
+  font-family: var(--vscode-editor-font-family, "Menlo", "Monaco", "Courier New", monospace);
+  font-size: var(--vscode-editor-font-size, 13px);
+  line-height: 1.4;
+  padding: 6px 8px;
+  border-radius: 4px;
+  border: 1px solid var(--vscode-input-border, transparent);
+}
+
+.query-textarea:focus {
+  outline: none;
+  border-color: var(--vscode-focusBorder);
+}
+
+.query-textarea::placeholder {
+  color: var(--vscode-input-placeholderForeground, #888);
 }
 
 .editor-reset-btn {
@@ -335,7 +363,8 @@ textarea,
 
 .query-editor-wrapper.resized #query-editor,
 .query-editor-wrapper.resized .cm-editor,
-.query-editor-wrapper.resized .cm-scroller {
+.query-editor-wrapper.resized .cm-scroller,
+.query-editor-wrapper.resized .query-textarea {
   height: 100%;
   max-height: none;
 }

@@ -28,18 +28,32 @@ const webviewBuild = {
   minify: production,
 };
 
+/** @type {import('esbuild').BuildOptions} */
+const editorBuild = {
+  entryPoints: ["src/webview/editorCodemirror.ts"],
+  bundle: true,
+  outfile: "dist/editor.js",
+  platform: "browser",
+  format: "iife",
+  target: "es2022",
+  sourcemap: !production,
+  minify: production,
+};
+
 async function main() {
   if (watch) {
-    const [extCtx, webCtx] = await Promise.all([
+    const [extCtx, webCtx, editorCtx] = await Promise.all([
       esbuild.context(extensionBuild),
       esbuild.context(webviewBuild),
+      esbuild.context(editorBuild),
     ]);
-    await Promise.all([extCtx.watch(), webCtx.watch()]);
+    await Promise.all([extCtx.watch(), webCtx.watch(), editorCtx.watch()]);
     console.log("Watching for changes...");
   } else {
     await Promise.all([
       esbuild.build(extensionBuild),
       esbuild.build(webviewBuild),
+      esbuild.build(editorBuild),
     ]);
     console.log("Build complete.");
   }

@@ -170,13 +170,20 @@ export function createGridController(deps: {
     const ctx = measureCtx;
     if (!ctx) return undefined;
     const fontFamily = getComputedStyle(els.dataGrid).fontFamily || "sans-serif";
+    const headerFont = `600 12px ${fontFamily}`;
+    const typeFont = `400 10px ${fontFamily}`;
+    const cellFont = `400 12px ${fontFamily}`;
+    let lastRole: "header" | "type" | "cell" | null = null;
     return (text, role) => {
-      ctx.font =
-        role === "header"
-          ? `600 12px ${fontFamily}`
-          : role === "type"
-            ? `400 10px ${fontFamily}`
-            : `400 12px ${fontFamily}`;
+      if (role !== lastRole) {
+        ctx.font =
+          role === "header"
+            ? headerFont
+            : role === "type"
+              ? typeFont
+              : cellFont;
+        lastRole = role;
+      }
       return ctx.measureText(text).width;
     };
   }
@@ -225,7 +232,8 @@ export function createGridController(deps: {
       colIdx,
       state.rows,
       720,
-      createGridTextMeasurer()
+      createGridTextMeasurer(),
+      500
     );
   }
 

@@ -695,6 +695,7 @@ function renderResult(result: QueryResultMsg): void {
   }
 
   grid.renderPagination();
+  editor.scheduleIdleHydration?.();
   if (
     inspectTarget &&
     result.table === inspectTarget.table &&

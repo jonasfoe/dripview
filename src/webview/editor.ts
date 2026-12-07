@@ -1,206 +1,289 @@
-import { EditorState, Transaction } from "@codemirror/state";
-import { EditorView, keymap, placeholder } from "@codemirror/view";
-import { sql, PostgreSQL } from "@codemirror/lang-sql";
-import {
-  autocompletion,
-  closeBrackets,
-  closeBracketsKeymap,
-  completionKeymap,
-} from "@codemirror/autocomplete";
-import {
-  defaultKeymap,
-  history,
-  historyKeymap,
-  indentWithTab,
-  redo,
-  redoDepth,
-  undo,
-  undoDepth,
-} from "@codemirror/commands";
-import {
-  bracketMatching,
-  indentOnInput,
-  syntaxHighlighting,
-  defaultHighlightStyle,
-} from "@codemirror/language";
-import { searchKeymap, highlightSelectionMatches } from "@codemirror/search";
-import { vscodeTheme, vscodeHighlight } from "./codemirror-theme";
-import { duckdbCompletion, updateSchema } from "./sql-completion";
 import type { SchemaTable } from "../shared/types";
+import type { CreateEditorOptions, EditorController } from "./editorTypes";
 
-export interface EditorController {
-  readonly dom: HTMLElement;
-  getValue(): string;
-  getSelectedText(): string;
-  setValue(
-    text: string,
-    cursorPos?: number,
-    opts?: { addToHistory?: boolean }
-  ): void;
-  focus(): void;
-  isFocused(): boolean;
-  undo(): boolean;
-  redo(): boolean;
-  canUndo(): boolean;
-  canRedo(): boolean;
-  selectAll(): void;
-  replaceSelection(text: string): void;
-  updateSchema(tables: SchemaTable[]): void;
-  insertAtCursor(text: string): void;
-  destroy(): void;
+export type { CreateEditorOptions, EditorController };
+
+let editorScriptLoadPromise: Promise<boolean> | null = null;
+
+function loadCodeMirrorScript(src: string, nonce: string): Promise<boolean> {
+  if (window.__dripviewCreateCodeMirrorEditor) {
+    return Promise.resolve(true);
+  }
+  if (!editorScriptLoadPromise) {
+    editorScriptLoadPromise = new Promise<boolean>((resolve) => {
+      const script = document.createElement("script");
+      if (nonce) {
+        script.setAttribute("nonce", nonce);
+      }
+      script.src = src;
+      script.async = true;
+      script.onload = () => {
+        resolve(typeof window.__dripviewCreateCodeMirrorEditor === "function");
+      };
+      script.onerror = () => {
+        editorScriptLoadPromise = null;
+        resolve(false);
+      };
+      document.head.appendChild(script);
+    });
+  }
+  return editorScriptLoadPromise;
 }
 
 export function createEditor(
   parent: HTMLElement,
-  options: {
-    onRun: () => void;
-    onExplain: () => void;
-    onUserEdit?: (isEmpty: boolean) => void;
-    placeholder?: string;
-  }
+  options: CreateEditorOptions
 ): EditorController {
-  let suppressUserEdit = false;
+  const textarea = document.createElement("textarea");
+  textarea.className = "query-textarea";
+  textarea.rows = 1;
+  textarea.spellcheck = false;
+  textarea.autocomplete = "off";
+  textarea.placeholder = options.placeholder ?? "";
+  parent.appendChild(textarea);
 
-  const runKeymap = keymap.of([
-    {
-      key: "Mod-Enter",
-      run: () => {
-        options.onRun();
-        return true;
-      },
-    },
-    {
-      key: "Mod-Shift-Enter",
-      run: () => {
+  let cm: EditorController | null = null;
+  let upgradePromise: Promise<void> | null = null;
+  let idleTimer: ReturnType<typeof setTimeout> | null = null;
+  let idleScheduled = false;
+  let pendingFocus = false;
+  let destroyed = false;
+  let latestSchema: SchemaTable[] = [];
+
+  function syncTextareaHeight(): void {
+    if (cm) return;
+    const wrapper = parent.closest(".query-editor-wrapper");
+    if (wrapper?.classList.contains("resized")) {
+      textarea.style.height = "";
+      return;
+    }
+    textarea.style.height = "auto";
+    const nextHeight = Math.min(160, Math.max(30, textarea.scrollHeight));
+    textarea.style.height = `${nextHeight}px`;
+  }
+
+  function applyTextareaEdit(
+    from: number,
+    to: number,
+    text: string,
+    focusAfter: boolean
+  ): void {
+    const val = textarea.value;
+    textarea.value = val.slice(0, from) + text + val.slice(to);
+    const nextPos = from + text.length;
+    textarea.selectionStart = nextPos;
+    textarea.selectionEnd = nextPos;
+    syncTextareaHeight();
+    options.onUserEdit?.(textarea.value.length === 0);
+    if (focusAfter) {
+      textarea.focus();
+    }
+  }
+
+  async function ensureCodeMirror(focusAfter: boolean): Promise<void> {
+    if (destroyed) return;
+    if (focusAfter) {
+      pendingFocus = true;
+    }
+    if (cm) {
+      if (pendingFocus) {
+        pendingFocus = false;
+        cm.focus();
+      }
+      return;
+    }
+    const editorSrc = parent.getAttribute("data-editor-src");
+    const nonce = parent.getAttribute("data-csp-nonce") ?? "";
+    if (!editorSrc) {
+      if (pendingFocus) {
+        pendingFocus = false;
+        textarea.focus();
+      }
+      return;
+    }
+    if (!upgradePromise) {
+      upgradePromise = (async () => {
+        const loaded = await loadCodeMirrorScript(editorSrc, nonce);
+        if (destroyed || !loaded || cm) return;
+        const factory = window.__dripviewCreateCodeMirrorEditor;
+        if (!factory) return;
+
+        const currentText = textarea.value;
+        const selStart = textarea.selectionStart ?? currentText.length;
+        const selEnd = textarea.selectionEnd ?? selStart;
+        const wasFocused = pendingFocus || document.activeElement === textarea;
+        pendingFocus = false;
+
+        const instance = factory(parent, options);
+        textarea.remove();
+        cm = instance;
+        if (currentText.length > 0) {
+          instance.setValue(currentText, undefined, { addToHistory: false });
+          if (instance.setSelection) {
+            instance.setSelection(selStart, selEnd);
+          } else {
+            instance.setValue(currentText, selEnd, { addToHistory: false });
+          }
+        }
+        if (latestSchema.length > 0) {
+          instance.updateSchema(latestSchema);
+        }
+        if (wasFocused) {
+          instance.focus();
+        }
+      })().finally(() => {
+        upgradePromise = null;
+      });
+    }
+    await upgradePromise;
+  }
+
+  textarea.addEventListener("input", () => {
+    syncTextareaHeight();
+    options.onUserEdit?.(textarea.value.length === 0);
+  });
+
+  textarea.addEventListener("keydown", (e) => {
+    const mod = (e.ctrlKey || e.metaKey) && !e.altKey;
+    if (mod && e.key === "Enter") {
+      e.preventDefault();
+      if (e.shiftKey) {
         options.onExplain();
-        return true;
-      },
-    },
-    {
-      key: "Mod-z",
-      run: (view) => undo(view),
-    },
-    {
-      key: "Mod-Shift-z",
-      run: (view) => redo(view),
-    },
-    {
-      key: "Mod-y",
-      run: (view) => redo(view),
-    },
-  ]);
-
-  const userEditListener = EditorView.updateListener.of((update) => {
-    if (update.docChanged && !suppressUserEdit) {
-      options.onUserEdit?.(update.state.doc.length === 0);
+      } else {
+        options.onRun();
+      }
     }
   });
 
-  const state = EditorState.create({
-    doc: "",
-    extensions: [
-      runKeymap,
-      userEditListener,
-      vscodeTheme,
-      vscodeHighlight,
-      syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
-      history(),
-      closeBrackets(),
-      bracketMatching(),
-      indentOnInput(),
-      highlightSelectionMatches(),
-      autocompletion({
-        override: [duckdbCompletion],
-        activateOnTyping: true,
-        maxRenderedOptions: 30,
-      }),
-      sql({ dialect: PostgreSQL, upperCaseKeywords: true }),
-      keymap.of([
-        indentWithTab,
-        ...closeBracketsKeymap,
-        ...defaultKeymap,
-        ...historyKeymap,
-        ...completionKeymap,
-        ...searchKeymap,
-      ]),
-      placeholder(options.placeholder ?? ""),
-      EditorView.lineWrapping,
-    ],
+  textarea.addEventListener("focus", () => {
+    void ensureCodeMirror(true);
   });
 
-  const view = new EditorView({ state, parent });
+  parent.addEventListener("contextmenu", () => {
+    void ensureCodeMirror(false);
+  });
+
+  syncTextareaHeight();
 
   return {
-    dom: view.dom,
+    get dom(): HTMLElement {
+      return cm ? cm.dom : textarea;
+    },
     getValue(): string {
-      return view.state.doc.toString();
+      return cm ? cm.getValue() : textarea.value;
     },
     getSelectedText(): string {
-      const { from, to } = view.state.selection.main;
-      return from === to ? "" : view.state.sliceDoc(from, to);
+      if (cm) return cm.getSelectedText();
+      const start = textarea.selectionStart ?? 0;
+      const end = textarea.selectionEnd ?? start;
+      return start === end ? "" : textarea.value.slice(start, end);
     },
     setValue(
       text: string,
       cursorPos?: number,
       opts?: { addToHistory?: boolean }
     ): void {
-      suppressUserEdit = true;
-      try {
-        view.dispatch({
-          changes: { from: 0, to: view.state.doc.length, insert: text },
-          ...(cursorPos !== undefined
-            ? { selection: { anchor: Math.max(0, Math.min(cursorPos, text.length)) } }
-            : {}),
-          ...(opts?.addToHistory === false
-            ? { annotations: Transaction.addToHistory.of(false) }
-            : {}),
-        });
-      } finally {
-        suppressUserEdit = false;
+      if (cm) {
+        cm.setValue(text, cursorPos, opts);
+        return;
       }
+      textarea.value = text;
+      const pos =
+        cursorPos !== undefined
+          ? Math.max(0, Math.min(cursorPos, text.length))
+          : text.length;
+      textarea.selectionStart = pos;
+      textarea.selectionEnd = pos;
+      syncTextareaHeight();
     },
     focus(): void {
-      view.focus();
+      if (cm) {
+        cm.focus();
+        return;
+      }
+      textarea.focus();
+      void ensureCodeMirror(true);
     },
     isFocused(): boolean {
-      return view.hasFocus;
+      return cm ? cm.isFocused() : document.activeElement === textarea;
     },
     undo(): boolean {
-      return undo(view);
+      return cm ? cm.undo() : false;
     },
     redo(): boolean {
-      return redo(view);
+      return cm ? cm.redo() : false;
     },
     canUndo(): boolean {
-      return undoDepth(view.state) > 0;
+      return cm ? cm.canUndo() : false;
     },
     canRedo(): boolean {
-      return redoDepth(view.state) > 0;
+      return cm ? cm.canRedo() : false;
     },
     selectAll(): void {
-      view.dispatch({
-        selection: { anchor: 0, head: view.state.doc.length },
-      });
-      view.focus();
+      if (cm) {
+        cm.selectAll();
+        return;
+      }
+      textarea.focus();
+      textarea.setSelectionRange(0, textarea.value.length);
+      void ensureCodeMirror(true);
     },
     replaceSelection(text: string): void {
-      const { from, to } = view.state.selection.main;
-      view.dispatch({
-        changes: { from, to, insert: text },
-        selection: { anchor: from + text.length },
-      });
-      view.focus();
+      if (cm) {
+        cm.replaceSelection(text);
+        return;
+      }
+      const start = textarea.selectionStart ?? 0;
+      const end = textarea.selectionEnd ?? start;
+      applyTextareaEdit(start, end, text, true);
+      void ensureCodeMirror(true);
     },
     updateSchema(tables: SchemaTable[]): void {
-      updateSchema(tables);
+      latestSchema = tables;
+      cm?.updateSchema(tables);
     },
     insertAtCursor(text: string): void {
-      const cursor = view.state.selection.main.head;
-      view.dispatch({ changes: { from: cursor, insert: text } });
-      view.focus();
+      if (cm) {
+        cm.insertAtCursor(text);
+        return;
+      }
+      const cursor = textarea.selectionEnd ?? textarea.value.length;
+      applyTextareaEdit(cursor, cursor, text, true);
+      void ensureCodeMirror(true);
+    },
+    scheduleIdleHydration(): void {
+      if (destroyed || cm || idleScheduled) return;
+      idleScheduled = true;
+      idleTimer = setTimeout(() => {
+        idleTimer = null;
+        if (destroyed || cm) return;
+        const ric = (
+          window as Window & {
+            requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+          }
+        ).requestIdleCallback;
+        if (typeof ric === "function") {
+          ric(() => {
+            if (!destroyed && !cm) {
+              void ensureCodeMirror(false);
+            }
+          }, { timeout: 1000 });
+        } else {
+          void ensureCodeMirror(false);
+        }
+      }, 400);
     },
     destroy(): void {
-      view.destroy();
+      destroyed = true;
+      if (idleTimer !== null) {
+        clearTimeout(idleTimer);
+        idleTimer = null;
+      }
+      if (cm) {
+        cm.destroy();
+      } else {
+        textarea.remove();
+      }
     },
   };
 }

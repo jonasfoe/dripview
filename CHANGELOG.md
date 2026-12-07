@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Shared DuckDB instance across tabs:** Local files, containers, and databases now reuse a single shared DuckDB engine and extension cache via connection-scoped temporary workspaces instead of spawning a dedicated engine and thread pool per open tab, preserving DuckDB's native auto-tuning while reducing per-file open overhead and CPU contention.
+
 ## [0.5.0] - 2026-12-06
 
 ### Added

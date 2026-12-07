@@ -31,8 +31,10 @@ export type SqliteAttachMode = "direct" | "immutable" | "snapshot";
 export async function attachPrimarySqlite(
   conn: DuckDBConnection,
   filePath: string,
-  currentMode: SqliteAttachMode | null
+  currentMode: SqliteAttachMode | null,
+  alias = "sqlite_db"
 ): Promise<{ mode: SqliteAttachMode; tempDir: string | null }> {
+  const qAlias = quoteIdent(alias);
   const probeSql =
     "SELECT table_name FROM information_schema.tables WHERE table_catalog = current_database() LIMIT 1";
   const skipDirect =
@@ -44,9 +46,9 @@ export async function attachPrimarySqlite(
     const escaped = escapeSqlLiteral(filePath);
     try {
       await conn.run(
-        `ATTACH '${escaped}' AS sqlite_db (TYPE sqlite, READ_ONLY, BUSY_TIMEOUT 250)`
+        `ATTACH '${escaped}' AS ${qAlias} (TYPE sqlite, READ_ONLY, BUSY_TIMEOUT 250)`
       );
-      await conn.run("USE sqlite_db");
+      await conn.run(`USE ${qAlias}`);
       await conn.runAndReadAll(probeSql);
       return { mode: "direct", tempDir: null };
     } catch (err: unknown) {
@@ -55,7 +57,7 @@ export async function attachPrimarySqlite(
       }
       try {
         await conn.run("USE memory");
-        await conn.run("DETACH IF EXISTS sqlite_db");
+        await conn.run(`DETACH IF EXISTS ${qAlias}`);
       } catch {
         /* ignore cleanup */
       }
@@ -67,15 +69,15 @@ export async function attachPrimarySqlite(
     const immutableUri = escapeSqlLiteral(buildSqliteImmutableUri(filePath));
     try {
       await conn.run(
-        `ATTACH '${immutableUri}' AS sqlite_db (TYPE sqlite, READ_ONLY)`
+        `ATTACH '${immutableUri}' AS ${qAlias} (TYPE sqlite, READ_ONLY)`
       );
-      await conn.run("USE sqlite_db");
+      await conn.run(`USE ${qAlias}`);
       await conn.runAndReadAll(probeSql);
       return { mode: "immutable", tempDir: null };
     } catch {
       try {
         await conn.run("USE memory");
-        await conn.run("DETACH IF EXISTS sqlite_db");
+        await conn.run(`DETACH IF EXISTS ${qAlias}`);
       } catch {
         /* ignore cleanup */
       }
@@ -97,9 +99,9 @@ export async function attachPrimarySqlite(
   }
   const escapedLocal = escapeSqlLiteral(localDb);
   await conn.run(
-    `ATTACH '${escapedLocal}' AS sqlite_db (TYPE sqlite, READ_ONLY)`
+    `ATTACH '${escapedLocal}' AS ${qAlias} (TYPE sqlite, READ_ONLY)`
   );
-  await conn.run("USE sqlite_db");
+  await conn.run(`USE ${qAlias}`);
   await conn.runAndReadAll(probeSql);
   return { mode: "snapshot", tempDir: tmpDir };
 }
@@ -108,19 +110,21 @@ export async function loadXlsxTableOrFallback(
   conn: DuckDBConnection,
   filePath: string,
   tableName: string,
-  sheetName?: string
+  sheetName?: string,
+  useTempTable = false
 ): Promise<void> {
   const escaped = escapeSqlLiteral(filePath);
   const sheetClause = sheetName
     ? `, sheet = '${escapeSqlLiteral(sheetName)}'`
     : "";
+  const scope = useTempTable ? "TEMP TABLE" : "TABLE";
   try {
     await conn.run(
-      `CREATE OR REPLACE TABLE ${quoteIdent(tableName)} AS SELECT * FROM read_xlsx('${escaped}'${sheetClause}, empty_as_varchar = true)`
+      `CREATE OR REPLACE ${scope} ${quoteIdent(tableName)} AS SELECT * FROM read_xlsx('${escaped}'${sheetClause}, empty_as_varchar = true)`
     );
   } catch {
     await conn.run(
-      `CREATE OR REPLACE TABLE ${quoteIdent(tableName)} AS SELECT * FROM read_xlsx('${escaped}'${sheetClause}, all_varchar = true)`
+      `CREATE OR REPLACE ${scope} ${quoteIdent(tableName)} AS SELECT * FROM read_xlsx('${escaped}'${sheetClause}, all_varchar = true)`
     );
   }
 }

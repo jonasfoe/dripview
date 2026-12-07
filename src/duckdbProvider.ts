@@ -33,6 +33,10 @@ import {
   stripDataExtension,
 } from "./duckdbFormats";
 import {
+  closeSharedDuckDBInstance,
+  getSharedLoadedExtensions,
+} from "./duckdbSharedInstance";
+import {
   fetchDuckDbTableEstimates,
   queryAttachedSchemaTables,
   type RowCountCacheEntry,
@@ -62,6 +66,7 @@ export {
   SINGLE_FILE_FORMAT_SPECS,
   assignZipContainerTableNames,
   buildZipfsMemberUri,
+  closeSharedDuckDBInstance,
   countXmlWorksheetRows,
   createDuckDBSourceAdapter,
   findSingleFileFormatSpec,
@@ -116,6 +121,9 @@ export class DuckDBProvider implements IDataProvider {
   private activeOps = 0;
   private opChain: Promise<void> = Promise.resolve();
   private connectPromise: Promise<void> | null = null;
+  private closePromise: Promise<void> | null = null;
+  private ownsInstance = false;
+  private useDedicatedInstance = false;
   private disposed = false;
 
   constructor(filePath: string, remoteParams?: RemoteConnectionParams) {
@@ -153,7 +161,7 @@ export class DuckDBProvider implements IDataProvider {
   async reconnect(): Promise<void> {
     this.adapter.onReconnect?.();
     this.tableRowCountCache.clear();
-    this.closeHandles();
+    await this.closeHandlesAsync();
     await this.connect();
   }
 
@@ -229,7 +237,7 @@ export class DuckDBProvider implements IDataProvider {
     this.idleTimer = setTimeout(() => {
       this.idleTimer = null;
       if (this.activeOps === 0 && !this.disposed) {
-        this.closeHandles();
+        void this.closeHandlesAsync();
       }
     }, DuckDBProvider.IDLE_CLOSE_MS);
     this.idleTimer.unref?.();
@@ -237,6 +245,9 @@ export class DuckDBProvider implements IDataProvider {
 
   private async ensureConnected(): Promise<DuckDBConnection> {
     this.clearIdleTimer();
+    if (this.closePromise) {
+      await this.closePromise;
+    }
     if (this.connection) {
       return this.connection;
     }
@@ -253,31 +264,65 @@ export class DuckDBProvider implements IDataProvider {
     const opened = await this.adapter.open(this.adapterContext());
     this.instance = opened.instance;
     this.connection = opened.connection;
+    this.ownsInstance = opened.ownsInstance;
 
+    const extSet = this.effectiveLoadedExtensions();
     for (const src of this.attachedSources) {
       await applyAttachedSource(this.connection, src, {
         isRemotePrimary: this.adapter.kind === "remote",
-        loadedExtensions: this.loadedExtensions,
+        loadedExtensions: extSet,
       });
     }
   }
 
-  private closeHandles(): void {
+  private closeHandlesAsync(waitFor?: Promise<void>): Promise<void> {
     this.clearIdleTimer();
-    try {
-      this.connection?.disconnectSync();
-    } catch {
-      /* already closed */
-    }
-    try {
-      this.instance?.closeSync();
-    } catch {
-      /* already closed */
-    }
-    this.adapter.onCloseHandles?.();
+    const conn = this.connection;
+    const inst = this.instance;
+    const owns = this.ownsInstance;
     this.connection = null;
     this.instance = null;
-    this.loadedExtensions.clear();
+    this.ownsInstance = false;
+    if (owns) {
+      this.loadedExtensions.clear();
+    }
+
+    const prevClose = this.closePromise ?? Promise.resolve();
+    const nextClose = prevClose
+      .catch(() => undefined)
+      .then(async () => {
+        if (waitFor) {
+          await waitFor.catch(() => undefined);
+        }
+        if (conn) {
+          try {
+            await this.adapter.onBeforeCloseConnection?.(conn);
+          } catch {
+            /* ignore detach errors on close */
+          }
+          try {
+            conn.disconnectSync();
+          } catch {
+            /* already closed */
+          }
+        }
+        if (owns && inst) {
+          try {
+            inst.closeSync();
+          } catch {
+            /* already closed */
+          }
+        }
+        this.adapter.onCloseHandles?.();
+      })
+      .finally(() => {
+        if (this.closePromise === nextClose) {
+          this.closePromise = null;
+        }
+      });
+
+    this.closePromise = nextClose;
+    return nextClose;
   }
 
   private withConnection<T>(
@@ -355,10 +400,28 @@ export class DuckDBProvider implements IDataProvider {
     };
   }
 
+  private effectiveLoadedExtensions(): Set<DuckDBExtensionName> {
+    return this.useDedicatedInstance
+      ? this.loadedExtensions
+      : getSharedLoadedExtensions();
+  }
+
+  private excludeTempNames(): ReadonlySet<string> | undefined {
+    const names: string[] = [];
+    for (const src of this.attachedSources) {
+      if (src.kind === "file" && src.useTempView) {
+        names.push(src.alias);
+      }
+    }
+    return names.length > 0 ? new Set(names) : undefined;
+  }
+
   private adapterContext(): AdapterContext {
     return {
-      loadedExtensions: this.loadedExtensions,
+      loadedExtensions: this.effectiveLoadedExtensions(),
       schemaCtx: this.schemaQueryContext(),
+      useSharedInstance: !this.useDedicatedInstance,
+      excludeTempNames: this.excludeTempNames(),
     };
   }
 
@@ -526,11 +589,14 @@ export class DuckDBProvider implements IDataProvider {
 
   dispose(): void {
     this.disposed = true;
+    this.interrupt();
+    const drain = this.opChain.catch(() => undefined);
     this.attachedSources = [];
     this.tableCatalog.clear();
     this.tableRowCountCache.clear();
-    this.closeHandles();
-    this.adapter.dispose?.();
+    void this.closeHandlesAsync(drain).finally(() => {
+      this.adapter.dispose?.();
+    });
   }
 
   get canAttachFiles(): boolean {
@@ -569,24 +635,39 @@ export class DuckDBProvider implements IDataProvider {
     });
   }
 
+  private async ensureDedicatedConnection(
+    conn: DuckDBConnection
+  ): Promise<DuckDBConnection> {
+    if (this.useDedicatedInstance) {
+      return conn;
+    }
+    await this.closeHandlesAsync();
+    this.useDedicatedInstance = true;
+    return this.ensureConnected();
+  }
+
   private async attachSource(
     conn: DuckDBConnection,
     src: AttachedSource
   ): Promise<void> {
     await applyAttachedSource(conn, src, {
       isRemotePrimary: this.adapter.kind === "remote",
-      loadedExtensions: this.loadedExtensions,
+      loadedExtensions: this.effectiveLoadedExtensions(),
     });
     this.attachedSources.push(src);
   }
 
   async attachFile(filePath: string, alias: string): Promise<string> {
     return this.withConnection(async (conn) => {
-      const existingDbs = await this.listExistingDatabaseNames(conn);
-      const safeAlias = this.allocateSafeAlias(alias, existingDbs);
       const xlsxSheets = isXlsxFile(filePath)
         ? readXlsxSheetNames(filePath)
         : [];
+      const activeConn =
+        xlsxSheets.length > 0
+          ? await this.ensureDedicatedConnection(conn)
+          : conn;
+      const existingDbs = await this.listExistingDatabaseNames(activeConn);
+      const safeAlias = this.allocateSafeAlias(alias, existingDbs);
       const src: AttachedSource =
         xlsxSheets.length > 0
           ? {
@@ -600,22 +681,24 @@ export class DuckDBProvider implements IDataProvider {
               filePath,
               alias: safeAlias,
               useTempView:
-                !this.adapter.isInMemoryDataSource &&
-                this.adapter.kind !== "remote",
+                !this.useDedicatedInstance ||
+                (!this.adapter.isInMemoryDataSource &&
+                  this.adapter.kind !== "remote"),
             };
-      await this.attachSource(conn, src);
+      await this.attachSource(activeConn, src);
       return safeAlias;
     });
   }
 
   async attachDatabase(filePath: string, alias: string): Promise<string> {
     return this.withConnection(async (conn) => {
-      const existingDbs = await this.listExistingDatabaseNames(conn);
+      const activeConn = await this.ensureDedicatedConnection(conn);
+      const existingDbs = await this.listExistingDatabaseNames(activeConn);
       const safeAlias = this.allocateSafeAlias(alias, existingDbs);
       const src: AttachedSource = isSqliteFile(filePath)
         ? { kind: "sqlite", filePath, alias: safeAlias }
         : { kind: "duckdb", filePath, alias: safeAlias };
-      await this.attachSource(conn, src);
+      await this.attachSource(activeConn, src);
       return safeAlias;
     });
   }
@@ -625,14 +708,15 @@ export class DuckDBProvider implements IDataProvider {
     alias: string
   ): Promise<string> {
     return this.withConnection(async (conn) => {
-      const existingDbs = await this.listExistingDatabaseNames(conn);
+      const activeConn = await this.ensureDedicatedConnection(conn);
+      const existingDbs = await this.listExistingDatabaseNames(activeConn);
       const safeAlias = this.allocateSafeAlias(alias, existingDbs);
       const src: AttachedSource = {
         kind: params.dialect,
         params,
         alias: safeAlias,
       };
-      await this.attachSource(conn, src);
+      await this.attachSource(activeConn, src);
       return safeAlias;
     });
   }

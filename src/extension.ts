@@ -11,6 +11,7 @@ import type {
 } from "./dataProvider";
 import { DripViewEditorProvider } from "./customEditorProvider";
 import { isZipContainerFile } from "./duckdbFormats";
+import { closeSharedDuckDBInstance } from "./duckdbSharedInstance";
 import { sessionRegistry } from "./sessionRegistry";
 import {
   DATABASE_FILE_EXTENSIONS,
@@ -266,4 +267,6 @@ export function activate(context: vscode.ExtensionContext): DripViewApi {
   return { openFile, openAt, receiveConnectionParams };
 }
 
-export function deactivate(): void {}
+export function deactivate(): void {
+  closeSharedDuckDBInstance();
+}

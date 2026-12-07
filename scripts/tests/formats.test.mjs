@@ -785,4 +785,101 @@ describe("DripView format engines and DuckDBProvider", () => {
       attachProvider.dispose();
     }
   });
+
+  it("isolates concurrent shared-instance tabs and releases .duckdb locks on idle detach", async () => {
+    const { DuckDBProvider, closeSharedDuckDBInstance } = env.exports;
+    const csvA = join(env.workDir, "shared_a.csv");
+    const csvB = join(env.workDir, "shared_b.csv");
+    writeFileSync(csvA, "col_a\n10\n", "utf8");
+    writeFileSync(csvB, "col_b,extra\n20,ok\n", "utf8");
+
+    const dbA = join(env.workDir, "shared_lock_a.duckdb");
+    const dbB = join(env.workDir, "shared_lock_b.duckdb");
+    for (const [p, sql] of [
+      [dbA, "CREATE TABLE items (v INT); INSERT INTO items VALUES (1);"],
+      [dbB, "CREATE TABLE other (k VARCHAR); INSERT INTO other VALUES ('b');"],
+    ]) {
+      const inst = await DuckDBInstance.create(p);
+      const conn = await inst.connect();
+      try {
+        await conn.run(sql);
+      } finally {
+        conn.disconnectSync();
+        inst.closeSync();
+      }
+    }
+
+    const pCsvA = new DuckDBProvider(csvA);
+    const pCsvB = new DuckDBProvider(csvB);
+    const pDbA = new DuckDBProvider(dbA);
+    const pDbB = new DuckDBProvider(dbB);
+    try {
+      await Promise.all([pCsvA.connect(), pCsvB.connect(), pDbA.connect(), pDbB.connect()]);
+
+      const [sCsvA, sCsvB, sDbA, sDbB] = await Promise.all([
+        pCsvA.getSchema({ lazyCounts: true }),
+        pCsvB.getSchema({ lazyCounts: true }),
+        pDbA.getSchema({ lazyCounts: true }),
+        pDbB.getSchema({ lazyCounts: true }),
+      ]);
+      assert.deepEqual(
+        sCsvA.tables.find((t) => t.name === "data")?.columns.map((c) => c.name),
+        ["col_a"]
+      );
+      assert.deepEqual(
+        sCsvB.tables.find((t) => t.name === "data")?.columns.map((c) => c.name),
+        ["col_b", "extra"]
+      );
+      assert.deepEqual(sDbA.tables.map((t) => t.name), ["items"]);
+      assert.deepEqual(sDbB.tables.map((t) => t.name), ["other"]);
+
+      // Keep pDbB busy briefly while pDbA idle-detaches, then verify external RW write on dbA succeeds
+      await new Promise((resolve) => setTimeout(resolve, 650));
+      const keepAlive = await pDbB.getTableData("other", 0);
+      assert.deepEqual(keepAlive.rows, [["b"]]);
+      await new Promise((resolve) => setTimeout(resolve, 650));
+      assert.equal(pDbA.isConnectionOpen(), false);
+      assert.equal(pDbB.isConnectionOpen(), true);
+
+      const rw = await DuckDBInstance.create(dbA);
+      const rwc = await rw.connect();
+      try {
+        await rwc.run("INSERT INTO items VALUES (2)");
+      } finally {
+        rwc.disconnectSync();
+        rw.closeSync();
+      }
+
+      const reloaded = await pDbA.getTableData("items", 0);
+      assert.equal(reloaded.totalRows, 2);
+
+      // Interrupt an in-flight query via dispose() and verify OS lock is released cleanly after drain
+      const pDbInFlight = new DuckDBProvider(dbA);
+      await pDbInFlight.connect();
+      const slowQuery = pDbInFlight
+        .runQuery("SELECT COUNT(*) FROM range(50000000) a, range(10) b", 10)
+        .catch((err) => err);
+      await new Promise((resolve) => setTimeout(resolve, 15));
+      pDbInFlight.dispose();
+      assert.equal(pDbInFlight.isConnectionOpen(), false);
+      await slowQuery;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+
+      const rwAfterDispose = await DuckDBInstance.create(dbA);
+      const rwcAfterDispose = await rwAfterDispose.connect();
+      try {
+        await rwcAfterDispose.run("INSERT INTO items VALUES (3)");
+      } finally {
+        rwcAfterDispose.disconnectSync();
+        rwAfterDispose.closeSync();
+      }
+    } finally {
+      pCsvA.dispose();
+      pCsvB.dispose();
+      pDbA.dispose();
+      pDbB.dispose();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      closeSharedDuckDBInstance();
+    }
+  });
 });

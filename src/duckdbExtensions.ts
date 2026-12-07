@@ -159,28 +159,50 @@ const EXTENSION_SPECS: Record<
   },
 };
 
+const inFlightByLoadedSet = new WeakMap<
+  Set<DuckDBExtensionName>,
+  Map<DuckDBExtensionName, Promise<void>>
+>();
+
 export async function ensureDuckDBExtension(
   conn: DuckDBConnection,
   loaded: Set<DuckDBExtensionName>,
   ext: DuckDBExtensionName
 ): Promise<void> {
   if (loaded.has(ext)) return;
+  let inFlight = inFlightByLoadedSet.get(loaded);
+  if (!inFlight) {
+    inFlight = new Map();
+    inFlightByLoadedSet.set(loaded, inFlight);
+  }
+  const existing = inFlight.get(ext);
+  if (existing) {
+    await existing;
+    if (loaded.has(ext)) return;
+  }
+
   const spec = EXTENSION_SPECS[ext];
-  try {
-    await conn.run(`LOAD ${ext}`);
-    loaded.add(ext);
-    return;
-  } catch {
-    // Not yet installed locally — try installing from DuckDB extensions.
-  }
-  try {
-    await conn.run(spec.installSql);
-    await conn.run(`LOAD ${ext}`);
-    loaded.add(ext);
-  } catch (err: unknown) {
-    const detail = err instanceof Error ? err.message : String(err);
-    throw new Error(`${spec.errorPrefix}: ${detail}`);
-  }
+  const loadPromise = (async () => {
+    try {
+      await conn.run(`LOAD ${ext}`);
+      loaded.add(ext);
+      return;
+    } catch {
+      // Not yet installed locally — try installing from DuckDB extensions.
+    }
+    try {
+      await conn.run(spec.installSql);
+      await conn.run(`LOAD ${ext}`);
+      loaded.add(ext);
+    } catch (err: unknown) {
+      const detail = err instanceof Error ? err.message : String(err);
+      throw new Error(`${spec.errorPrefix}: ${detail}`);
+    }
+  })().finally(() => {
+    inFlight!.delete(ext);
+  });
+  inFlight.set(ext, loadPromise);
+  await loadPromise;
 }
 
 export async function attachRemoteWithSecret(

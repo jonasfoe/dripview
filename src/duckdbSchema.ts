@@ -77,18 +77,27 @@ export async function queryPrimarySchemaTables(
   conn: DuckDBConnection,
   lazyCounts: boolean,
   ctx: SchemaQueryContext,
-  estLookup?: { currentDb: string; estimates: Map<string, number> }
+  estLookup?: { currentDb: string; estimates: Map<string, number> },
+  opts?: { useTempCatalog?: boolean; excludeTempNames?: ReadonlySet<string> }
 ): Promise<SchemaTable[]> {
-  const colReader = await conn.runAndReadAll(`
-    SELECT table_schema, table_name, column_name, data_type
-    FROM information_schema.columns
-    WHERE table_catalog = current_database()
-      AND table_schema NOT IN ('information_schema', 'pg_catalog')
-    ORDER BY CASE WHEN table_schema = 'main' THEN 0 ELSE 1 END,
-             table_schema,
-             table_name,
-             ordinal_position
-  `);
+  const colReader = opts?.useTempCatalog
+    ? await conn.runAndReadAll(`
+      SELECT table_schema, table_name, column_name, data_type
+      FROM information_schema.columns
+      WHERE table_catalog = 'temp'
+        AND table_schema = 'main'
+      ORDER BY table_name, ordinal_position
+    `)
+    : await conn.runAndReadAll(`
+      SELECT table_schema, table_name, column_name, data_type
+      FROM information_schema.columns
+      WHERE table_catalog = current_database()
+        AND table_schema NOT IN ('information_schema', 'pg_catalog')
+      ORDER BY CASE WHEN table_schema = 'main' THEN 0 ELSE 1 END,
+               table_schema,
+               table_name,
+               ordinal_position
+    `);
   const colRows = colReader.getRows();
 
   const tableMap = new Map<
@@ -98,6 +107,9 @@ export async function queryPrimarySchemaTables(
   for (const row of colRows) {
     const tableSchema = row[0] as string;
     const tableName = row[1] as string;
+    if (opts?.useTempCatalog && opts.excludeTempNames?.has(tableName)) {
+      continue;
+    }
     const colName = row[2] as string;
     const colType = row[3] as string;
     const displayName =
@@ -238,10 +250,12 @@ export async function queryAttachedSchemaTables(
     ? estLookup ?? (await fetchDuckDbTableEstimates(conn))
     : undefined;
 
-  const hasTempViews = attachedSources.some(
-    (s) => s.kind === "file" && s.useTempView
+  const tempAttachNames = new Set(
+    attachedSources
+      .filter((s) => s.kind === "file" && s.useTempView)
+      .map((s) => s.alias)
   );
-  if (hasTempViews) {
+  if (tempAttachNames.size > 0) {
     const tempReader = await conn.runAndReadAll(`
       SELECT table_name, column_name, data_type
       FROM information_schema.columns
@@ -252,6 +266,9 @@ export async function queryAttachedSchemaTables(
     const tempMap = new Map<string, SchemaColumn[]>();
     for (const row of tempReader.getRows()) {
       const tableName = row[0] as string;
+      if (!tempAttachNames.has(tableName)) {
+        continue;
+      }
       const colName = row[1] as string;
       const colType = row[2] as string;
       if (!tempMap.has(tableName)) {

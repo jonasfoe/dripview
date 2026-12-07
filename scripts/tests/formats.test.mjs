@@ -720,8 +720,7 @@ describe("DripView format engines and DuckDBProvider", () => {
         ["data"]
       );
       const dataTable = schema.tables[0];
-      assert.equal(dataTable.rowCount, 2);
-      assert.equal(Boolean(dataTable.rowCountEstimated), false);
+      assert.equal(dataTable.rowCount, -1);
       assert.deepEqual(
         dataTable.columns.map((c) => c.name),
         ["id", "msg", "score", "arr", "obj"]
@@ -729,12 +728,17 @@ describe("DripView format engines and DuckDBProvider", () => {
 
       const page0 = await provider.getTableData("data", 0, "id", "DESC");
       assert.equal(page0.totalRows, 2);
+      assert.equal(page0.totalRowsEstimated, false);
       assert.equal(page0.rows[0][0], 2);
       assert.equal(page0.rows[0][1], "vortex");
       assert.equal(page0.rows[0][2], null);
       assert.ok(page0.rows.every((row) => row.every((cell) => cell !== "[object Object]")));
       assert.deepEqual(JSON.parse(page0.rows[0][3]), [3]);
       assert.deepEqual(JSON.parse(page0.rows[0][4]), { a: 20, b: "y" });
+
+      const cachedSchema = await provider.getSchema({ lazyCounts: true });
+      assert.equal(cachedSchema.tables[0]?.rowCount, 2);
+      assert.equal(Boolean(cachedSchema.tables[0]?.rowCountEstimated), false);
 
       const countRes = await provider.runQuery('SELECT COUNT(*)::BIGINT FROM "data"');
       assert.equal(countRes.rows[0][0], 2);

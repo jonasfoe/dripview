@@ -430,9 +430,12 @@ export class DuckDBProvider implements IDataProvider {
     return this.withConnection(async (conn) => {
       this.tableCatalog.clear();
       const adapterCtx = this.adapterContext();
-      const estLookup = lazyCounts
-        ? await fetchDuckDbTableEstimates(conn)
-        : undefined;
+      const skipEstLookup =
+        this.adapter.kind === "single-file" && this.attachedSources.length === 0;
+      const estLookup =
+        lazyCounts && !skipEstLookup
+          ? await fetchDuckDbTableEstimates(conn)
+          : undefined;
 
       const primary = await this.adapter.listSchema(
         conn,
@@ -486,9 +489,6 @@ export class DuckDBProvider implements IDataProvider {
         dataSql += ` ORDER BY ${quoteIdent(sortCol)} ${dir}`;
       }
       dataSql += ` LIMIT ${limit + 1} OFFSET ${offset}`;
-      const countSql = whereSql
-        ? `SELECT COUNT(*)::BIGINT FROM ${quotedTable} ${whereSql}`
-        : `SELECT COUNT(*)::BIGINT FROM ${quotedTable}`;
 
       const start = performance.now();
       const dataReader = await conn.runAndReadAll(dataSql);
@@ -520,19 +520,6 @@ export class DuckDBProvider implements IDataProvider {
       } else {
         totalRows = cached ? cached.count : -1;
         totalRowsEstimated = true;
-        try {
-          const countReader = await conn.runAndReadAll(countSql);
-          totalRows = Number(countReader.getRows()[0][0]);
-          totalRowsEstimated = false;
-          if (!hasFilters) {
-            this.tableRowCountCache.set(table, {
-              count: totalRows,
-              estimated: false,
-            });
-          }
-        } catch {
-          if (totalRows < 0) totalRows = rows.length;
-        }
       }
       const timeMs = Math.round(performance.now() - start);
 

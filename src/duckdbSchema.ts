@@ -147,8 +147,6 @@ export async function queryPrimarySchemaTables(
       if (est !== undefined) {
         rowCount = est;
         rowCountEstimated = true;
-      } else if (tableMap.size === 1) {
-        rowCount = await countTableExact(conn, ctx, displayName);
       }
     } else {
       rowCount = await countTableExact(conn, ctx, displayName);
@@ -288,7 +286,7 @@ export async function queryAttachedSchemaTables(
       if (cached) {
         rowCount = cached.count;
         if (cached.estimated) rowCountEstimated = true;
-      } else if (!lazyCounts || tempMap.size === 1) {
+      } else if (!lazyCounts) {
         rowCount = await countTableExact(conn, ctx, tableName);
       }
       tables.push({

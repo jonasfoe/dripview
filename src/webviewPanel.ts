@@ -50,17 +50,17 @@ export class DripViewPanel {
       }
     );
 
-    await DripViewPanel.initWithPanel(panel, context, fileUri, target);
+    DripViewPanel.initWithPanel(panel, context, fileUri, target);
   }
 
-  static async initWithPanel(
+  static initWithPanel(
     panel: vscode.WebviewPanel,
     context: vscode.ExtensionContext,
     fileUri: vscode.Uri,
     target?: DeepLinkTarget
-  ): Promise<DripViewPanel> {
+  ): DripViewPanel {
     const viewer = new DripViewPanel(panel, context, fileUri);
-    await viewer.session.initialize(target);
+    void viewer.session.initialize(target);
     return viewer;
   }
 

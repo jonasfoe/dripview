@@ -347,17 +347,42 @@ describe("DripViewSession host behavior and single-source-of-truth", () => {
         t.name.includes("big_chart_source")
       );
       assert.ok(attachedTable);
+      const beforeBrowse = postedMessages.length;
       await dispatch({
         type: "selectTable",
         table: attachedTable.name,
         page: 0,
         pageSize: 100,
       });
-      const tableBrowseMsg = [...postedMessages]
-        .reverse()
+      const tableBrowseMsg = postedMessages
+        .slice(beforeBrowse)
         .find((m) => m.type === "queryResult");
+      assert.ok(tableBrowseMsg);
       assert.equal(tableBrowseMsg.rows.length, 100);
-      assert.equal(tableBrowseMsg.totalRows, 250);
+      assert.equal(tableBrowseMsg.hasMore, true);
+      for (let attempt = 0; attempt < 40; attempt++) {
+        if (
+          postedMessages
+            .slice(beforeBrowse)
+            .some(
+              (m) =>
+                m.type === "tableCountUpdated" &&
+                m.resultId === tableBrowseMsg.resultId
+            )
+        ) {
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      const browseCountMsg = postedMessages
+        .slice(beforeBrowse)
+        .find(
+          (m) =>
+            m.type === "tableCountUpdated" &&
+            m.resultId === tableBrowseMsg.resultId
+        );
+      assert.equal(browseCountMsg?.rowCount, 250);
+      assert.equal(browseCountMsg?.rowCountEstimated, false);
       await dispatch({
         type: "getChartData",
         resultId: tableBrowseMsg.resultId,
@@ -1148,10 +1173,10 @@ describe("DripViewSession host behavior and single-source-of-truth", () => {
       const filteredCountMsg = postedMessages[postedMessages.length - 1];
       assert.equal(filteredCountMsg.type, "tableCountUpdated");
       assert.equal(filteredCountMsg.rowCount, 3);
-      const schemaBeforeUnfiltered = postedMessages
+      const schemaAfterFilteredCount = postedMessages
         .filter((m) => m.type === "schemaLoaded")
         .pop();
-      assert.equal(schemaBeforeUnfiltered.schema.tables[0].rowCount, 5);
+      assert.notEqual(schemaAfterFilteredCount.schema.tables[0].rowCount, 3);
 
       // Filtered multi-page pagination (pageSize min is 10)
       const pagedCsv = join(sessionDir, "filter-paged.csv");
@@ -1181,7 +1206,8 @@ describe("DripViewSession host behavior and single-source-of-truth", () => {
         assert.equal(p0Odd.totalRows, 7);
         assert.equal(p0Odd.rows.length, 7);
 
-        // Multi-page (> 10 rows) filtered pagination: page 0 -> 10 rows, page 1 -> 5 rows
+        // Multi-page (> 10 rows) filtered pagination: page 0 -> 10 rows immediately + async count, page 1 -> 5 rows
+        const beforeP0All = pagedMock.postedMessages.length;
         await pagedMock.dispatch({
           type: "selectTable",
           table: "data",
@@ -1189,9 +1215,27 @@ describe("DripViewSession host behavior and single-source-of-truth", () => {
           pageSize: 10,
           filters: [{ id: "pf3", column: "grp", op: "is_not_null" }],
         });
-        const p0All = pagedMock.postedMessages[pagedMock.postedMessages.length - 1];
-        assert.equal(p0All.totalRows, 15);
+        const p0All = pagedMock.postedMessages
+          .slice(beforeP0All)
+          .find((m) => m.type === "queryResult");
+        assert.ok(p0All);
+        assert.equal(p0All.hasMore, true);
         assert.equal(p0All.rows.length, 10);
+        for (let attempt = 0; attempt < 40; attempt++) {
+          if (
+            pagedMock.postedMessages
+              .slice(beforeP0All)
+              .some((m) => m.type === "tableCountUpdated" && m.resultId === p0All.resultId)
+          ) {
+            break;
+          }
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        const p0AllCount = pagedMock.postedMessages
+          .slice(beforeP0All)
+          .find((m) => m.type === "tableCountUpdated" && m.resultId === p0All.resultId);
+        assert.equal(p0AllCount?.rowCount, 15);
+        assert.equal(p0AllCount?.rowCountEstimated, false);
 
         await pagedMock.dispatch({
           type: "selectTable",
@@ -1627,6 +1671,57 @@ describe("DripViewSession host behavior and single-source-of-truth", () => {
             !sql.includes("::BIGINT")
         )
       );
+    } finally {
+      session.dispose();
+    }
+  });
+
+  it("prefetches initial page in parallel with webview boot and resolves large CSV row counts asynchronously", async () => {
+    const { ai } = env.exports;
+    const { DripViewSession } = ai;
+    const largeCsv = join(sessionDir, "large_async_count.csv");
+    const lines = ["id,label"];
+    for (let i = 1; i <= 625; i++) {
+      lines.push(`${i},row_${i}`);
+    }
+    writeFileSync(largeCsv, lines.join("\n") + "\n", "utf8");
+
+    const mockContext = createMockContext(env.mockVscode);
+    const { webview, postedMessages, dispatch } = createMockWebview();
+    const session = new DripViewSession(
+      mockContext,
+      webview,
+      env.mockVscode.Uri.file(largeCsv)
+    );
+
+    try {
+      await session.initialize();
+      assert.equal(postedMessages.length, 0);
+
+      await dispatch({ type: "ready" });
+      const initialSchema = postedMessages.find((m) => m.type === "schemaLoaded");
+      const initialQuery = postedMessages.find((m) => m.type === "queryResult");
+      assert.ok(initialSchema);
+      assert.ok(initialQuery);
+      assert.equal(initialQuery.rows.length, 500);
+      assert.equal(initialQuery.hasMore, true);
+      assert.equal(initialQuery.totalRowsEstimated, true);
+      assert.equal(initialQuery.totalRows, -1);
+
+      for (let attempt = 0; attempt < 50; attempt++) {
+        if (postedMessages.some((m) => m.type === "tableCountUpdated")) {
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      const countMsg = postedMessages.find((m) => m.type === "tableCountUpdated");
+      assert.equal(countMsg?.rowCount, 625);
+      assert.equal(countMsg?.rowCountEstimated, false);
+      assert.equal(countMsg?.resultId, initialQuery.resultId);
+      const updatedSchema = postedMessages
+        .filter((m) => m.type === "schemaLoaded")
+        .pop();
+      assert.equal(updatedSchema?.schema.tables[0]?.rowCount, 625);
     } finally {
       session.dispose();
     }

@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **Faster tab startup & non-blocking row counts:** Initial table/deep-link data now prefetches in parallel with webview startup, extension capabilities are cached once per session, and uncached full-file row counts for large non-Parquet files compute asynchronously in the background after the first page renders.
 - **Shared DuckDB instance across tabs:** Local files, containers, and databases now reuse a single shared DuckDB engine and extension cache via connection-scoped temporary workspaces instead of spawning a dedicated engine and thread pool per open tab, preserving DuckDB's native auto-tuning while reducing per-file open overhead and CPU contention.
 
 ## [0.5.0] - 2026-12-06

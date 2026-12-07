@@ -59,6 +59,6 @@ export class DripViewEditorProvider
       session.dispose();
     });
 
-    await session.initialize();
+    void session.initialize();
   }
 }

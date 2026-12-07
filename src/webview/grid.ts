@@ -1262,7 +1262,15 @@ export function createGridController(deps: {
   }
 
   function handleTableCountUpdated(msg: TableCountUpdatedMsg): void {
-    ui.hideLoading();
+    if (!state.isLoadingResult) {
+      ui.hideLoading();
+    }
+    if (
+      msg.resultId !== undefined &&
+      msg.resultId !== getResultId(state.source)
+    ) {
+      return;
+    }
     if (msg.table === getActiveTable(state.source)) {
       state.totalRows = msg.rowCount;
       state.totalRowsEstimated = Boolean(msg.rowCountEstimated);

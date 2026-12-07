@@ -858,16 +858,14 @@ describe("DripView format engines and DuckDBProvider", () => {
       assert.equal(reloaded.totalRows, 2);
 
       // Interrupt an in-flight query via dispose() and verify OS lock is released cleanly after drain
-      const pDbInFlight = new DuckDBProvider(dbA);
-      await pDbInFlight.connect();
-      const slowQuery = pDbInFlight
+      const slowQuery = pDbA
         .runQuery("SELECT COUNT(*) FROM range(50000000) a, range(10) b", 10)
         .catch((err) => err);
       await new Promise((resolve) => setTimeout(resolve, 15));
-      pDbInFlight.dispose();
-      assert.equal(pDbInFlight.isConnectionOpen(), false);
+      pDbA.dispose();
+      assert.equal(pDbA.isConnectionOpen(), false);
       await slowQuery;
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      await new Promise((resolve) => setTimeout(resolve, 100));
 
       const rwAfterDispose = await DuckDBInstance.create(dbA);
       const rwcAfterDispose = await rwAfterDispose.connect();

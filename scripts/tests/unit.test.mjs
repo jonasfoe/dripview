@@ -1862,4 +1862,60 @@ describe("DripView pure unit tests", () => {
     assert.equal(allNullSum.distinctCount, 0);
     assert.deepEqual(allNullSum.topValues, []);
   });
+
+  it("resolves Custom Editor viewType for openAt preview tabs and hands off pending targets", () => {
+    const { ai } = env.exports;
+    const { DripViewEditorProvider, resolveCustomEditorViewType } = ai;
+    const { Uri } = env.mockVscode;
+
+    assert.equal(
+      resolveCustomEditorViewType(Uri.file("/tmp/sales.parquet")),
+      "dripview.dataViewer"
+    );
+    assert.equal(
+      resolveCustomEditorViewType(Uri.file("/tmp/events.csv.zst")),
+      "dripview.dataViewer"
+    );
+    assert.equal(
+      resolveCustomEditorViewType(Uri.file("/tmp/run.mzpeak")),
+      "dripview.dataViewer"
+    );
+    assert.equal(
+      resolveCustomEditorViewType(Uri.file("/tmp/table.csv")),
+      "dripview.textDataViewer"
+    );
+    assert.equal(
+      resolveCustomEditorViewType(Uri.file("/tmp/logs.jsonl")),
+      "dripview.textDataViewer"
+    );
+    assert.equal(resolveCustomEditorViewType(Uri.file("/tmp/legacy.db")), undefined);
+    assert.equal(
+      resolveCustomEditorViewType(Uri.parse("dripdb://mysql/prod")),
+      undefined
+    );
+
+    const provider = new DripViewEditorProvider(createMockContext(env.mockVscode));
+    const parquetUri = Uri.file("/tmp/preview-target.parquet");
+    const target = { version: 1, kind: "value", row: 12, column: "id" };
+    provider.setPendingTarget(parquetUri, target);
+    assert.deepEqual(provider.consumePendingTarget(parquetUri), target);
+    assert.equal(provider.consumePendingTarget(parquetUri), undefined);
+
+    provider.setPendingTarget(parquetUri, target);
+    provider.clearPendingTarget(parquetUri);
+    assert.equal(provider.consumePendingTarget(parquetUri), undefined);
+
+    const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+    const pkg = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8"));
+    for (const editor of pkg.contributes.customEditors) {
+      for (const sel of editor.selector) {
+        const samplePath = `/tmp/sample${sel.filenamePattern.replace(/^\*/, "")}`;
+        assert.equal(
+          resolveCustomEditorViewType(Uri.file(samplePath)),
+          editor.viewType,
+          `Expected ${sel.filenamePattern} to resolve to ${editor.viewType}`
+        );
+      }
+    }
+  });
 });

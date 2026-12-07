@@ -1,6 +1,59 @@
 import * as vscode from "vscode";
-import { sessionRegistry } from "./sessionRegistry";
+import { sessionRegistry, uriSessionKey } from "./sessionRegistry";
+import type { DeepLinkTarget } from "./shared/types";
 import { DripViewSession } from "./viewerSession";
+
+const DATA_VIEWER_SUFFIXES = [
+  ".csv.gz",
+  ".tsv.gz",
+  ".jsonl.gz",
+  ".ndjson.gz",
+  ".json.gz",
+  ".csv.zst",
+  ".tsv.zst",
+  ".jsonl.zst",
+  ".ndjson.zst",
+  ".json.zst",
+  ".parquet",
+  ".vortex",
+  ".duckdb",
+  ".ddb",
+  ".sqlite",
+  ".sqlite3",
+  ".xlsx",
+  ".arrow",
+  ".arrows",
+  ".ipc",
+  ".feather",
+  ".mzpeak",
+] as const;
+
+const TEXT_VIEWER_SUFFIXES = [
+  ".csv",
+  ".tsv",
+  ".jsonl",
+  ".ndjson",
+  ".json",
+] as const;
+
+const PENDING_TARGET_TTL_MS = 15_000;
+
+export function resolveCustomEditorViewType(uri: {
+  scheme: string;
+  fsPath: string;
+  path?: string;
+}): string | undefined {
+  if (uri.scheme !== "file") return undefined;
+  const target = (uri.fsPath || uri.path || "").toLowerCase();
+  if (!target) return undefined;
+  if (DATA_VIEWER_SUFFIXES.some((ext) => target.endsWith(ext))) {
+    return DripViewEditorProvider.viewType;
+  }
+  if (TEXT_VIEWER_SUFFIXES.some((ext) => target.endsWith(ext))) {
+    return DripViewEditorProvider.textViewType;
+  }
+  return undefined;
+}
 
 class DripViewDocument implements vscode.CustomDocument {
   constructor(public readonly uri: vscode.Uri) {}
@@ -13,7 +66,38 @@ export class DripViewEditorProvider
   static readonly viewType = "dripview.dataViewer";
   static readonly textViewType = "dripview.textDataViewer";
 
+  private readonly pendingTargets = new Map<
+    string,
+    { target?: DeepLinkTarget; expiresAt: number }
+  >();
+
   constructor(private readonly context: vscode.ExtensionContext) {}
+
+  setPendingTarget(uri: vscode.Uri, target?: DeepLinkTarget): void {
+    const now = Date.now();
+    for (const [k, v] of this.pendingTargets) {
+      if (v.expiresAt <= now) {
+        this.pendingTargets.delete(k);
+      }
+    }
+    this.pendingTargets.set(uriSessionKey(uri), {
+      target,
+      expiresAt: now + PENDING_TARGET_TTL_MS,
+    });
+  }
+
+  clearPendingTarget(uri: vscode.Uri): void {
+    this.pendingTargets.delete(uriSessionKey(uri));
+  }
+
+  consumePendingTarget(uri: vscode.Uri): DeepLinkTarget | undefined {
+    const key = uriSessionKey(uri);
+    const entry = this.pendingTargets.get(key);
+    if (!entry) return undefined;
+    this.pendingTargets.delete(key);
+    if (Date.now() > entry.expiresAt) return undefined;
+    return entry.target;
+  }
 
   openCustomDocument(
     uri: vscode.Uri,
@@ -59,6 +143,7 @@ export class DripViewEditorProvider
       session.dispose();
     });
 
-    void session.initialize();
+    const pendingTarget = this.consumePendingTarget(document.uri);
+    void session.initialize(pendingTarget);
   }
 }

@@ -9,7 +9,10 @@ import type {
   DataConnectionSummary,
   RemoteConnectionParams,
 } from "./dataProvider";
-import { DripViewEditorProvider } from "./customEditorProvider";
+import {
+  DripViewEditorProvider,
+  resolveCustomEditorViewType,
+} from "./customEditorProvider";
 import { isZipContainerFile } from "./duckdbFormats";
 import { closeSharedDuckDBInstance } from "./duckdbSharedInstance";
 import { sessionRegistry } from "./sessionRegistry";
@@ -52,6 +55,40 @@ export function activate(context: vscode.ExtensionContext): DripViewApi {
     { webviewOptions: { retainContextWhenHidden: true } }
   );
 
+  const openWithCustomEditorOrPanel = async (
+    targetUri: vscode.Uri,
+    opts: { preview: boolean; target?: DeepLinkTarget }
+  ): Promise<void> => {
+    const existing = sessionRegistry.get(targetUri);
+    if (existing) {
+      existing.panel.reveal();
+      if (opts.target) {
+        await existing.session.applyTarget(opts.target);
+      }
+      return;
+    }
+
+    const viewType = resolveCustomEditorViewType(targetUri);
+    if (viewType) {
+      if (opts.target !== undefined) {
+        provider.setPendingTarget(targetUri, opts.target);
+      }
+      try {
+        await vscode.commands.executeCommand(
+          "vscode.openWith",
+          targetUri,
+          viewType,
+          { preview: opts.preview }
+        );
+        return;
+      } catch {
+        provider.clearPendingTarget(targetUri);
+      }
+    }
+
+    await DripViewPanel.createOrShow(context, targetUri, opts.target);
+  };
+
   const openFile = async (uri?: vscode.Uri | string): Promise<void> => {
     let targetUri: vscode.Uri | undefined = uri ? normalizeUri(uri) : undefined;
     if (!targetUri) {
@@ -67,7 +104,7 @@ export function activate(context: vscode.ExtensionContext): DripViewApi {
       if (!files || files.length === 0) return;
       targetUri = files[0];
     }
-    await DripViewPanel.createOrShow(context, targetUri);
+    await openWithCustomEditorOrPanel(targetUri, { preview: false });
   };
 
   const openDatabase = async (): Promise<void> => {
@@ -202,7 +239,7 @@ export function activate(context: vscode.ExtensionContext): DripViewApi {
         return;
       }
     }
-    await DripViewPanel.createOrShow(context, normalized, target);
+    await openWithCustomEditorOrPanel(normalized, { preview: true, target });
   };
 
   const openFileCmd = vscode.commands.registerCommand(

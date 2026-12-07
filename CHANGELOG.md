@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **Native VS Code preview tabs on deep-links (`dripview.openAt`):** Opening local files from DripGrep or external deep-links now opens them in a native VS Code preview Custom Editor tab (reusable on subsequent clicks, pinned on double-click or edit) while preserving direct reuse of already-open tabs.
 - **Lazy SQL editor & leaner grid layout:** CodeMirror 6 now loads on demand when focusing or editing the SQL bar (cutting initial webview JS payload by ~76%), and grid column width measurement caches font state and samples fewer rows on initial render.
 - **Faster tab startup & non-blocking row counts:** Initial table/deep-link data now prefetches in parallel with webview startup, extension capabilities are cached once per session, and uncached full-file row counts for large non-Parquet files compute asynchronously in the background after the first page renders.
 - **Shared DuckDB instance across tabs:** Local files, containers, and databases now reuse a single shared DuckDB engine and extension cache via connection-scoped temporary workspaces instead of spawning a dedicated engine and thread pool per open tab, preserving DuckDB's native auto-tuning while reducing per-file open overhead and CPU contention.

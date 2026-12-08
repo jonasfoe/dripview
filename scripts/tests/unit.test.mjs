@@ -1918,4 +1918,79 @@ describe("DripView pure unit tests", () => {
       }
     }
   });
+
+  it("drops remote password references after attach and refreshes transiently on reconnect", async () => {
+    const { DuckDBProvider, ai } = env.exports;
+    const { RemoteDbAdapter } = ai;
+
+    const secretPassword = "super-secret-db-password";
+    const sampleParams = {
+      ...env.mockParams,
+      password: secretPassword,
+    };
+
+    let refreshCount = 0;
+    const provider = DuckDBProvider.forRemote(sampleParams, async () => {
+      refreshCount += 1;
+      return null;
+    });
+    assert.equal("remoteParams" in provider, false);
+    await assert.rejects(() => provider.connect());
+    assert.equal(JSON.stringify(provider).includes(secretPassword), false);
+    provider.dispose();
+
+    // Verify RemoteDbAdapter clears pendingParams even when attach fails,
+    // invokes refreshParams on subsequent open(), and throws the refresh error when null.
+    let nextRefreshed = null;
+    const adapter = new RemoteDbAdapter(sampleParams, async () => {
+      refreshCount += 1;
+      return nextRefreshed;
+    });
+
+    await assert.rejects(() =>
+      adapter.open({
+        loadedExtensions: new Set(),
+        schemaCtx: {
+          tableCatalog: new Map(),
+          tableRowCountCache: new Map(),
+        },
+        useSharedInstance: true,
+      })
+    );
+    assert.equal(JSON.stringify(adapter).includes(secretPassword), false);
+
+    await assert.rejects(
+      () =>
+        adapter.open({
+          loadedExtensions: new Set(),
+          schemaCtx: {
+            tableCatalog: new Map(),
+            tableRowCountCache: new Map(),
+          },
+          useSharedInstance: true,
+        }),
+      /Unable to refresh database credentials for DuckDB ATTACH/
+    );
+    assert.equal(refreshCount, 1);
+
+    nextRefreshed = {
+      ...sampleParams,
+      password: "refreshed-secret-password",
+    };
+    await assert.rejects(() =>
+      adapter.open({
+        loadedExtensions: new Set(),
+        schemaCtx: {
+          tableCatalog: new Map(),
+          tableRowCountCache: new Map(),
+        },
+        useSharedInstance: true,
+      })
+    );
+    assert.equal(refreshCount, 2);
+    assert.equal(
+      JSON.stringify(adapter).includes("refreshed-secret-password"),
+      false
+    );
+  });
 });

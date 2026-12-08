@@ -195,18 +195,20 @@ function fallbackSummaryFromUri(uri: vscode.Uri): DataConnectionSummary {
 class AutoRemoteProvider implements IDataProvider {
   private active: IDataProvider;
   private fellBack = false;
+  private readonly fallbackDialect: "mysql" | "postgres";
 
   constructor(
     private readonly uri: string,
-    private readonly params: RemoteConnectionParams,
+    params: RemoteConnectionParams,
     private readonly summary: DataConnectionSummary,
     private readonly api: DataConnectionProviderApiV1,
     private readonly mode: "auto" | "duckdb" | "native"
   ) {
+    this.fallbackDialect = params.dialect;
     this.active =
       mode === "native"
         ? new RemoteDbProvider(uri, summary, api)
-        : DuckDBProvider.forRemote(params);
+        : DuckDBProvider.forRemote(params, () => resolveParamsWithApi(uri, api));
   }
 
   get sourceLabel(): string {
@@ -222,21 +224,23 @@ class AutoRemoteProvider implements IDataProvider {
   }
 
   get dialect(): "mysql" | "postgres" | undefined {
-    return this.active.dialect ?? this.params.dialect;
+    return this.active.dialect ?? this.fallbackDialect;
   }
 
   get canAttachFiles(): boolean {
     return this.active.canAttachFiles;
   }
 
-  async connect(): Promise<void> {
+  private async runWithAutoFallback(
+    op: (provider: IDataProvider) => Promise<void>
+  ): Promise<void> {
     if (this.mode !== "auto" || this.fellBack) {
-      await this.active.connect();
+      await op(this.active);
       return;
     }
 
     try {
-      await this.active.connect();
+      await op(this.active);
     } catch {
       this.active.dispose();
       this.fellBack = true;
@@ -245,8 +249,12 @@ class AutoRemoteProvider implements IDataProvider {
     }
   }
 
+  async connect(): Promise<void> {
+    await this.runWithAutoFallback((provider) => provider.connect());
+  }
+
   async reconnect(): Promise<void> {
-    await this.active.reconnect();
+    await this.runWithAutoFallback((provider) => provider.reconnect());
   }
 
   async getSchema(opts?: { lazyCounts?: boolean }): Promise<SchemaInfo> {

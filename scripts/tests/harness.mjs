@@ -792,6 +792,7 @@ export async function loadTestEnv() {
               execRunQuery,
             } from "./src/aiTools";
             export { registerDripViewChatParticipant } from "./src/aiChatParticipant";
+            export { RemoteDbAdapter } from "./src/duckdbAdapters";
           `,
           resolveDir: REPO_ROOT,
           loader: "ts",

@@ -162,7 +162,7 @@ export class DuckDBProvider implements IDataProvider {
   readonly sourceTooltip: string;
   readonly engineKind = "duckdb" as const;
   readonly dialect?: "mysql" | "postgres";
-  private readonly remoteParams?: RemoteConnectionParams;
+  private readonly isRemoteSource: boolean;
   private readonly adapter: DuckDBSourceAdapter;
   private tableCatalog = new Map<string, TableCatalogEntry>();
   private readonly tableRowCountCache = new Map<string, RowCountCacheEntry>();
@@ -176,10 +176,18 @@ export class DuckDBProvider implements IDataProvider {
   private useDedicatedInstance = false;
   private disposed = false;
 
-  constructor(filePath: string, remoteParams?: RemoteConnectionParams) {
+  constructor(
+    filePath: string,
+    remoteParams?: RemoteConnectionParams,
+    refreshRemoteParams?: () => Promise<RemoteConnectionParams | null>
+  ) {
     this.filePath = filePath;
-    this.remoteParams = remoteParams;
-    this.adapter = createDuckDBSourceAdapter(filePath, remoteParams);
+    this.isRemoteSource = Boolean(remoteParams);
+    this.adapter = createDuckDBSourceAdapter(
+      filePath,
+      remoteParams,
+      refreshRemoteParams
+    );
     if (remoteParams) {
       this.dialect = remoteParams.dialect;
       this.sourceLabel = remoteParams.name;
@@ -190,12 +198,18 @@ export class DuckDBProvider implements IDataProvider {
     }
   }
 
-  static forRemote(params: RemoteConnectionParams): DuckDBProvider {
-    return new DuckDBProvider(params.database, params);
+  static forRemote(
+    params: RemoteConnectionParams,
+    refreshParams?: () => Promise<RemoteConnectionParams | null>
+  ): DuckDBProvider {
+    return new DuckDBProvider(params.database, params, refreshParams);
   }
 
-  static forMysql(params: RemoteConnectionParams): DuckDBProvider {
-    return DuckDBProvider.forRemote(params);
+  static forMysql(
+    params: RemoteConnectionParams,
+    refreshParams?: () => Promise<RemoteConnectionParams | null>
+  ): DuckDBProvider {
+    return DuckDBProvider.forRemote(params, refreshParams);
   }
 
   isConnectionOpen(): boolean {
@@ -259,9 +273,9 @@ export class DuckDBProvider implements IDataProvider {
       if (entry.catalog === "memory" || entry.catalog === "temp") {
         return false;
       }
-      return Boolean(this.remoteParams);
+      return this.isRemoteSource;
     }
-    return Boolean(this.remoteParams);
+    return this.isRemoteSource;
   }
 
   private clearIdleTimer(): void {

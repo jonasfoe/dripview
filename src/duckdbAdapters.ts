@@ -651,17 +651,42 @@ export class RemoteDbAdapter implements DuckDBSourceAdapter {
   readonly isInMemoryDataSource = false;
   private attachedAlias: string | null = null;
   private secretName: string | null = null;
+  private readonly remoteMeta: Pick<
+    RemoteConnectionParams,
+    "dialect" | "database"
+  >;
+  private pendingParams: RemoteConnectionParams | null;
+  private readonly refreshParams?: () => Promise<RemoteConnectionParams | null>;
 
-  constructor(private readonly remoteParams: RemoteConnectionParams) {}
+  constructor(
+    remoteParams: RemoteConnectionParams,
+    refreshParams?: () => Promise<RemoteConnectionParams | null>
+  ) {
+    this.remoteMeta = {
+      dialect: remoteParams.dialect,
+      database: remoteParams.database,
+    };
+    this.pendingParams = remoteParams;
+    this.refreshParams = refreshParams;
+  }
 
   holdsFileLock(): boolean {
     return false;
   }
 
   async open(ctx: AdapterContext): Promise<AdapterOpenResult> {
+    const params =
+      this.pendingParams ??
+      (this.refreshParams ? await this.refreshParams() : null);
+    if (!params) {
+      throw new Error(
+        "Unable to refresh database credentials for DuckDB ATTACH (check dripgrepDb.trustedCredentialExtensions or switch dripview.remoteEngine to 'native')."
+      );
+    }
+
     const useShared = ctx.useSharedInstance !== false;
     const base = await openBaseConnection(useShared);
-    const isPg = this.remoteParams.dialect === "postgres";
+    const isPg = params.dialect === "postgres";
     const dbAlias = useShared
       ? allocateInternalAlias(isPg ? "dv_pg" : "dv_my")
       : isPg
@@ -675,7 +700,7 @@ export class RemoteDbAdapter implements DuckDBSourceAdapter {
     try {
       await attachRemoteWithSecret(
         base.connection,
-        this.remoteParams,
+        params,
         dbAlias,
         secretName,
         ctx.loadedExtensions
@@ -694,6 +719,10 @@ export class RemoteDbAdapter implements DuckDBSourceAdapter {
       }
       closeBaseConnectionOnError(base);
       throw err;
+    } finally {
+      if (this.refreshParams) {
+        this.pendingParams = null;
+      }
     }
   }
 
@@ -702,7 +731,7 @@ export class RemoteDbAdapter implements DuckDBSourceAdapter {
     _lazyCounts: boolean,
     ctx: AdapterContext
   ): Promise<SchemaTable[]> {
-    return queryRemoteSchemaTables(conn, this.remoteParams, ctx.schemaCtx);
+    return queryRemoteSchemaTables(conn, this.remoteMeta, ctx.schemaCtx);
   }
 
   async onBeforeCloseConnection(conn: DuckDBConnection): Promise<void> {
@@ -727,10 +756,11 @@ export class RemoteDbAdapter implements DuckDBSourceAdapter {
 
 export function createDuckDBSourceAdapter(
   filePath: string,
-  remoteParams?: RemoteConnectionParams
+  remoteParams?: RemoteConnectionParams,
+  refreshRemoteParams?: () => Promise<RemoteConnectionParams | null>
 ): DuckDBSourceAdapter {
   if (remoteParams) {
-    return new RemoteDbAdapter(remoteParams);
+    return new RemoteDbAdapter(remoteParams, refreshRemoteParams);
   }
   if (isXlsxFile(filePath)) {
     return new XlsxAdapter(filePath);

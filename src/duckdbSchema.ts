@@ -166,13 +166,13 @@ export async function queryPrimarySchemaTables(
 
 export async function queryRemoteSchemaTables(
   conn: DuckDBConnection,
-  remoteParams: RemoteConnectionParams,
+  remoteMeta: Pick<RemoteConnectionParams, "dialect" | "database">,
   ctx: SchemaQueryContext
 ): Promise<SchemaTable[]> {
-  const isPg = remoteParams.dialect === "postgres";
+  const isPg = remoteMeta.dialect === "postgres";
   const schemaClause = isPg
     ? `table_schema NOT IN ('information_schema', 'pg_catalog')`
-    : `table_schema = '${escapeSqlLiteral(remoteParams.database)}'`;
+    : `table_schema = '${escapeSqlLiteral(remoteMeta.database)}'`;
   const colReader = await conn.runAndReadAll(`
     SELECT table_catalog, table_schema, table_name, column_name, data_type
     FROM information_schema.columns

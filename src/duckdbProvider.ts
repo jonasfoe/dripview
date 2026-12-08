@@ -1,5 +1,15 @@
 import * as path from "path";
-import type { DuckDBInstance, DuckDBConnection } from "@duckdb/node-api";
+import {
+  DuckDBDateValue,
+  DuckDBTypeId,
+  JSDuckDBValueConverter,
+  dateFromDateValue,
+  type DuckDBConnection,
+  type DuckDBInstance,
+  type DuckDBResultReader,
+  type DuckDBValueConverter,
+  type JS,
+} from "@duckdb/node-api";
 import type { IDataProvider, RemoteConnectionParams } from "./dataProvider";
 import {
   createDuckDBSourceAdapter,
@@ -86,6 +96,46 @@ export {
 };
 
 export type { ColumnInfo, SchemaInfo, SchemaTable, SchemaColumn, XlsxSheetMeta };
+
+const safeJsValueConverter: DuckDBValueConverter<JS> = (
+  value,
+  type,
+  converter
+) => {
+  if (value == null) return null;
+  switch (type.typeId) {
+    case DuckDBTypeId.DATE: {
+      if (value instanceof DuckDBDateValue) {
+        if (value.days === DuckDBDateValue.PosInf.days) return "infinity";
+        if (value.days === DuckDBDateValue.NegInf.days) return "-infinity";
+        try {
+          return dateFromDateValue(value);
+        } catch {
+          return value.toString();
+        }
+      }
+      return String(value);
+    }
+    case DuckDBTypeId.TIMESTAMP:
+    case DuckDBTypeId.TIMESTAMP_S:
+    case DuckDBTypeId.TIMESTAMP_MS:
+    case DuckDBTypeId.TIMESTAMP_NS:
+    case DuckDBTypeId.TIMESTAMP_TZ:
+    case DuckDBTypeId.TIMESTAMP_TZ_NS: {
+      try {
+        return JSDuckDBValueConverter(value, type, converter);
+      } catch {
+        return String(value);
+      }
+    }
+    default:
+      return JSDuckDBValueConverter(value, type, converter);
+  }
+};
+
+export function readSafeJsRows(reader: DuckDBResultReader): unknown[][] {
+  return reader.convertRows(safeJsValueConverter);
+}
 
 export interface QueryResult {
   columns: ColumnInfo[];
@@ -492,7 +542,7 @@ export class DuckDBProvider implements IDataProvider {
 
       const start = performance.now();
       const dataReader = await conn.runAndReadAll(dataSql);
-      const rawRows = sanitizeRows(dataReader.getRowsJS());
+      const rawRows = sanitizeRows(readSafeJsRows(dataReader));
       const hasMore = rawRows.length > limit;
       const rows = hasMore ? rawRows.slice(0, limit) : rawRows;
 
@@ -546,7 +596,7 @@ export class DuckDBProvider implements IDataProvider {
       const reader = await conn.streamAndReadUntil(sql, limit + 1);
       try {
         const timeMs = Math.round(performance.now() - start);
-        const rawRows = reader.getRowsJS();
+        const rawRows = readSafeJsRows(reader);
         const truncated = !reader.done || rawRows.length > limit;
         const cappedRows =
           rawRows.length > limit ? rawRows.slice(0, limit) : rawRows;

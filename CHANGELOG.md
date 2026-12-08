@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Out-of-range and `infinity` `DATE`/`TIMESTAMP` rendering:** `DATE` and `TIMESTAMP` values containing `infinity`, `-infinity`, or dates outside JavaScript's `Date` range (including CSV columns containing only `inf`/`infinity` values that DuckDB infers as `DATE`) now render cleanly instead of failing with a JS `Date` range error.
+
 ## [0.6.0] - 2026-12-07
 
 ### Changed

@@ -884,4 +884,54 @@ describe("DripView format engines and DuckDBProvider", () => {
       closeSharedDuckDBInstance();
     }
   });
+
+  it("handles CSV inf/infinity DATE inference and out-of-range DATE/TIMESTAMP values without throwing", async () => {
+    const { DuckDBProvider } = env.exports;
+    const csvPath = join(env.workDir, "inf_column.csv");
+    writeFileSync(
+      csvPath,
+      "id,score,ratio\n1,0.5,inf\n2,0.2,\n3,0.1,-inf\n4,0.9,infinity\n",
+      "utf8"
+    );
+
+    const provider = new DuckDBProvider(csvPath);
+    try {
+      await provider.connect();
+      const page = await provider.getTableData("data", 0);
+      assert.deepEqual(
+        page.rows.map((row) => row[2]),
+        ["infinity", null, "-infinity", "infinity"]
+      );
+
+      const res = await provider.runQuery(`
+        SELECT
+          DATE '2026-01-15' AS d_norm,
+          DATE 'infinity' AS d_pos_inf,
+          DATE '-infinity' AS d_neg_inf,
+          DATE '300000-01-01' AS d_far,
+          TIMESTAMP '2026-01-15 12:34:56.789' AS ts_norm,
+          TIMESTAMP 'infinity' AS ts_pos_inf,
+          TIMESTAMP '-infinity' AS ts_neg_inf,
+          TIMESTAMP '290000-01-01 00:00:00' AS ts_far,
+          TIMESTAMPTZ 'infinity' AS tstz_inf,
+          [DATE 'infinity', DATE '2026-01-15'] AS list_inf,
+          {d: DATE '-infinity', ts: TIMESTAMP 'infinity'} AS struct_inf
+      `);
+      assert.equal(res.rows.length, 1);
+      const row = res.rows[0];
+      assert.equal(row[0], "2026-01-15T00:00:00.000Z");
+      assert.equal(row[1], "infinity");
+      assert.equal(row[2], "-infinity");
+      assert.equal(row[3], "300000-01-01");
+      assert.equal(row[4], "2026-01-15T12:34:56.789Z");
+      assert.equal(row[5], "infinity");
+      assert.equal(row[6], "-infinity");
+      assert.equal(row[7], "290000-01-01 00:00:00");
+      assert.equal(row[8], "infinity");
+      assert.equal(row[9], '["infinity","2026-01-15T00:00:00.000Z"]');
+      assert.equal(row[10], '{"d":"-infinity","ts":"infinity"}');
+    } finally {
+      provider.dispose();
+    }
+  });
 });

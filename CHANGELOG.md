@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **XLSX sheet names with leading or trailing spaces:** Preserved exact whitespace in `.xlsx` worksheet names so sheets with leading/trailing spaces open cleanly in `read_xlsx(...)` instead of failing with `Binder Error: Sheet "..." not found`.
+
 ## [0.6.1] - 2026-12-08
 
 ### Fixed

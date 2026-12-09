@@ -225,8 +225,8 @@ export function readXlsxSheetMetadata(filePath: string): XlsxSheetMeta[] {
       const attrs = match[1];
       const nameMatch = /\bname="([^"]*)"/.exec(attrs);
       if (!nameMatch) continue;
-      const name = decodeXmlEntities(nameMatch[1]).trim();
-      if (!name) continue;
+      const name = decodeXmlEntities(nameMatch[1]);
+      if (!name.trim()) continue;
 
       let estimatedRows = -1;
       const ridMatch = /(?:\br:id|\bid)="([^"]+)"/.exec(attrs);

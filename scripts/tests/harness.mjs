@@ -92,6 +92,8 @@ export function writeStoredZip(outPath, files) {
 export function writeMinimalXlsx(outPath, opts = {}) {
   const sheet1Dim = opts.withDimensions ? '<dimension ref="A1:B2"/>' : "";
   const sheet2Dim = opts.withDimensions ? '<dimension ref="A1:A2"/>' : "";
+  const sheet1Name = opts.sheetNames?.[0] ?? "Users";
+  const sheet2Name = opts.sheetNames?.[1] ?? "Orders";
   const files = [
     [
       "[Content_Types].xml",
@@ -103,7 +105,7 @@ export function writeMinimalXlsx(outPath, opts = {}) {
     ],
     [
       "xl/workbook.xml",
-      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Users" sheetId="1" r:id="rId1"/><sheet name="Orders" sheetId="2" r:id="rId2"/></sheets></workbook>',
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="${sheet1Name}" sheetId="1" r:id="rId1"/><sheet name="${sheet2Name}" sheetId="2" r:id="rId2"/></sheets></workbook>`,
     ],
     [
       "xl/_rels/workbook.xml.rels",

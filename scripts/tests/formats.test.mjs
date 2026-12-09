@@ -421,6 +421,32 @@ describe("DripView format engines and DuckDBProvider", () => {
     } finally {
       xlsxProvider.dispose();
     }
+
+    const spaceXlsx = join(env.workDir, "trailing-space.xlsx");
+    writeMinimalXlsx(spaceXlsx, {
+      sheetNames: ["Users", "Patients table "],
+    });
+    const spaceProvider = new DuckDBProvider(spaceXlsx);
+    try {
+      await spaceProvider.connect();
+      const spaceSchema = await spaceProvider.getSchema();
+      assert.deepEqual(
+        spaceSchema.tables.map((tbl) => tbl.name),
+        ["Users", "Patients table "]
+      );
+      const patientsData = await spaceProvider.getTableData("Patients table ", 0);
+      assert.equal(patientsData.totalRows, 1);
+      assert.equal(patientsData.rows[0][0], 10);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes("Failed to load DuckDB 'excel' extension")) {
+        t.skip(`trailing-space excel extension unavailable offline: ${msg}`);
+        return;
+      }
+      throw err;
+    } finally {
+      spaceProvider.dispose();
+    }
   });
 
   it("reads Arrow IPC files when nanoarrow extension is available", async (t) => {

@@ -446,6 +446,15 @@ describe("DripView pure unit tests", () => {
       "utf8"
     );
     assert.equal(env.exports.countXmlWorksheetRows(xmlBuf), 2);
+
+    const spaceXlsx = join(env.workDir, "synthetic-space-unit.xlsx");
+    writeMinimalXlsx(spaceXlsx, {
+      sheetNames: [" Leading", "Patients table "],
+    });
+    assert.deepEqual(env.exports.readXlsxSheetNames(spaceXlsx), [
+      " Leading",
+      "Patients table ",
+    ]);
   });
 
   it("validates read-only SQL in aiSqlGuard", () => {

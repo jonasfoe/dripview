@@ -15,7 +15,7 @@ import type {
 import { resolveDuckDBRemoteTlsConfig } from "./duckdbExtensions";
 import { DuckDBProvider } from "./duckdbProvider";
 import { RemoteDbProvider } from "./remoteDbProvider";
-import type { SchemaInfo, SortDir } from "./shared/types";
+import type { ColumnFilter, SchemaInfo, SortDir, SqlDialect } from "./shared/types";
 
 export const DATA_CONNECTION_PROVIDER_PROTOCOL_VERSION = 1 as const;
 
@@ -182,7 +182,7 @@ export const resolveMysqlConnectionParams = resolveRemoteConnectionParams;
 function fallbackSummaryFromUri(uri: vscode.Uri): DataConnectionSummary {
   const cleanPath = uri.path.replace(/^\/+/, "");
   const dialect =
-    uri.authority.toLowerCase() === "postgres" ? "postgres" : "mysql";
+    uri.authority?.toLowerCase() === "postgres" ? "postgres" : "mysql";
   return {
     id: cleanPath || uri.toString(),
     uri: uri.toString(),
@@ -195,6 +195,7 @@ function fallbackSummaryFromUri(uri: vscode.Uri): DataConnectionSummary {
 class AutoRemoteProvider implements IDataProvider {
   private active: IDataProvider;
   private fellBack = false;
+  private _fallbackReason?: string;
   private readonly fallbackDialect: "mysql" | "postgres";
 
   constructor(
@@ -231,6 +232,10 @@ class AutoRemoteProvider implements IDataProvider {
     return this.active.canAttachFiles;
   }
 
+  get fallbackReason(): string | undefined {
+    return this._fallbackReason ?? this.active.fallbackReason;
+  }
+
   private async runWithAutoFallback(
     op: (provider: IDataProvider) => Promise<void>
   ): Promise<void> {
@@ -241,10 +246,12 @@ class AutoRemoteProvider implements IDataProvider {
 
     try {
       await op(this.active);
-    } catch {
+    } catch (err: unknown) {
+      const reason = err instanceof Error ? err.message : String(err);
       this.active.dispose();
       this.fellBack = true;
-      this.active = new RemoteDbProvider(this.uri, this.summary, this.api);
+      this._fallbackReason = reason;
+      this.active = new RemoteDbProvider(this.uri, this.summary, this.api, reason);
       await this.active.connect();
     }
   }
@@ -303,7 +310,8 @@ class AutoRemoteProvider implements IDataProvider {
     sortDirection?: SortDir,
     where?: RemoteWhereFilter,
     pageSize?: number,
-    isStale?: () => boolean
+    isStale?: () => boolean,
+    filters?: readonly ColumnFilter[]
   ): Promise<IQueryResult> {
     return this.active.getTableData(
       table,
@@ -312,7 +320,8 @@ class AutoRemoteProvider implements IDataProvider {
       sortDirection,
       where,
       pageSize,
-      isStale
+      isStale,
+      filters
     );
   }
 
@@ -367,8 +376,89 @@ class AutoRemoteProvider implements IDataProvider {
   }
 }
 
+export interface RemoteEngineInspection {
+  engineKind: "duckdb" | "native";
+  sqlDialect: SqlDialect;
+  isRemote: boolean;
+  remoteDialect?: "mysql" | "postgres";
+  canSwitchEngine: boolean;
+  switchTarget?: "duckdb" | "native";
+  switchBlockedReason?: string;
+  fallbackReason?: string;
+}
+
+export async function inspectRemoteEngineSwitch(
+  uri: vscode.Uri,
+  activeProvider: IDataProvider
+): Promise<RemoteEngineInspection> {
+  const isRemote = uri.scheme === "dripdb" || Boolean(activeProvider.dialect);
+  const engineKind = activeProvider.engineKind;
+  const remoteDialect =
+    activeProvider.dialect ??
+    (uri.authority?.toLowerCase() === "postgres" ? "postgres" : "mysql");
+  const sqlDialect: SqlDialect =
+    engineKind === "native" ? remoteDialect : "duckdb";
+
+  if (!isRemote) {
+    return {
+      engineKind,
+      sqlDialect: "duckdb",
+      isRemote: false,
+      canSwitchEngine: false,
+    };
+  }
+
+  if (engineKind === "duckdb") {
+    return {
+      engineKind,
+      sqlDialect,
+      isRemote: true,
+      remoteDialect,
+      canSwitchEngine: true,
+      switchTarget: "native",
+    };
+  }
+
+  let switchBlockedReason: string | undefined;
+  try {
+    const uriStr = uri.toString();
+    const api = await findConnectionProviderApi(uriStr);
+    if (!api) {
+      switchBlockedReason =
+        "DripDB connection provider extension is unavailable.";
+    } else {
+      const params = await resolveParamsWithApi(uriStr, api);
+      if (!params) {
+        switchBlockedReason =
+          "Unable to obtain database credentials for DuckDB ATTACH (check dripgrepDb.trustedCredentialExtensions).";
+      } else {
+        const tls = resolveDuckDBRemoteTlsConfig(params);
+        if (!tls.supported) {
+          switchBlockedReason = tls.reason;
+        }
+      }
+    }
+  } catch (err: unknown) {
+    switchBlockedReason = err instanceof Error ? err.message : String(err);
+  }
+
+  return {
+    engineKind,
+    sqlDialect,
+    isRemote: true,
+    remoteDialect,
+    canSwitchEngine: !switchBlockedReason,
+    switchTarget: "duckdb",
+    ...(switchBlockedReason ? { switchBlockedReason } : {}),
+    ...(activeProvider.fallbackReason
+      ? { fallbackReason: activeProvider.fallbackReason }
+      : {}),
+  };
+}
+
 export async function createProviderForUri(
-  uri: vscode.Uri
+  uri: vscode.Uri,
+  opts?: { engineOverride?: "duckdb" | "native" }
 ): Promise<IDataProvider> {
   if (uri.scheme === "file") {
     return new DuckDBProvider(uri.fsPath);
@@ -386,12 +476,16 @@ export async function createProviderForUri(
   const summary =
     list.find((c) => c.uri === uriStr) ?? fallbackSummaryFromUri(uri);
 
-  const engineMode = vscode.workspace
+  const configuredMode = vscode.workspace
     .getConfiguration("dripview")
     .get<"auto" | "duckdb" | "native">("remoteEngine", "auto");
+  const engineMode = opts?.engineOverride ?? configuredMode;
 
   if (engineMode === "native") {
-    return new RemoteDbProvider(uriStr, summary, api);
+    const reason = opts?.engineOverride
+      ? "Switched to native mode."
+      : "Configured to use native driver (dripview.remoteEngine = 'native').";
+    return new RemoteDbProvider(uriStr, summary, api, reason);
   }
 
   const params = await resolveParamsWithApi(uriStr, api);
@@ -401,7 +495,12 @@ export async function createProviderForUri(
         "Unable to obtain database credentials for DuckDB ATTACH (check dripgrepDb.trustedCredentialExtensions or switch dripview.remoteEngine to 'native')."
       );
     }
-    return new RemoteDbProvider(uriStr, summary, api);
+    return new RemoteDbProvider(
+      uriStr,
+      summary,
+      api,
+      "Unable to obtain database credentials for DuckDB ATTACH."
+    );
   }
 
   const tls = resolveDuckDBRemoteTlsConfig(params);
@@ -409,7 +508,7 @@ export async function createProviderForUri(
     if (!tls.allowNativeFallback || engineMode === "duckdb") {
       throw new Error(tls.reason);
     }
-    return new RemoteDbProvider(uriStr, summary, api);
+    return new RemoteDbProvider(uriStr, summary, api, tls.reason);
   }
 
   return new AutoRemoteProvider(uriStr, params, summary, api, engineMode);

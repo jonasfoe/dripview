@@ -1,8 +1,8 @@
-import { quoteIdent, quoteTableRef } from "./duckdbFormats";
 import {
   buildWhereClauseSql,
   normalizeSqlForCopy,
   quoteIdentForDialect,
+  quoteTableRefForDialect,
   type ColumnFilter,
   type SchemaTable,
   type SortDir,
@@ -87,9 +87,13 @@ export function deriveActiveResultSql(
   dialect?: SqlDialect
 ): DerivedResultSql {
   if (source.kind === "table") {
-    const quotedTable = quoteTableRef(source.table, schemaTables);
     const sqlDialect: SqlDialect =
       engineKind === "native" ? (dialect ?? "mysql") : "duckdb";
+    const quotedTable = quoteTableRefForDialect(
+      source.table,
+      schemaTables,
+      sqlDialect
+    );
     const whereSql = buildWhereClauseSql(source.filters, {
       dialect: sqlDialect,
     });
@@ -98,7 +102,7 @@ export function deriveActiveResultSql(
       : `SELECT * FROM ${quotedTable}`;
     const dir: SortDir = source.sortDir === "DESC" ? "DESC" : "ASC";
     const orderedSql = source.sortColumn
-      ? `${baseSql} ORDER BY ${quoteIdent(source.sortColumn)} ${dir}`
+      ? `${baseSql} ORDER BY ${quoteIdentForDialect(source.sortColumn, sqlDialect)} ${dir}`
       : baseSql;
     const isDuckDb = engineKind === "duckdb";
     return {

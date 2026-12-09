@@ -102,6 +102,7 @@ export interface IDataProvider {
   readonly engineKind: "duckdb" | "native";
   readonly dialect?: "mysql" | "postgres";
   readonly canAttachFiles: boolean;
+  readonly fallbackReason?: string;
   connect(): Promise<void>;
   reconnect(): Promise<void>;
   getSchema(opts?: { lazyCounts?: boolean }): Promise<SchemaInfo>;

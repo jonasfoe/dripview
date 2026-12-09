@@ -1,4 +1,4 @@
-import type { SchemaTable } from "../shared/types";
+import type { SchemaTable, SqlDialect } from "../shared/types";
 
 export interface EditorController {
   readonly dom: HTMLElement;
@@ -18,7 +18,7 @@ export interface EditorController {
   selectAll(): void;
   setSelection?(anchor: number, head: number): void;
   replaceSelection(text: string): void;
-  updateSchema(tables: SchemaTable[]): void;
+  updateSchema(tables: SchemaTable[], dialect?: SqlDialect): void;
   insertAtCursor(text: string): void;
   scheduleIdleHydration?(): void;
   destroy(): void;

@@ -12,12 +12,14 @@ import {
   resolveRemoteConnectionParams,
 } from "./connectionResolver";
 import type { DataConnectionSummary, IDataProvider } from "./dataProvider";
-import { quoteTableRef, stripDataExtension } from "./duckdbFormats";
+import { stripDataExtension } from "./duckdbFormats";
 import { DuckDBProvider } from "./duckdbProvider";
 import {
   ATTACHABLE_DATA_EXTENSIONS,
   DATABASE_FILE_EXTENSIONS,
+  quoteTableRefForDialect,
   type SchemaInfo,
+  type SqlDialect,
 } from "./shared/types";
 
 export interface SessionAttachHost {
@@ -29,11 +31,14 @@ export interface SessionAttachHost {
   postError(message: string): Promise<void>;
 }
 
-export function buildAiTables(schema?: SchemaInfo | null): AiTableContext[] {
+export function buildAiTables(
+  schema?: SchemaInfo | null,
+  dialect: SqlDialect = "duckdb"
+): AiTableContext[] {
   const tables = schema?.tables ?? [];
   return tables.map((t) => ({
     name: t.name,
-    tableRef: quoteTableRef(t.name, tables),
+    tableRef: quoteTableRefForDialect(t.name, tables, dialect),
     catalog: t.catalog,
     schema: t.schema,
     tableName: t.tableName,

@@ -897,10 +897,30 @@ describe("DripView pure unit tests", () => {
           sortDir: "ASC",
         },
         sampleSchema,
-        "native"
+        "native",
+        "postgres"
       ),
       {
         activeSql: 'SELECT * FROM "analytics"."events"',
+        exportSql: undefined,
+        canExport: false,
+        canWrapSortInSql: false,
+      }
+    );
+    assert.deepEqual(
+      deriveActiveResultSql(
+        {
+          kind: "table",
+          table: "analytics.events",
+          sortColumn: "id",
+          sortDir: "ASC",
+        },
+        sampleSchema,
+        "native",
+        "mysql"
+      ),
+      {
+        activeSql: "SELECT * FROM `analytics`.`events`",
         exportSql: undefined,
         canExport: false,
         canWrapSortInSql: false,
@@ -1692,6 +1712,17 @@ describe("DripView pure unit tests", () => {
     assert.equal(
       buildMirroredTableSql("data", schema, filters, "id", "DESC"),
       'SELECT * FROM "data"\nWHERE "status" = \'open\'\nORDER BY "id" DESC'
+    );
+    assert.equal(
+      buildMirroredTableSql(
+        "typing_alleles",
+        [{ name: "typing_alleles", rowCount: 10, columns: [] }],
+        [{ id: "f1", column: "AlleleIndex", op: "eq", value: "10" }],
+        null,
+        "ASC",
+        "mysql"
+      ),
+      "SELECT * FROM `typing_alleles`\nWHERE `AlleleIndex` = '10'"
     );
 
     const wvState = createInitialState();

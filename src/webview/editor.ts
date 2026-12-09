@@ -1,4 +1,4 @@
-import type { SchemaTable } from "../shared/types";
+import type { SchemaTable, SqlDialect } from "../shared/types";
 import type { CreateEditorOptions, EditorController } from "./editorTypes";
 
 export type { CreateEditorOptions, EditorController };
@@ -49,6 +49,7 @@ export function createEditor(
   let pendingFocus = false;
   let destroyed = false;
   let latestSchema: SchemaTable[] = [];
+  let latestDialect: SqlDialect = "duckdb";
 
   function syncTextareaHeight(): void {
     if (cm) return;
@@ -126,7 +127,7 @@ export function createEditor(
           }
         }
         if (latestSchema.length > 0) {
-          instance.updateSchema(latestSchema);
+          instance.updateSchema(latestSchema, latestDialect);
         }
         if (wasFocused) {
           instance.focus();
@@ -238,9 +239,12 @@ export function createEditor(
       applyTextareaEdit(start, end, text, true);
       void ensureCodeMirror(true);
     },
-    updateSchema(tables: SchemaTable[]): void {
+    updateSchema(tables: SchemaTable[], dialect?: SqlDialect): void {
       latestSchema = tables;
-      cm?.updateSchema(tables);
+      if (dialect) {
+        latestDialect = dialect;
+      }
+      cm?.updateSchema(tables, latestDialect);
     },
     insertAtCursor(text: string): void {
       if (cm) {

@@ -332,7 +332,10 @@ export function createMockVscode(state = createDefaultMockState()) {
       recipientExtensionId = "dripgrep.dripview"
     ) {
       state.deliverCredentialsCallCount++;
-      if (!state.allowCredentialDelivery || uri !== "dripdb://mysql/conn-1") {
+      if (
+        !state.allowCredentialDelivery ||
+        (uri !== "dripdb://mysql/conn-1" && uri !== "dripdb://postgres/conn-1")
+      ) {
         return false;
       }
       if (
@@ -469,20 +472,39 @@ export function createMockVscode(state = createDefaultMockState()) {
       },
       parse(raw) {
         const idx = raw.indexOf(":");
+        const scheme = idx === -1 ? "" : raw.slice(0, idx);
+        const rest = idx === -1 ? "" : raw.slice(idx + 1);
+        const authMatch = rest.startsWith("//") ? /^\/\/([^/]*)(.*)$/.exec(rest) : null;
         return {
-          scheme: idx === -1 ? "" : raw.slice(0, idx),
+          scheme,
+          authority: authMatch ? authMatch[1] : "",
+          path: authMatch ? authMatch[2] : rest,
           fsPath: raw,
           toString: () => raw,
         };
       },
     },
     window: {
-      async showInformationMessage(_message, _options, ...actions) {
+      async showInformationMessage(_message, optionsOrAction, ...actions) {
         state.noticePromptCount++;
         if (state.noticeGate) {
           await state.noticeGate;
         }
-        return state.noticeDecision && actions.includes(state.noticeDecision)
+        const allActions =
+          typeof optionsOrAction === "string"
+            ? [optionsOrAction, ...actions]
+            : actions;
+        return state.noticeDecision && allActions.includes(state.noticeDecision)
+          ? state.noticeDecision
+          : undefined;
+      },
+      async showWarningMessage(_message, optionsOrAction, ...actions) {
+        state.warningPromptCount = (state.warningPromptCount ?? 0) + 1;
+        const allActions =
+          typeof optionsOrAction === "string"
+            ? [optionsOrAction, ...actions]
+            : actions;
+        return state.noticeDecision && allActions.includes(state.noticeDecision)
           ? state.noticeDecision
           : undefined;
       },
@@ -795,6 +817,7 @@ export async function loadTestEnv() {
             } from "./src/aiTools";
             export { registerDripViewChatParticipant } from "./src/aiChatParticipant";
             export { RemoteDbAdapter } from "./src/duckdbAdapters";
+            export { receiveConnectionParams } from "./src/credentialInbox";
           `,
           resolveDir: REPO_ROOT,
           loader: "ts",
@@ -825,7 +848,9 @@ export async function loadTestEnv() {
     }
 
     mockState.dripViewExports = {
-      receiveConnectionParams: resolverExports.receiveConnectionParams,
+      receiveConnectionParams: (requestId, params) =>
+        Boolean(resolverExports.receiveConnectionParams(requestId, params)) ||
+        Boolean(aiExports.receiveConnectionParams?.(requestId, params)),
     };
 
     const exports = {

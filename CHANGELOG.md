@@ -7,7 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Engine mode indicator & guided DuckDB switching on remote tabs:** Remote DripDB tabs now display a workspace-bar pill (`Native MySQL ⇄` / `Native PostgreSQL ⇄` / `DuckDB · MySQL ⇄`) showing the active engine mode and allowing one-click switching when allowed by the connection's TLS policy, and incompatible actions (Attach, Profile/`SUMMARIZE`, Export) prompt to switch to DuckDB (or explain why strict TLS/pinning requires native mode).
+
 ### Fixed
+- **Native MySQL SQL quoting & filter forwarding:** Fixed mirrored editor SQL, table references, value counts, and `AutoRemoteProvider` table filtering on native MySQL connections to use backtick-quoted identifiers and MySQL `LIKE`/`CAST` syntax instead of DuckDB double-quoted SQL.
 - **XLSX sheet names with leading or trailing spaces:** Preserved exact whitespace in `.xlsx` worksheet names so sheets with leading/trailing spaces open cleanly in `read_xlsx(...)` instead of failing with `Binder Error: Sheet "..." not found`.
 
 ## [0.6.1] - 2026-12-08

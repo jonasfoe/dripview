@@ -1689,6 +1689,54 @@ body.vscode-high-contrast-light .btn-ai {
   color: var(--vscode-badge-foreground);
 }
 
+.engine-mode-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.35));
+  background: var(--vscode-editorWidget-background, rgba(128, 128, 128, 0.12));
+  color: var(--vscode-foreground);
+  font-size: 11px;
+  font-family: inherit;
+  font-weight: 500;
+  line-height: 1.4;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background 0.12s, border-color 0.12s;
+}
+
+.engine-mode-btn:hover {
+  background: var(--vscode-list-hoverBackground);
+  border-color: var(--vscode-focusBorder, var(--vscode-panel-border));
+}
+
+.engine-mode-btn.is-native {
+  background: rgba(204, 167, 0, 0.14);
+  border-color: rgba(204, 167, 0, 0.45);
+  color: var(--vscode-editorWarning-foreground, var(--vscode-foreground));
+}
+
+.engine-mode-btn.is-native:hover {
+  background: rgba(204, 167, 0, 0.24);
+}
+
+.engine-mode-btn.is-duckdb {
+  background: rgba(55, 148, 255, 0.12);
+  border-color: rgba(55, 148, 255, 0.38);
+  color: var(--vscode-textLink-foreground, var(--vscode-foreground));
+}
+
+.engine-mode-btn.is-duckdb:hover {
+  background: rgba(55, 148, 255, 0.22);
+}
+
+.engine-mode-btn.is-blocked {
+  opacity: 0.85;
+}
+
 /* ─── Chart Panel ─── */
 
 .chart-panel {

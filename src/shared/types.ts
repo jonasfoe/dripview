@@ -766,6 +766,55 @@ export function quoteIdentForDialect(
   return `"${name.replace(/"/g, '""')}"`;
 }
 
+export function quoteTableRefForDialect(
+  table: string,
+  schemaTables?: readonly SchemaTable[],
+  dialect: SqlDialect = "duckdb"
+): string {
+  const entry = schemaTables?.find((t) => t.name === table);
+  if (dialect === "mysql") {
+    if (entry?.schema && entry.schema !== "main" && entry.tableName) {
+      return `${quoteIdentForDialect(entry.schema, "mysql")}.${quoteIdentForDialect(entry.tableName, "mysql")}`;
+    }
+    return quoteIdentForDialect(entry?.tableName ?? entry?.name ?? table, "mysql");
+  }
+  if (dialect === "postgres") {
+    if (entry) {
+      if (entry.catalog && entry.tableName) {
+        if (entry.schema && entry.schema !== "main") {
+          return `${quoteIdentForDialect(entry.catalog, "postgres")}.${quoteIdentForDialect(entry.schema, "postgres")}.${quoteIdentForDialect(entry.tableName, "postgres")}`;
+        }
+        return `${quoteIdentForDialect(entry.catalog, "postgres")}.${quoteIdentForDialect(entry.tableName, "postgres")}`;
+      }
+      if (entry.schema && entry.schema !== "main" && entry.tableName) {
+        return `${quoteIdentForDialect(entry.schema, "postgres")}.${quoteIdentForDialect(entry.tableName, "postgres")}`;
+      }
+      return quoteIdentForDialect(entry.tableName ?? entry.name, "postgres");
+    }
+    const dot = table.indexOf(".");
+    if (dot > 0 && dot < table.length - 1) {
+      return `${quoteIdentForDialect(table.slice(0, dot), "postgres")}.${quoteIdentForDialect(table.slice(dot + 1), "postgres")}`;
+    }
+    return quoteIdentForDialect(table, "postgres");
+  }
+  if (entry) {
+    if (entry.catalog && entry.tableName) {
+      if (entry.catalog === "temp") {
+        return `${quoteIdentForDialect("temp", "duckdb")}.${quoteIdentForDialect("main", "duckdb")}.${quoteIdentForDialect(entry.tableName, "duckdb")}`;
+      }
+      if (entry.schema && entry.schema !== "main") {
+        return `${quoteIdentForDialect(entry.catalog, "duckdb")}.${quoteIdentForDialect(entry.schema, "duckdb")}.${quoteIdentForDialect(entry.tableName, "duckdb")}`;
+      }
+      return `${quoteIdentForDialect(entry.catalog, "duckdb")}.${quoteIdentForDialect(entry.tableName, "duckdb")}`;
+    }
+    if (entry.schema && entry.schema !== "main" && entry.tableName) {
+      return `${quoteIdentForDialect(entry.schema, "duckdb")}.${quoteIdentForDialect(entry.tableName, "duckdb")}`;
+    }
+    return quoteIdentForDialect(entry.tableName ?? entry.name, "duckdb");
+  }
+  return quoteIdentForDialect(table, "duckdb");
+}
+
 const FINITE_NUMERIC_LITERAL_RE = /^-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
 
 export function formatFilterLiteralSql(
@@ -1428,7 +1477,8 @@ export type ExtensionMessage =
   | { type: "openAiChat" }
   | { type: "searchInDripGrep"; column: string; value?: string }
   | { type: "searchColumnInDripGrep"; column: string }
-  | { type: "getColumnSummary"; column: string; resultId?: number };
+  | { type: "getColumnSummary"; column: string; resultId?: number }
+  | { type: "switchEngine"; target: "duckdb" | "native" };
 
 export interface QueryResultMsg {
   type: "queryResult";
@@ -1558,6 +1608,18 @@ export interface ColumnSummaryMsg {
   error?: string;
 }
 
+export interface EngineStateMsg {
+  type: "engineState";
+  engineKind: "duckdb" | "native";
+  sqlDialect: SqlDialect;
+  isRemote: boolean;
+  remoteDialect?: "mysql" | "postgres";
+  canSwitchEngine: boolean;
+  switchTarget?: "duckdb" | "native";
+  switchBlockedReason?: string;
+  fallbackReason?: string;
+}
+
 export type WebviewIncomingMessage =
   | QueryResultMsg
   | TableCountUpdatedMsg
@@ -1574,4 +1636,5 @@ export type WebviewIncomingMessage =
   | CopiedMsg
   | CapabilitiesMsg
   | SettingsUpdatedMsg
-  | ColumnSummaryMsg;
+  | ColumnSummaryMsg
+  | EngineStateMsg;

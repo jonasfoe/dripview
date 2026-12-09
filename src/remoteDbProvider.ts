@@ -38,13 +38,16 @@ export class RemoteDbProvider implements IDataProvider {
   public readonly engineKind = "native" as const;
   public readonly dialect: "mysql" | "postgres";
   public readonly canAttachFiles = false;
+  public readonly fallbackReason?: string;
 
   constructor(
     private readonly uri: string,
     summary: DataConnectionSummary,
-    private readonly api: DataConnectionProviderApiV1
+    private readonly api: DataConnectionProviderApiV1,
+    fallbackReason?: string
   ) {
     this.dialect = summary.format === "postgres" ? "postgres" : "mysql";
+    this.fallbackReason = fallbackReason;
     const engineLabel =
       this.dialect === "postgres" ? "native PostgreSQL" : "native MySQL";
     this.sourceLabel = summary.name;

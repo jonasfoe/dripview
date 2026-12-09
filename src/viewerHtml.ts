@@ -156,6 +156,7 @@ export function getViewerHtml(
           <button class="view-btn" id="chart-view-btn">Chart</button>
         </div>
         <div class="status-bar" id="status-bar"></div>
+        <button type="button" class="engine-mode-btn" id="engine-mode-btn" style="display:none"></button>
         <div class="view-toggle-right" id="view-toggle-right" style="display:none">
           <button class="btn btn-secondary btn-sm" id="snapshot-btn" title="Save a snapshot of the current view to compare against another query or attached file/table (use + in Schema to attach files)">Snapshot</button>
           <button class="btn btn-secondary btn-sm" id="compare-btn" style="display:none">Compare</button>

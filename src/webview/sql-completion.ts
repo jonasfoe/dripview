@@ -3,7 +3,12 @@ import type {
   CompletionContext,
   CompletionResult,
 } from "@codemirror/autocomplete";
-import type { SchemaTable } from "../shared/types";
+import {
+  quoteIdentForDialect,
+  quoteTableRefForDialect,
+  type SchemaTable,
+  type SqlDialect,
+} from "../shared/types";
 
 const DUCKDB_KEYWORDS = [
   "SELECT", "FROM", "WHERE", "GROUP BY", "ORDER BY", "LIMIT", "OFFSET",
@@ -80,24 +85,17 @@ const functionCompletions: Completion[] = DUCKDB_FUNCTIONS.map((fn) => ({
 let tableCompletions: Completion[] = [];
 let columnCompletions: Completion[] = [];
 
-function quoteCompletionIdent(name: string): string {
-  return `"${name.replace(/"/g, '""')}"`;
-}
-
-export function updateSchema(tables: SchemaTable[]): void {
+export function updateSchema(
+  tables: SchemaTable[],
+  dialect: SqlDialect = "duckdb"
+): void {
   tableCompletions = tables.map((t) => {
-    let apply: string | undefined;
-    if (t.catalog && t.tableName) {
-      if (t.catalog === "temp") {
-        apply = `${quoteCompletionIdent("temp")}.${quoteCompletionIdent("main")}.${quoteCompletionIdent(t.tableName)}`;
-      } else if (t.schema && t.schema !== "main") {
-        apply = `${quoteCompletionIdent(t.catalog)}.${quoteCompletionIdent(t.schema)}.${quoteCompletionIdent(t.tableName)}`;
-      } else {
-        apply = `${quoteCompletionIdent(t.catalog)}.${quoteCompletionIdent(t.tableName)}`;
-      }
-    } else if (t.schema && t.schema !== "main" && t.tableName) {
-      apply = `${quoteCompletionIdent(t.schema)}.${quoteCompletionIdent(t.tableName)}`;
-    }
+    const apply =
+      t.catalog ||
+      (t.schema && t.schema !== "main") ||
+      dialect === "mysql"
+        ? quoteTableRefForDialect(t.name, tables, dialect)
+        : quoteIdentForDialect(t.tableName ?? t.name, dialect);
     return {
       label: t.name,
       type: "class",

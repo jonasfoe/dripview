@@ -16,6 +16,7 @@ export interface WebviewElements {
   exportJsonBtn: HTMLButtonElement;
   refreshBtn: HTMLElement;
   statusBar: HTMLElement;
+  engineModeBtn: HTMLButtonElement;
   emptyState: HTMLElement;
   gridWrapper: HTMLElement;
   gridContainer: HTMLElement;
@@ -88,6 +89,7 @@ export function getElements(): WebviewElements {
     exportJsonBtn: $("export-json-btn") as HTMLButtonElement,
     refreshBtn: $("refresh-btn"),
     statusBar: $("status-bar"),
+    engineModeBtn: $("engine-mode-btn") as HTMLButtonElement,
     emptyState: $("empty-state"),
     gridWrapper: $("grid-wrapper"),
     gridContainer: $("grid-container"),

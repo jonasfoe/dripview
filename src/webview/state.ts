@@ -5,6 +5,8 @@ import {
   filtersEqual,
   getColumnTypeFamily,
   normalizeSqlForCopy,
+  quoteIdentForDialect,
+  quoteTableRefForDialect,
   type CellRange,
   type ColumnFilter,
   type ColumnInfo,
@@ -13,8 +15,20 @@ import {
   type QueryResultMsg,
   type SchemaTable,
   type SortDir,
+  type SqlDialect,
   type ViewerSettings,
 } from "../shared/types";
+
+export interface EngineUiState {
+  engineKind: "duckdb" | "native";
+  sqlDialect: SqlDialect;
+  isRemote: boolean;
+  remoteDialect?: "mysql" | "postgres";
+  canSwitchEngine: boolean;
+  switchTarget?: "duckdb" | "native";
+  switchBlockedReason?: string;
+  fallbackReason?: string;
+}
 
 export type ViewSource =
   | { kind: "empty" }
@@ -130,6 +144,7 @@ export interface ViewerState {
   sidebarExpandedWhileNarrow: boolean;
   editorDirty: boolean;
   hasDripGrep: boolean;
+  engineState: EngineUiState;
   settings: ViewerSettings;
   highlight: HighlightTarget | null;
   selection: SelectionState;
@@ -167,6 +182,12 @@ export function createInitialState(): ViewerState {
     sidebarExpandedWhileNarrow: false,
     editorDirty: false,
     hasDripGrep: false,
+    engineState: {
+      engineKind: "duckdb",
+      sqlDialect: "duckdb",
+      isRemote: false,
+      canSwitchEngine: false,
+    },
     settings: { ...DEFAULT_VIEWER_SETTINGS },
     highlight: null,
     selection: {
@@ -385,28 +406,19 @@ export function applyQueryResultToState(
       : null;
 }
 
-export function quoteIdentSql(name: string): string {
-  return `"${name.replace(/"/g, '""')}"`;
+export function quoteIdentSql(
+  name: string,
+  dialect: SqlDialect = "duckdb"
+): string {
+  return quoteIdentForDialect(name, dialect);
 }
 
 export function quoteTableSql(
   name: string,
-  schemaTables: readonly SchemaTable[]
+  schemaTables: readonly SchemaTable[],
+  dialect: SqlDialect = "duckdb"
 ): string {
-  const entry = schemaTables.find((t) => t.name === name);
-  if (entry?.catalog && entry.tableName) {
-    if (entry.catalog === "temp") {
-      return `${quoteIdentSql("temp")}.${quoteIdentSql("main")}.${quoteIdentSql(entry.tableName)}`;
-    }
-    if (entry.schema && entry.schema !== "main") {
-      return `${quoteIdentSql(entry.catalog)}.${quoteIdentSql(entry.schema)}.${quoteIdentSql(entry.tableName)}`;
-    }
-    return `${quoteIdentSql(entry.catalog)}.${quoteIdentSql(entry.tableName)}`;
-  }
-  if (entry && entry.schema && entry.schema !== "main" && entry.tableName) {
-    return `${quoteIdentSql(entry.schema)}.${quoteIdentSql(entry.tableName)}`;
-  }
-  return quoteIdentSql(entry?.tableName ?? name);
+  return quoteTableRefForDialect(name, schemaTables, dialect);
 }
 
 export function buildMirroredTableSql(
@@ -414,17 +426,18 @@ export function buildMirroredTableSql(
   schemaTables: readonly SchemaTable[],
   filters: readonly ColumnFilter[] = [],
   sortColumn: string | null = null,
-  sortDir: SortDir = "ASC"
+  sortDir: SortDir = "ASC",
+  dialect: SqlDialect = "duckdb"
 ): string {
-  const quoted = quoteTableSql(table, schemaTables);
+  const quoted = quoteTableSql(table, schemaTables, dialect);
   const parts = [`SELECT * FROM ${quoted}`];
-  const whereSql = buildWhereClauseSql(filters);
+  const whereSql = buildWhereClauseSql(filters, { dialect });
   if (whereSql) {
     parts.push(whereSql);
   }
   if (sortColumn) {
     const dir: SortDir = sortDir === "DESC" ? "DESC" : "ASC";
-    parts.push(`ORDER BY ${quoteIdentSql(sortColumn)} ${dir}`);
+    parts.push(`ORDER BY ${quoteIdentSql(sortColumn, dialect)} ${dir}`);
   }
   return parts.join("\n");
 }
@@ -441,17 +454,19 @@ export function isDefaultTableView(
   ) {
     return false;
   }
-  const expected = `SELECT * FROM ${quoteTableSql(state.source.table, state.schemaTables)}`;
+  const dialect = state.engineState?.sqlDialect ?? "duckdb";
+  const expected = `SELECT * FROM ${quoteTableSql(state.source.table, state.schemaTables, dialect)}`;
   return editorText.trim() === expected;
 }
 
 export function buildQueryFromClause(
   source: ViewSource,
-  schemaTables: readonly SchemaTable[]
+  schemaTables: readonly SchemaTable[],
+  dialect: SqlDialect = "duckdb"
 ): string | null {
   if (source.kind === "table") {
-    const quoted = quoteTableSql(source.table, schemaTables);
-    const whereSql = buildWhereClauseSql(source.filters);
+    const quoted = quoteTableSql(source.table, schemaTables, dialect);
+    const whereSql = buildWhereClauseSql(source.filters, { dialect });
     return whereSql ? `${quoted}\n${whereSql}` : quoted;
   }
   if (source.kind !== "query" || !source.activeSql) {
@@ -465,7 +480,7 @@ export function buildQueryFromClause(
   if (!/^(?:SELECT|WITH|FROM|VALUES|TABLE)\b/i.test(stripped)) {
     return null;
   }
-  const whereSql = buildWhereClauseSql(source.filters);
+  const whereSql = buildWhereClauseSql(source.filters, { dialect });
   return whereSql ? `(\n${clean}\n) AS _q\n${whereSql}` : `(\n${clean}\n) AS _q`;
 }
 

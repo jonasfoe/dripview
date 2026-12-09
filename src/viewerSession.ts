@@ -8,7 +8,10 @@ import type {
   AiSessionContext,
 } from "./aiTypes";
 import { computeTableColumnSummary } from "./columnSummary";
-import { createProviderForUri } from "./connectionResolver";
+import {
+  createProviderForUri,
+  inspectRemoteEngineSwitch,
+} from "./connectionResolver";
 import { sessionRegistry } from "./sessionRegistry";
 import type { IDataProvider, IQueryResult } from "./dataProvider";
 import { quoteIdent, quoteTableRef } from "./duckdbFormats";
@@ -59,6 +62,7 @@ import {
   type DiffResultMsg,
   type DiffRow,
   type DiffSummary,
+  type EngineStateMsg,
   type ExtensionMessage,
   type HighlightSearch,
   type QueryResultMsg,
@@ -138,6 +142,7 @@ export class DripViewSession implements vscode.Disposable {
   private disposed = false;
   private navGen = 0;
   private summaryGen = 0;
+  private engineOverride?: "duckdb" | "native";
   private readonly attachedSourceAliases = new Map<string, string>();
   private activeResult: {
     id: number;
@@ -253,7 +258,10 @@ export class DripViewSession implements vscode.Disposable {
     this.activeDiff = null;
     try {
       this.provider?.dispose();
-      this.provider = await createProviderForUri(this.sourceUri);
+      this.provider = await createProviderForUri(
+        this.sourceUri,
+        this.engineOverride ? { engineOverride: this.engineOverride } : undefined
+      );
       await this.provider.connect();
       this.onLabelResolved?.(this.provider.sourceLabel);
       this.cachedSchema = await this.provider.getSchema({ lazyCounts: true });
@@ -336,6 +344,193 @@ export class DripViewSession implements vscode.Disposable {
     return true;
   }
 
+  private async postEngineState(): Promise<void> {
+    if (this.disposed || !this.provider || !this.webviewReady) return;
+    const info = await inspectRemoteEngineSwitch(this.sourceUri, this.provider);
+    if (this.disposed) return;
+    const msg: EngineStateMsg = {
+      type: "engineState",
+      ...info,
+    };
+    await this.webview.postMessage(msg);
+  }
+
+  private async showWarningPrompt(
+    message: string,
+    ...actions: string[]
+  ): Promise<string | undefined> {
+    if (typeof vscode.window.showWarningMessage === "function") {
+      return vscode.window.showWarningMessage(message, ...actions);
+    }
+    return vscode.window.showInformationMessage(message, ...actions);
+  }
+
+  private async switchEngine(
+    target: "duckdb" | "native",
+    opts?: { skipConfirmIfDetaching?: boolean }
+  ): Promise<boolean> {
+    if (!this.provider || !this.isRemoteSession()) {
+      return false;
+    }
+    if (this.provider.engineKind === target) {
+      await this.postEngineState();
+      return true;
+    }
+
+    const info = await inspectRemoteEngineSwitch(this.sourceUri, this.provider);
+    if (target === "duckdb" && !info.canSwitchEngine) {
+      const reason =
+        info.switchBlockedReason ??
+        "DuckDB engine mode is unavailable for this connection.";
+      const isTrustIssue = reason.includes("trustedCredentialExtensions");
+      const actionLabel = isTrustIssue
+        ? "Open Trust Setting"
+        : "Manage Connection in DripDB";
+      const choice = await this.showWarningPrompt(reason, actionLabel);
+      if (choice === "Open Trust Setting") {
+        void vscode.commands.executeCommand(
+          "workbench.action.openSettings",
+          "dripgrepDb.trustedCredentialExtensions"
+        );
+      } else if (choice === "Manage Connection in DripDB") {
+        void vscode.commands.executeCommand("dripgrepDb.manageConnections");
+      }
+      return false;
+    }
+
+    if (
+      target === "native" &&
+      this.attachedSourceAliases.size > 0 &&
+      !opts?.skipConfirmIfDetaching
+    ) {
+      const choice = await vscode.window.showInformationMessage(
+        "Switching to Native mode will detach attached files and databases in this tab. Continue?",
+        { modal: true },
+        "Switch to Native"
+      );
+      if (choice !== "Switch to Native") {
+        return false;
+      }
+    }
+
+    const prevSource = this.activeResult?.source
+      ? { ...this.activeResult.source }
+      : null;
+    const prevPage = this.activeResult?.page ?? 0;
+
+    const opGen = ++this.navGen;
+    const isStale = () => this.disposed || this.navGen !== opGen;
+
+    const nextProvider = await createProviderForUri(this.sourceUri, {
+      engineOverride: target,
+    });
+    try {
+      await nextProvider.connect();
+      const nextSchema = await nextProvider.getSchema({ lazyCounts: true });
+      if (isStale()) {
+        nextProvider.dispose();
+        return false;
+      }
+
+      this.provider.dispose();
+      this.provider = nextProvider;
+      this.engineOverride = target;
+      this.cachedSchema = nextSchema;
+      this.attachedSourceAliases.clear();
+      this.activeResult = null;
+      this.activeDiff = null;
+      this.onLabelResolved?.(nextProvider.sourceLabel);
+
+      await this.postEngineState();
+      await this.webview.postMessage({
+        type: "schemaLoaded",
+        schema: nextSchema,
+      });
+
+      if (
+        prevSource?.kind === "table" &&
+        nextSchema.tables.some((t) => t.name === prevSource.table)
+      ) {
+        const prevFilters = prevSource.filters?.length
+          ? prevSource.filters
+          : undefined;
+        const result = await nextProvider.getTableData(
+          prevSource.table,
+          prevPage,
+          prevSource.sortColumn,
+          prevSource.sortDir,
+          undefined,
+          this.currentPageSize,
+          isStale,
+          prevFilters
+        );
+        if (!isStale()) {
+          await this.postQueryResult(result, {
+            source: prevSource,
+            page: prevPage,
+          });
+        }
+      }
+
+      const dialectLabel =
+        nextProvider.dialect === "postgres" ? "PostgreSQL" : "MySQL";
+      await this.webview.postMessage({
+        type: "copied",
+        message:
+          target === "duckdb"
+            ? "Switched to DuckDB engine mode"
+            : `Switched to Native ${dialectLabel} mode`,
+      });
+      return true;
+    } catch (err: unknown) {
+      nextProvider.dispose();
+      throw err;
+    }
+  }
+
+  private async ensureDuckDbEngineForAction(
+    actionLabel: string
+  ): Promise<boolean> {
+    if (!this.provider) return false;
+    if (this.provider.engineKind === "duckdb") return true;
+
+    const info = await inspectRemoteEngineSwitch(this.sourceUri, this.provider);
+    const dialectLabel =
+      info.remoteDialect === "postgres" ? "PostgreSQL" : "MySQL";
+
+    if (!info.canSwitchEngine) {
+      const reason =
+        info.switchBlockedReason ??
+        "DuckDB engine mode is unavailable for this connection.";
+      const isTrustIssue = reason.includes("trustedCredentialExtensions");
+      const actionBtn = isTrustIssue
+        ? "Open Trust Setting"
+        : "Manage Connection in DripDB";
+      const choice = await this.showWarningPrompt(
+        `${actionLabel} requires DuckDB engine mode, which is unavailable for this connection: ${reason}`,
+        actionBtn
+      );
+      if (choice === "Open Trust Setting") {
+        void vscode.commands.executeCommand(
+          "workbench.action.openSettings",
+          "dripgrepDb.trustedCredentialExtensions"
+        );
+      } else if (choice === "Manage Connection in DripDB") {
+        void vscode.commands.executeCommand("dripgrepDb.manageConnections");
+      }
+      return false;
+    }
+
+    const choice = await vscode.window.showInformationMessage(
+      `${actionLabel} requires DuckDB engine mode. Switch this tab from Native ${dialectLabel} to DuckDB?`,
+      "Switch to DuckDB"
+    );
+    if (choice !== "Switch to DuckDB") {
+      return false;
+    }
+    return this.switchEngine("duckdb");
+  }
+
   private async sendInitialState(): Promise<void> {
     if (this.initialStateSent || this.disposed) return;
     if (this.initError) {
@@ -346,6 +541,7 @@ export class DripViewSession implements vscode.Disposable {
     if (!this.cachedSchema) return;
 
     this.initialStateSent = true;
+    await this.postEngineState();
     const prefetched = this.prefetchedInitial;
     const canUsePrefetch =
       prefetched !== null && prefetched.gen === this.navGen;
@@ -1172,6 +1368,7 @@ export class DripViewSession implements vscode.Disposable {
           const schema = await this.provider.getSchema({ lazyCounts: true });
           if (isStale()) break;
           this.cachedSchema = schema;
+          await this.postEngineState();
           await this.webview.postMessage({
             type: "schemaLoaded",
             schema,
@@ -1928,13 +2125,23 @@ export class DripViewSession implements vscode.Disposable {
           await this.postDiffPage(requested);
           break;
         }
+        case "switchEngine": {
+          await this.switchEngine(msg.target);
+          break;
+        }
         case "summarize": {
           if (!this.provider) break;
+          if (this.provider.engineKind === "native") {
+            const switched = await this.ensureDuckDbEngineForAction(
+              "Profiling a table (SUMMARIZE)"
+            );
+            if (!switched) {
+              await this.webview.postMessage({ type: "queryCancelled" });
+              break;
+            }
+          }
           opGen = ++this.navGen;
           const isStale = () => this.disposed || this.navGen !== opGen;
-          if (this.provider.engineKind === "native") {
-            throw new Error("SUMMARIZE requires DuckDB engine mode.");
-          }
           const sql = `SUMMARIZE ${quoteTableRef(msg.table, this.cachedSchema?.tables)}`;
           const result = await this.provider.runQuery(sql, this.getMaxQueryRows());
           if (isStale()) break;
@@ -1977,6 +2184,15 @@ export class DripViewSession implements vscode.Disposable {
           ) {
             break;
           }
+          if (this.provider.engineKind === "native") {
+            const switched = await this.ensureDuckDbEngineForAction(
+              "Exporting query results"
+            );
+            if (!switched) {
+              await this.webview.postMessage({ type: "exportCancelled" });
+              break;
+            }
+          }
           const derived = this.deriveActiveSql();
           const rawSql = derived ? (derived.exportSql ?? "") : (msg.sql ?? "");
           const outcome = await exportSqlToFile({
@@ -2007,6 +2223,12 @@ export class DripViewSession implements vscode.Disposable {
           break;
         }
         case "requestAttachFile": {
+          if (this.provider?.engineKind === "native") {
+            const switched = await this.ensureDuckDbEngineForAction(
+              "Attaching files or databases"
+            );
+            if (!switched) break;
+          }
           await this.promptAttachSource();
           break;
         }
@@ -2205,7 +2427,7 @@ export class DripViewSession implements vscode.Disposable {
     if (!this.cachedSchema) {
       this.cachedSchema = await this.provider.getSchema();
     }
-    const tables = buildAiTables(this.cachedSchema);
+    const tables = buildAiTables(this.cachedSchema, this.getSqlDialect());
     const includeSampleRows = opts?.includeSampleRows !== false;
     const maxSampleRows = Math.max(
       0,

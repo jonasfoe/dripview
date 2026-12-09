@@ -323,7 +323,8 @@ function editFiltersInSql(): void {
       state.schemaTables,
       filters,
       state.source.sortColumn,
-      state.source.sortDir
+      state.source.sortDir,
+      state.engineState.sqlDialect
     );
     editor.setValue(sql);
     state.editorDirty = true;
@@ -626,7 +627,8 @@ function renderResult(result: QueryResultMsg): void {
           state.schemaTables,
           state.source.filters,
           state.source.sortColumn,
-          state.source.sortDir
+          state.source.sortDir,
+          state.engineState.sqlDialect
         ),
         undefined,
         { addToHistory: false }
@@ -642,7 +644,8 @@ function renderResult(result: QueryResultMsg): void {
         state.schemaTables,
         state.source.filters,
         state.source.sortColumn,
-        state.source.sortDir
+        state.source.sortDir,
+        state.engineState.sqlDialect
       ),
       undefined,
       { addToHistory: false }
@@ -667,9 +670,15 @@ function renderResult(result: QueryResultMsg): void {
   els.jsonBtn.disabled = state.rows.length === 0;
   els.profileBtn.disabled = !getContextTable(state.source);
   const canExport = canExportSource(state.source);
-  els.exportCsvBtn.disabled = !canExport;
-  els.exportParquetBtn.disabled = !canExport;
-  els.exportJsonBtn.disabled = !canExport;
+  const allowNativeGuidedExport =
+    state.engineState.engineKind === "native" &&
+    state.source.kind !== "empty" &&
+    (state.source.kind === "table" || Boolean(state.source.activeSql));
+  const exportEnabled = canExport || allowNativeGuidedExport;
+  els.exportCsvBtn.disabled = !exportEnabled;
+  els.exportParquetBtn.disabled = !exportEnabled;
+  els.exportJsonBtn.disabled = !exportEnabled;
+  syncActionTooltipsForEngine();
 
   ui.setViewControlsVisible(state.columns.length > 0);
 
@@ -768,8 +777,76 @@ function renderHistory(history: string[]): void {
   els.historyDropdown.style.display = "block";
 }
 
+function syncActionTooltipsForEngine(): void {
+  const isNative = state.engineState.engineKind === "native";
+  if (!isNative) {
+    els.attachFileBtn.title = "Attach a data file or database";
+    els.profileBtn.title = "Profile table with DuckDB SUMMARIZE";
+    els.exportCsvBtn.title = "";
+    els.exportParquetBtn.title = "";
+    els.exportJsonBtn.title = "";
+    return;
+  }
+  const suffix = state.engineState.canSwitchEngine
+    ? " (switches tab to DuckDB)"
+    : ` (requires DuckDB: ${state.engineState.switchBlockedReason ?? "unavailable"})`;
+  els.attachFileBtn.title = `Attach a data file or database${suffix}`;
+  els.profileBtn.title = `Profile table${suffix}`;
+  els.exportCsvBtn.title = `Export as CSV${suffix}`;
+  els.exportParquetBtn.title = `Export as Parquet${suffix}`;
+  els.exportJsonBtn.title = `Export as JSON${suffix}`;
+}
+
+function renderEngineModeButton(): void {
+  const es = state.engineState;
+  const btn = els.engineModeBtn;
+  if (!es.isRemote) {
+    btn.style.display = "none";
+    btn.className = "engine-mode-btn";
+    btn.textContent = "";
+    btn.title = "";
+    syncActionTooltipsForEngine();
+    return;
+  }
+
+  const dialectLabel = es.remoteDialect === "postgres" ? "PostgreSQL" : "MySQL";
+  btn.style.display = "inline-flex";
+  if (es.engineKind === "native") {
+    btn.className =
+      "engine-mode-btn is-native" + (es.canSwitchEngine ? "" : " is-blocked");
+    btn.textContent = es.canSwitchEngine
+      ? `Native ${dialectLabel} ⇄`
+      : `Native ${dialectLabel} · TLS`;
+    const parts = [
+      `Connected directly via DripDB's native ${dialectLabel} driver (runs ${dialectLabel} SQL).`,
+    ];
+    if (es.fallbackReason) {
+      parts.push(`Reason: ${es.fallbackReason}`);
+    }
+    if (es.canSwitchEngine) {
+      parts.push(
+        "Click to switch to DuckDB engine mode (enables DuckDB SQL, Attach, Profile/SUMMARIZE, and Export)."
+      );
+    } else if (es.switchBlockedReason) {
+      parts.push(`DuckDB switch unavailable: ${es.switchBlockedReason}`);
+    }
+    btn.title = parts.join("\n");
+  } else {
+    btn.className = "engine-mode-btn is-duckdb";
+    btn.textContent = `DuckDB · ${dialectLabel} ⇄`;
+    btn.title =
+      `Running in DuckDB engine mode with ${dialectLabel} attached (supports DuckDB SQL, Attach, Profile/SUMMARIZE, and Export).\nClick to switch to Native ${dialectLabel} mode.`;
+  }
+  syncActionTooltipsForEngine();
+}
+
 function triggerExport(format: "csv" | "parquet" | "json"): void {
-  if (!canExportSource(state.source)) return;
+  const canTrigger =
+    canExportSource(state.source) ||
+    (state.engineState.engineKind === "native" &&
+      state.source.kind !== "empty" &&
+      (state.source.kind === "table" || Boolean(state.source.activeSql)));
+  if (!canTrigger) return;
   ui.showLoading(false);
   bridge.postMessage({
     type: "exportToFile",
@@ -786,13 +863,43 @@ bridge.onMessage((msg: WebviewIncomingMessage) => {
       state.hasDripGrep = msg.hasDripGrep;
       els.askAiBtn.style.display = msg.hasAiChat ? "" : "none";
       break;
+    case "engineState":
+      state.engineState = {
+        engineKind: msg.engineKind,
+        sqlDialect: msg.sqlDialect,
+        isRemote: msg.isRemote,
+        remoteDialect: msg.remoteDialect,
+        canSwitchEngine: msg.canSwitchEngine,
+        switchTarget: msg.switchTarget,
+        switchBlockedReason: msg.switchBlockedReason,
+        fallbackReason: msg.fallbackReason,
+      };
+      renderEngineModeButton();
+      if (state.schemaTables.length > 0) {
+        editor.updateSchema(state.schemaTables, state.engineState.sqlDialect);
+      }
+      if (state.source.kind === "table" && !state.editorDirty) {
+        editor.setValue(
+          buildMirroredTableSql(
+            state.source.table,
+            state.schemaTables,
+            state.source.filters,
+            state.source.sortColumn,
+            state.source.sortDir,
+            state.engineState.sqlDialect
+          ),
+          undefined,
+          { addToHistory: false }
+        );
+      }
+      break;
     case "settingsUpdated":
       grid.applySettings(msg.settings);
       break;
     case "schemaLoaded":
       state.schemaTables = msg.schema.tables;
       sidebar.renderSchemaTree();
-      editor.updateSchema(state.schemaTables);
+      editor.updateSchema(state.schemaTables, state.engineState.sqlDialect);
       if (!state.isLoadingResult) {
         ui.hideLoading();
       }
@@ -1034,6 +1141,12 @@ els.cancelQueryBtn.addEventListener("click", () => {
 
 els.tableViewBtn.addEventListener("click", () => switchView("table"));
 els.chartViewBtn.addEventListener("click", () => switchView("chart"));
+els.engineModeBtn.addEventListener("click", () => {
+  const target =
+    state.engineState.switchTarget ??
+    (state.engineState.engineKind === "native" ? "duckdb" : "native");
+  bridge.postMessage({ type: "switchEngine", target });
+});
 
 els.queryResizer.addEventListener("mousedown", (e) => {
   e.preventDefault();

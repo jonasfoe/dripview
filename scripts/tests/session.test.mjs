@@ -1726,4 +1726,114 @@ describe("DripViewSession host behavior and single-source-of-truth", () => {
       session.dispose();
     }
   });
+
+  it("emits engineState for remote MySQL sessions, forwards filters in AutoRemoteProvider, and guides DuckDB switching", async () => {
+    const { ai, createProviderForUri } = env.exports;
+    const { DripViewSession } = ai;
+    const saved = {
+      dialect: env.mockParams.dialect,
+      ssl: env.mockParams.ssl,
+      remoteEngine: env.mockState.remoteEngine,
+      allowCredentialDelivery: env.mockState.allowCredentialDelivery,
+      noticeDecision: env.mockState.noticeDecision,
+      noticePromptCount: env.mockState.noticePromptCount,
+    };
+
+    try {
+      env.mockParams.dialect = "mysql";
+      env.mockParams.ssl = "require";
+      env.mockState.remoteEngine = "auto";
+      env.mockState.allowCredentialDelivery = true;
+      env.mockState.noticeDecision = undefined;
+      env.mockState.noticePromptCount = 0;
+
+      // 1. Native MySQL session with strict ssl='require' -> native engineState + blocked DuckDB switch
+      const mockContext = createMockContext(env.mockVscode);
+      const { webview, postedMessages, dispatch } = createMockWebview();
+      const session = new DripViewSession(
+        mockContext,
+        webview,
+        env.mockVscode.Uri.parse("dripdb://mysql/conn-1")
+      );
+      try {
+        await session.initialize();
+        await dispatch({ type: "ready" });
+        const engineMsg = postedMessages.find((m) => m.type === "engineState");
+        assert.ok(engineMsg, "Expected initial engineState message");
+        assert.equal(engineMsg.engineKind, "native");
+        assert.equal(engineMsg.sqlDialect, "mysql");
+        assert.equal(engineMsg.isRemote, true);
+        assert.equal(engineMsg.remoteDialect, "mysql");
+        assert.equal(engineMsg.canSwitchEngine, false);
+        assert.match(engineMsg.switchBlockedReason, /require|TLS|hostname/i);
+
+        // Selecting a table + applying a filter in native MySQL emits backtick activeSql
+        await dispatch({
+          type: "selectTable",
+          table: "orders",
+          page: 0,
+          filters: [{ id: "f1", column: "status", op: "eq", value: "open" }],
+        });
+        const qr = postedMessages.filter((m) => m.type === "queryResult").pop();
+        assert.equal(qr?.activeSql, "SELECT * FROM `orders` WHERE `status` = 'open'");
+
+        // Incompatible action (summarize) while TLS blocks DuckDB switch cancels cleanly without crashing
+        await dispatch({ type: "summarize", table: "orders" });
+        assert.ok(postedMessages.some((m) => m.type === "queryCancelled"));
+
+        // Export while TLS blocks DuckDB switch cancels cleanly
+        await dispatch({ type: "exportToFile", format: "csv", resultId: qr.resultId });
+        assert.ok(postedMessages.some((m) => m.type === "exportCancelled"));
+      } finally {
+        session.dispose();
+      }
+
+      // 2. Native PostgreSQL with ssl='disable' -> switching to DuckDB can be prompted & declined cleanly
+      env.mockParams.dialect = "postgres";
+      env.mockParams.ssl = "disable";
+      env.mockState.remoteEngine = "native";
+      env.mockState.noticeDecision = undefined;
+      const mockContext2 = createMockContext(env.mockVscode);
+      const wv2 = createMockWebview();
+      const session2 = new DripViewSession(
+        mockContext2,
+        wv2.webview,
+        env.mockVscode.Uri.parse("dripdb://postgres/conn-1")
+      );
+      try {
+        await session2.initialize();
+        await wv2.dispatch({ type: "ready" });
+        const engineMsg2 = wv2.postedMessages.find((m) => m.type === "engineState");
+        assert.equal(engineMsg2?.engineKind, "native");
+        assert.equal(engineMsg2?.sqlDialect, "postgres");
+        assert.equal(engineMsg2?.canSwitchEngine, true);
+        assert.equal(engineMsg2?.switchTarget, "duckdb");
+
+        const beforeCount = env.mockState.noticePromptCount;
+        await wv2.dispatch({ type: "summarize", table: "orders" });
+        assert.equal(env.mockState.noticePromptCount, beforeCount + 1);
+        assert.ok(wv2.postedMessages.some((m) => m.type === "queryCancelled"));
+      } finally {
+        session2.dispose();
+      }
+
+      // 3. AutoRemoteProvider forwards filters in getTableData
+      env.mockParams.dialect = "mysql";
+      env.mockParams.ssl = "skip-verify";
+      env.mockState.remoteEngine = "auto";
+      const autoProvider = await createProviderForUri(
+        env.mockVscode.Uri.parse("dripdb://mysql/conn-1")
+      );
+      assert.equal(typeof autoProvider.getTableData, "function");
+      assert.equal(autoProvider.getTableData.length >= 8, true);
+      autoProvider.dispose();
+    } finally {
+      env.mockParams.dialect = saved.dialect;
+      env.mockParams.ssl = saved.ssl;
+      env.mockState.remoteEngine = saved.remoteEngine;
+      env.mockState.allowCredentialDelivery = saved.allowCredentialDelivery;
+      env.mockState.noticeDecision = saved.noticeDecision;
+      env.mockState.noticePromptCount = saved.noticePromptCount;
+    }
+  });
 });

@@ -375,9 +375,14 @@ export function createGridController(deps: {
   }
 
   function runValueCountsForColumn(colName: string): void {
-    const fromClause = buildQueryFromClause(state.source, state.schemaTables);
+    const dialect = state.engineState.sqlDialect;
+    const fromClause = buildQueryFromClause(
+      state.source,
+      state.schemaTables,
+      dialect
+    );
     if (!fromClause) return;
-    const qCol = quoteIdentSql(colName);
+    const qCol = quoteIdentSql(colName, dialect);
     editor.setValue(
       `SELECT ${qCol}, COUNT(*) AS count\nFROM ${fromClause}\nGROUP BY ${qCol}\nORDER BY count DESC`
     );
@@ -423,7 +428,8 @@ export function createGridController(deps: {
     ui.closeContextMenu();
     const menu = document.createElement("div");
     menu.className = "context-menu";
-    const qCol = quoteIdentSql(colName);
+    const dialect = state.engineState.sqlDialect;
+    const qCol = quoteIdentSql(colName, dialect);
     const { sortColumn, sortDir } = getSortState(state.source);
     const resultId = getResultId(state.source);
 
@@ -451,7 +457,11 @@ export function createGridController(deps: {
       }
 
       const colType = state.columns[colIdx]?.type ?? "";
-      const fromClause = buildQueryFromClause(state.source, state.schemaTables);
+      const fromClause = buildQueryFromClause(
+        state.source,
+        state.schemaTables,
+        dialect
+      );
       ui.addContextMenuSeparator(menu);
       ui.addContextMenuItem(menu, "Filter by value…", () => {
         const th = els.dataGrid.querySelector(

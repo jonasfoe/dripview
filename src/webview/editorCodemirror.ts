@@ -27,7 +27,7 @@ import { searchKeymap, highlightSelectionMatches } from "@codemirror/search";
 import { vscodeTheme, vscodeHighlight } from "./codemirror-theme";
 import type { CreateEditorOptions, EditorController } from "./editorTypes";
 import { duckdbCompletion, updateSchema } from "./sql-completion";
-import type { SchemaTable } from "../shared/types";
+import type { SchemaTable, SqlDialect } from "../shared/types";
 
 declare global {
   interface Window {
@@ -181,8 +181,8 @@ export function createCodeMirrorEditor(
       });
       view.focus();
     },
-    updateSchema(tables: SchemaTable[]): void {
-      updateSchema(tables);
+    updateSchema(tables: SchemaTable[], dialect?: SqlDialect): void {
+      updateSchema(tables, dialect);
     },
     insertAtCursor(text: string): void {
       const cursor = view.state.selection.main.head;

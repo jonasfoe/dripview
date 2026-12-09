@@ -2,7 +2,7 @@
   "name": "dripview",
   "displayName": "DripView — DuckDB & Data Viewer",
   "description": "Browse and query DuckDB, SQLite, Excel (XLSX), Parquet, Vortex, Arrow/Feather, CSV, TSV, and JSON files directly inside VS Code",
-  "version": "0.6.1",
+  "version": "0.7.0",
   "publisher": "dripgrep",
   "license": "MIT",
   "icon": "images/icon.png",

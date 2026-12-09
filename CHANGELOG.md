@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-09
+
 ### Added
 - **Engine mode indicator & guided DuckDB switching on remote tabs:** Remote DripDB tabs now display a workspace-bar pill (`Native MySQL ⇄` / `Native PostgreSQL ⇄` / `DuckDB · MySQL ⇄`) showing the active engine mode and allowing one-click switching when allowed by the connection's TLS policy, and incompatible actions (Attach, Profile/`SUMMARIZE`, Export) prompt to switch to DuckDB (or explain why strict TLS/pinning requires native mode).
 

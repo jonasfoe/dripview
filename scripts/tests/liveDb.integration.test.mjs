@@ -75,7 +75,7 @@ async function openSeedConnection(env, cfg, label, retries = 15, delayMs = 1000)
   const sslClause = isPg
     ? "SSLMODE 'disable'"
     : cfg.ssl === "skip-verify"
-      ? "SSL_MODE 'required'"
+      ? "SSL_MODE 'preferred'"
       : "SSL_MODE 'disabled'";
 
   const instance = await DuckDBInstance.create();

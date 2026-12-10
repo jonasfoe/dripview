@@ -1,3 +1,4 @@
+import * as net from "net";
 import type { DuckDBConnection } from "@duckdb/node-api";
 import type { RemoteConnectionParams, RemoteSslMode } from "./dataProvider";
 import { escapeSqlLiteral, quoteIdent } from "./duckdbFormats";
@@ -82,10 +83,17 @@ export function resolveDuckDBRemoteTlsConfig(
   }
 
   // MySQL (`mysql_scanner` / MariaDB Connector/C):
-  // `disabled` and `required` are enforced faithfully, whereas `verify_ca` /
+  // `mysql_scanner` sets `MYSQL_OPT_SSL_VERIFY_SERVER_CERT = 1` for
+  // `SSL_MODE 'required'` (as well as `verify_ca`/`verify_identity`), which
+  // causes remote `caching_sha2_password` servers using self-signed certs or
+  // internal CAs to fail with `self-signed certificate in certificate chain`.
+  // `SSL_MODE 'preferred'` leaves `MYSQL_OPT_SSL_VERIFY_SERVER_CERT = 0` so TLS
+  // is negotiated without peer cert/hostname verification; paired with
+  // `verifyMysqlServerSupportsTls` in `attachRemoteWithSecret`, non-TLS servers
+  // fail closed before any credentials are sent. Meanwhile `verify_ca` /
   // `verify_identity` do not verify against OS roots without `ssl_ca` and do
-  // not enforce hostname matching even when `ssl_ca` is supplied. Refuse
-  // `require` in DuckDB ATTACH so we never silently downgrade strict TLS.
+  // not enforce hostname matching even when `ssl_ca` is supplied, so we refuse
+  // `require` in DuckDB ATTACH rather than silently downgrading strict TLS.
   if (rawSsl === "disable") {
     return {
       supported: true,
@@ -97,7 +105,7 @@ export function resolveDuckDBRemoteTlsConfig(
     return {
       supported: true,
       sslMode: "skip-verify",
-      secretClauses: ["SSL_MODE 'required'"],
+      secretClauses: ["SSL_MODE 'preferred'"],
     };
   }
   return {
@@ -205,6 +213,157 @@ export async function ensureDuckDBExtension(
   await loadPromise;
 }
 
+const MYSQL_CLIENT_SSL = 0x0800;
+
+/**
+ * Probe the initial MySQL v10 handshake greeting packet (before sending any
+ * credentials) and verify the server advertises `CLIENT_SSL` (`0x0800`).
+ * Used when `ssl='skip-verify'` maps to `SSL_MODE 'preferred'` so non-TLS
+ * servers fail closed rather than falling back to plaintext authentication.
+ */
+export function verifyMysqlServerSupportsTls(
+  host: string,
+  port: number,
+  timeoutMs = 5000
+): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    let settled = false;
+    let buffer: Buffer<ArrayBufferLike> = Buffer.alloc(0);
+
+    const socket = net.createConnection({
+      host,
+      port,
+      autoSelectFamily: true,
+    });
+
+    const cleanup = () => {
+      socket.setTimeout(0);
+      socket.removeListener("data", onData);
+      socket.removeListener("error", onError);
+      socket.removeListener("timeout", onTimeout);
+      socket.removeListener("end", onEnd);
+      socket.removeListener("close", onClose);
+      socket.destroy();
+    };
+
+    const finishOk = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve();
+    };
+
+    const finishErr = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
+    };
+
+    const onData = (chunk: Buffer) => {
+      buffer = buffer.length === 0 ? chunk : Buffer.concat([buffer, chunk]);
+      if (buffer.length < 4) return;
+
+      const payloadLen =
+        buffer[0] | (buffer[1] << 8) | (buffer[2] << 16);
+      if (payloadLen === 0 || payloadLen > 65536) {
+        finishErr(
+          new Error(
+            `Failed to verify MySQL server TLS support: invalid handshake packet length (${payloadLen}).`
+          )
+        );
+        return;
+      }
+
+      if (buffer.length < 4 + payloadLen) return;
+      const payload = buffer.subarray(4, 4 + payloadLen);
+
+      if (payload[0] === 0xff) {
+        const msgOffset =
+          payload.length > 3 && payload[3] === 0x23 ? 9 : 3;
+        const serverMsg = payload
+          .subarray(Math.min(msgOffset, payload.length))
+          .toString("utf8")
+          .trim();
+        finishErr(
+          new Error(
+            serverMsg ||
+              "Failed to verify MySQL server TLS support: server returned an error packet."
+          )
+        );
+        return;
+      }
+
+      if (payload[0] !== 10) {
+        finishErr(
+          new Error(
+            `Failed to verify MySQL server TLS support: unexpected handshake protocol version ${payload[0]}.`
+          )
+        );
+        return;
+      }
+
+      const nulIdx = payload.indexOf(0, 1);
+      const capOffset = nulIdx + 14;
+      if (nulIdx === -1 || payload.length < capOffset + 2) {
+        finishErr(
+          new Error(
+            "Failed to verify MySQL server TLS support: truncated handshake greeting packet."
+          )
+        );
+        return;
+      }
+
+      const capLow = payload.readUInt16LE(capOffset);
+      if ((capLow & MYSQL_CLIENT_SSL) === 0) {
+        finishErr(
+          new Error(
+            "TLS/SSL error: SSL is required, but the server does not support it (ssl='skip-verify')."
+          )
+        );
+        return;
+      }
+
+      finishOk();
+    };
+
+    const onError = (err: Error) => {
+      finishErr(err);
+    };
+
+    const onTimeout = () => {
+      finishErr(
+        new Error(
+          `Timed out verifying MySQL server TLS support at ${host}:${port}.`
+        )
+      );
+    };
+
+    const onEnd = () => {
+      finishErr(
+        new Error(
+          "Failed to verify MySQL server TLS support before attaching: connection closed before handshake."
+        )
+      );
+    };
+
+    const onClose = () => {
+      finishErr(
+        new Error(
+          "Failed to verify MySQL server TLS support before attaching: connection closed before handshake."
+        )
+      );
+    };
+
+    socket.setTimeout(timeoutMs);
+    socket.on("data", onData);
+    socket.on("error", onError);
+    socket.on("timeout", onTimeout);
+    socket.on("end", onEnd);
+    socket.on("close", onClose);
+  });
+}
+
 export async function attachRemoteWithSecret(
   conn: DuckDBConnection,
   params: RemoteConnectionParams,
@@ -218,6 +377,10 @@ export async function attachRemoteWithSecret(
   }
 
   const isPg = params.dialect === "postgres";
+  if (!isPg && tls.sslMode === "skip-verify") {
+    await verifyMysqlServerSupportsTls(params.host, Math.floor(params.port));
+  }
+
   const extName: DuckDBExtensionName = isPg ? "postgres" : "mysql";
   const dbType = isPg ? "POSTGRES" : "MYSQL";
   await ensureDuckDBExtension(conn, loaded, extName);

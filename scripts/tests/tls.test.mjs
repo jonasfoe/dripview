@@ -50,7 +50,77 @@ function createSelfSignedCert(cn = "evil.example.com") {
   }
 }
 
-function buildMysqlGreeting(advertiseSsl) {
+function createSelfSignedCaAndLeafCert(leafCn = "untrusted.example.com") {
+  const dir = mkdtempSync(join(tmpdir(), "dripview-tls-chain-test-"));
+  try {
+    execFileSync(
+      "openssl",
+      [
+        "req",
+        "-x509",
+        "-newkey",
+        "rsa:2048",
+        "-nodes",
+        "-keyout",
+        "ca.key",
+        "-out",
+        "ca.crt",
+        "-days",
+        "1",
+        "-subj",
+        "/CN=Internal Test CA",
+      ],
+      { cwd: dir, stdio: "pipe" }
+    );
+    execFileSync(
+      "openssl",
+      [
+        "req",
+        "-newkey",
+        "rsa:2048",
+        "-nodes",
+        "-keyout",
+        "srv.key",
+        "-out",
+        "srv.csr",
+        "-subj",
+        `/CN=${leafCn}`,
+      ],
+      { cwd: dir, stdio: "pipe" }
+    );
+    execFileSync(
+      "openssl",
+      [
+        "x509",
+        "-req",
+        "-in",
+        "srv.csr",
+        "-CA",
+        "ca.crt",
+        "-CAkey",
+        "ca.key",
+        "-CAcreateserial",
+        "-out",
+        "srv.crt",
+        "-days",
+        "1",
+      ],
+      { cwd: dir, stdio: "pipe" }
+    );
+    return {
+      key: readFileSync(join(dir, "srv.key")),
+      cert: Buffer.concat([
+        readFileSync(join(dir, "srv.crt")),
+        Buffer.from("\n"),
+        readFileSync(join(dir, "ca.crt")),
+      ]),
+    };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+function buildMysqlGreeting(advertiseSsl, authPlugin = "mysql_native_password") {
   const version = Buffer.from("8.0.36\0");
   const connId = Buffer.alloc(4);
   connId.writeUInt32LE(1, 0);
@@ -63,11 +133,11 @@ function buildMysqlGreeting(advertiseSsl) {
   const status = Buffer.alloc(2);
   status.writeUInt16LE(0x0002, 0);
   const capHigh = Buffer.alloc(2);
-  capHigh.writeUInt16LE(0x0000, 0);
-  const authLen = Buffer.from([0x00]);
+  capHigh.writeUInt16LE(authPlugin ? 0x0008 : 0x0000, 0);
+  const authLen = Buffer.from([authPlugin ? 21 : 0x00]);
   const reserved = Buffer.alloc(10, 0);
   const salt2 = Buffer.concat([Buffer.alloc(12, 0x42), Buffer.from([0x00])]);
-  const payload = Buffer.concat([
+  const parts = [
     Buffer.from([10]),
     version,
     connId,
@@ -80,7 +150,11 @@ function buildMysqlGreeting(advertiseSsl) {
     authLen,
     reserved,
     salt2,
-  ]);
+  ];
+  if (authPlugin) {
+    parts.push(Buffer.from(`${authPlugin}\0`));
+  }
+  const payload = Buffer.concat(parts);
   const hdr = Buffer.alloc(4);
   hdr.writeUIntLE(payload.length, 0, 3);
   hdr[3] = 0;
@@ -135,12 +209,20 @@ async function startMockPgServer({ allowTls, key, cert }) {
   };
 }
 
-async function startMockMysqlServer({ advertiseSsl, key, cert }) {
+async function startMockMysqlServer({
+  host = "127.0.0.1",
+  advertiseSsl,
+  authPlugin = "mysql_native_password",
+  key,
+  cert,
+  replyAfterTlsAuth = false,
+}) {
   const events = {
     connected: false,
     clientRequestedSsl: false,
     sawPlaintextAuth: false,
     tlsHandshakeSucceeded: false,
+    sawPostTlsAuth: false,
   };
   const sockets = new Set();
   const server = net.createServer((sock) => {
@@ -148,7 +230,7 @@ async function startMockMysqlServer({ advertiseSsl, key, cert }) {
     sock.on("close", () => sockets.delete(sock));
     sock.on("error", () => {});
     events.connected = true;
-    sock.write(buildMysqlGreeting(advertiseSsl));
+    sock.write(buildMysqlGreeting(advertiseSsl, authPlugin));
     sock.once("data", (buf) => {
       if (buf.length < 8) {
         sock.end();
@@ -168,11 +250,35 @@ async function startMockMysqlServer({ advertiseSsl, key, cert }) {
       tlsSock.on("error", () => tlsSock.destroy());
       tlsSock.on("secure", () => {
         events.tlsHandshakeSucceeded = true;
-        tlsSock.end();
+        if (!replyAfterTlsAuth) {
+          tlsSock.end();
+          return;
+        }
+        tlsSock.once("data", () => {
+          events.sawPostTlsAuth = true;
+          const msg = Buffer.from("mock post-TLS auth reached");
+          const payload = Buffer.concat([
+            Buffer.from([0xff, 0x15, 0x04]),
+            Buffer.from("#28000"),
+            msg,
+          ]);
+          const hdr = Buffer.alloc(4);
+          hdr.writeUIntLE(payload.length, 0, 3);
+          hdr[3] = 2;
+          tlsSock.write(Buffer.concat([hdr, payload]));
+          tlsSock.end();
+        });
       });
     });
   });
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  await new Promise((resolve, reject) => {
+    const onError = (err) => reject(err);
+    server.once("error", onError);
+    server.listen(0, host, () => {
+      server.removeListener("error", onError);
+      resolve();
+    });
+  });
   const addr = server.address();
   return {
     port: addr.port,
@@ -278,7 +384,7 @@ describe("DripView remote DB TLS & certificate-pinning hardening", () => {
       {
         supported: true,
         sslMode: "skip-verify",
-        secretClauses: ["SSL_MODE 'required'"],
+        secretClauses: ["SSL_MODE 'preferred'"],
       }
     );
     assert.deepEqual(
@@ -682,6 +788,55 @@ describe("DripView remote DB TLS & certificate-pinning hardening", () => {
         );
         assert.equal(srv.events.clientRequestedSsl, false);
         assert.equal(srv.events.sawPlaintextAuth, true);
+      } finally {
+        conn.disconnectSync();
+        inst.closeSync();
+        await srv.close();
+      }
+    }
+
+    // 4. ssl='skip-verify' against non-local MySQL 8+ (caching_sha2_password) with self-signed CA chain & mismatched CN
+    {
+      const chainCert = createSelfSignedCaAndLeafCert("untrusted.example.com");
+      let srv = null;
+      try {
+        srv = await startMockMysqlServer({
+          host: "127.0.0.2",
+          advertiseSsl: true,
+          authPlugin: "caching_sha2_password",
+          key: chainCert.key,
+          cert: chainCert.cert,
+          replyAfterTlsAuth: true,
+        });
+      } catch (err) {
+        const code = err && typeof err === "object" ? err.code : undefined;
+        if (code === "EADDRNOTAVAIL" || code === "EACCES") {
+          t.skip(`Cannot bind 127.0.0.2 in this environment (${code})`);
+          return;
+        }
+        throw err;
+      }
+      const inst = await DuckDBInstance.create();
+      const conn = await inst.connect();
+      try {
+        await assert.rejects(
+          () =>
+            attachRemoteWithSecret(
+              conn,
+              {
+                ...baseParams(srv.port, "skip-verify"),
+                host: "127.0.0.2",
+              },
+              "my_db",
+              "__test_my_skip_remote_chain",
+              new Set()
+            ),
+          /mock post-TLS auth reached/
+        );
+        assert.equal(srv.events.clientRequestedSsl, true);
+        assert.equal(srv.events.tlsHandshakeSucceeded, true);
+        assert.equal(srv.events.sawPostTlsAuth, true);
+        assert.equal(srv.events.sawPlaintextAuth, false);
       } finally {
         conn.disconnectSync();
         inst.closeSync();

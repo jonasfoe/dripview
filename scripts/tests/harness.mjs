@@ -524,7 +524,9 @@ export function createMockVscode(state = createDefaultMockState()) {
       async getCommands() {
         return ["workbench.action.chat.open"];
       },
-      async executeCommand() {},
+      async executeCommand(command, ...args) {
+        state.lastExecutedCommand = { command, args };
+      },
     },
     chat: {
       createChatParticipant(_id, handler) {
@@ -533,6 +535,9 @@ export function createMockVscode(state = createDefaultMockState()) {
       },
     },
     lm: {
+      registerTool() {
+        return { dispose() {} };
+      },
       tools: [
         {
           name: "dripview_get_active_context",
@@ -815,7 +820,6 @@ export async function loadTestEnv() {
               execAttachSource,
               execRunQuery,
             } from "./src/aiTools";
-            export { registerDripViewChatParticipant } from "./src/aiChatParticipant";
             export { RemoteDbAdapter } from "./src/duckdbAdapters";
             export { receiveConnectionParams } from "./src/credentialInbox";
           `,

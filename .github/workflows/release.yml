@@ -124,6 +124,7 @@ jobs:
               "extension/dist/extension.js",
               "extension/dist/webview.js",
               "extension/src/webview/style.css",
+              "extension/skills/dripview/SKILL.md",
               "extension/images/icon.png",
           ]
           missing = [r for r in required if r not in names]

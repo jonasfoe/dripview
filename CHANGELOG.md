@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **VS Code Agents window support & `/dripview` Agent Skill:** Declared Agents window compatibility and bundled a `/dripview` Agent Skill (`skills/dripview/SKILL.md`) paired with DripView's Extension Tools for native Copilot harness support.
+
+### Changed
+- **Replaced deprecated `@dripview` chat participant:** Removed the legacy `chatParticipants` contribution (unsupported by the VS Code Copilot harness) and updated the **Ask AI** button and `dripview.askAi` command to open Chat with `/dripview `.
+
 ### Fixed
 - **DuckDB MySQL `skip-verify` against remote servers with self-signed certificates:** Fixed DuckDB `ATTACH` failing with `self-signed certificate in certificate chain` on remote MySQL 8+ servers using `caching_sha2_password` and internal/self-signed CAs by pre-verifying server TLS support (`CLIENT_SSL`) before attaching with `SSL_MODE 'preferred'`, preserving fail-closed rejection of non-TLS servers.
 

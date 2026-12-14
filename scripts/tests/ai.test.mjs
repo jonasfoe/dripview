@@ -1,15 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { after, before, describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
 import { DuckDBInstance } from "@duckdb/node-api";
 import {
-  MockChatRequestTurn,
-  MockChatResponseMarkdownPart,
-  MockChatResponseTurn,
-  MockLanguageModelTextPart,
-  MockLanguageModelToolCallPart,
-  MockLanguageModelToolResultPart,
   createMockContext,
   createMockWebview,
   loadTestEnv,
@@ -121,7 +116,7 @@ describe("DripView RemoteDB & AI integration", () => {
     autoProvider.dispose();
   });
 
-  it("runs AI tools workflow end-to-end and handles @dripview chat participant routing", async (t) => {
+  it("runs AI tools workflow end-to-end and opens /dripview skill in Chat", async (t) => {
     const {
       DripViewSession,
       sessionRegistry: aiSessionRegistry,
@@ -129,7 +124,6 @@ describe("DripView RemoteDB & AI integration", () => {
       execDiscoverSources,
       execAttachSource,
       execRunQuery,
-      registerDripViewChatParticipant,
     } = env.exports.ai;
 
     const aiDir = join(env.workDir, "ai-demo");
@@ -300,352 +294,32 @@ describe("DripView RemoteDB & AI integration", () => {
         t.diagnostic(`multi-sheet .xlsx attach skipped offline: ${msg}`);
       }
 
-      // Chat participant routing & guards
-      env.mockState.registeredChatHandler = null;
-      registerDripViewChatParticipant(mockContext);
-      assert.ok(typeof env.mockState.registeredChatHandler === "function");
-      const registeredChatHandler = env.mockState.registeredChatHandler;
-
-      const noopToken = {
-        isCancellationRequested: false,
-        onCancellationRequested() {
-          return { dispose() {} };
-        },
-      };
-      const createResponseStream = () => {
-        const chunks = [];
-        return {
-          chunks,
-          markdown(val) {
-            chunks.push(val);
-          },
-          button() {},
-          text() {
-            return chunks.join("");
-          },
-        };
-      };
-      const streamParts = (parts) => ({
-        async *[Symbol.asyncIterator]() {
-          for (const part of parts) {
-            yield part;
-          }
-        },
+      // Ask AI opens Chat with the /dripview skill and SKILL.md references all tools
+      env.mockState.lastExecutedCommand = null;
+      await dispatch({ type: "openAiChat" });
+      assert.deepEqual(env.mockState.lastExecutedCommand, {
+        command: "workbench.action.chat.open",
+        args: [{ query: "/dripview ", isPartialQuery: true }],
       });
 
-      let invokeCount = 0;
-      env.mockState.lmInvokeTool = async (name) => {
-        invokeCount++;
-        return {
-          content: [
-            new MockLanguageModelTextPart(
-              JSON.stringify({ ok: true, tool: name, tables: ['"data"'] })
-            ),
-          ],
-        };
-      };
-
-      // 1) Bare @dripview
-      {
-        let sendCalls = 0;
-        const stream = createResponseStream();
-        const res = await registeredChatHandler(
-          {
-            prompt: "   ",
-            command: undefined,
-            model: {
-              id: "auto",
-              family: "auto",
-              vendor: "copilot",
-              async sendRequest() {
-                sendCalls++;
-                throw new Error(
-                  "should not call sendRequest for bare @dripview"
-                );
-              },
-            },
-            toolInvocationToken: undefined,
-          },
-          { history: [] },
-          stream,
-          noopToken
-        );
-        assert.equal(sendCalls, 0);
-        assert.equal(res?.errorDetails, undefined);
-        assert.ok(stream.text().includes('"data"'));
-      }
-
-      // 2) Copilot Auto primary path
-      {
-        invokeCount = 0;
-        let sendCalls = 0;
-        const autoModel = {
-          id: "auto",
-          family: "auto",
-          vendor: "copilot",
-          async sendRequest(messages) {
-            sendCalls++;
-            const lastUser = [...messages]
-              .reverse()
-              .find((m) => m.role === "user");
-            const hasText = lastUser?.content?.some(
-              (p) =>
-                p instanceof MockLanguageModelTextPart &&
-                p.value.trim().length > 0
-            );
-            if (!hasText) {
-              throw new Error(
-                "Auto mode needs a prompt or a command to route a request."
-              );
-            }
-            if (sendCalls === 1) {
-              return {
-                stream: streamParts([
-                  new MockLanguageModelToolCallPart(
-                    "c1",
-                    "dripview_get_active_context",
-                    {}
-                  ),
-                ]),
-              };
-            }
-            return {
-              stream: streamParts([
-                new MockLanguageModelTextPart("Joined and counted tracks."),
-              ]),
-            };
-          },
-        };
-        const stream = createResponseStream();
-        const res = await registeredChatHandler(
-          {
-            prompt: "count songs per album",
-            command: undefined,
-            model: autoModel,
-            toolInvocationToken: undefined,
-          },
-          { history: [] },
-          stream,
-          noopToken
-        );
-        assert.equal(res?.errorDetails, undefined);
-        assert.equal(sendCalls, 2);
-        assert.equal(invokeCount, 1);
-        assert.ok(stream.text().includes("Joined and counted tracks."));
-      }
-
-      // 3) Copilot Auto Fallback A
-      {
-        invokeCount = 0;
-        let sendCalls = 0;
-        const strictTailAutoModel = {
-          id: "auto",
-          family: "auto",
-          vendor: "copilot",
-          async sendRequest(messages) {
-            sendCalls++;
-            const lastMsg = messages[messages.length - 1];
-            const hasToolResult = lastMsg?.content?.some(
-              (p) => p instanceof MockLanguageModelToolResultPart
-            );
-            if (hasToolResult) {
-              throw new Error(
-                "Auto mode needs a prompt or a command to route a request."
-              );
-            }
-            if (sendCalls === 1) {
-              return {
-                stream: streamParts([
-                  new MockLanguageModelToolCallPart(
-                    "c2",
-                    "dripview_get_active_context",
-                    {}
-                  ),
-                ]),
-              };
-            }
-            return {
-              stream: streamParts([
-                new MockLanguageModelTextPart("Recovered via Fallback A."),
-              ]),
-            };
-          },
-        };
-        const stream = createResponseStream();
-        const res = await registeredChatHandler(
-          {
-            prompt: "inspect columns",
-            command: undefined,
-            model: strictTailAutoModel,
-            toolInvocationToken: undefined,
-          },
-          { history: [] },
-          stream,
-          noopToken
-        );
-        assert.equal(res?.errorDetails, undefined);
-        assert.equal(sendCalls, 3);
-        assert.equal(invokeCount, 1);
-        assert.ok(stream.text().includes("Recovered via Fallback A."));
-      }
-
-      // 4) Copilot Auto Fallback B
-      {
-        invokeCount = 0;
-        let autoCalls = 0;
-        let concreteCalls = 0;
-        let seenCombinedResultOnConcrete = false;
-        const refusingAutoModel = {
-          id: "auto",
-          family: "auto",
-          vendor: "copilot",
-          async sendRequest() {
-            autoCalls++;
-            if (autoCalls === 1) {
-              return {
-                stream: streamParts([
-                  new MockLanguageModelToolCallPart(
-                    "c3",
-                    "dripview_get_active_context",
-                    {}
-                  ),
-                ]),
-              };
-            }
-            throw new Error(
-              "Auto mode needs a prompt or a command to route a request."
-            );
-          },
-        };
-        const concreteModel = {
-          id: "gpt-4o",
-          family: "gpt-4o",
-          vendor: "copilot",
-          async sendRequest(messages) {
-            concreteCalls++;
-            const lastMsg = messages[messages.length - 1];
-            seenCombinedResultOnConcrete = Boolean(
-              lastMsg?.content?.some(
-                (p) => p instanceof MockLanguageModelToolResultPart
-              )
-            );
-            return {
-              stream: streamParts([
-                new MockLanguageModelTextPart("Recovered via concrete model."),
-              ]),
-            };
-          },
-        };
-        env.mockState.selectChatModels = async () => [
-          refusingAutoModel,
-          concreteModel,
-        ];
-        const stream = createResponseStream();
-        const res = await registeredChatHandler(
-          {
-            prompt: "run analysis",
-            command: undefined,
-            model: refusingAutoModel,
-            toolInvocationToken: undefined,
-          },
-          { history: [] },
-          stream,
-          noopToken
-        );
-        assert.equal(res?.errorDetails, undefined);
-        assert.equal(autoCalls, 3);
-        assert.equal(concreteCalls, 1);
-        assert.equal(seenCombinedResultOnConcrete, true);
-        assert.ok(stream.text().includes("Recovered via concrete model."));
-        env.mockState.selectChatModels = async () => [];
-      }
-
-      // 5) History filtering, alternating roles, empty-stream guard, and errorDetails handling
-      {
-        let recordedMessages = [];
-        const inspectModel = {
-          id: "gpt-4o",
-          family: "gpt-4o",
-          vendor: "copilot",
-          async sendRequest(messages) {
-            recordedMessages = messages;
-            return { stream: streamParts([]) };
-          },
-        };
-        const streamEmpty = createResponseStream();
-        const resOk = await registeredChatHandler(
-          {
-            prompt: "follow up question",
-            command: undefined,
-            model: inspectModel,
-            toolInvocationToken: undefined,
-          },
-          {
-            history: [
-              new MockChatRequestTurn("first ok question"),
-              new MockChatResponseTurn([
-                new MockChatResponseMarkdownPart("first ok answer"),
-              ]),
-              new MockChatRequestTurn("failed question"),
-              new MockChatResponseTurn(
-                [
-                  new MockChatResponseMarkdownPart(
-                    "DripView AI error: transient failure"
-                  ),
-                ],
-                { errorDetails: { message: "transient failure" } }
-              ),
-            ],
-          },
-          streamEmpty,
-          noopToken
-        );
-        assert.equal(resOk?.errorDetails, undefined);
-        assert.deepEqual(
-          recordedMessages.map((m) => m.role),
-          ["user", "assistant", "user"]
-        );
-        const firstUserText = recordedMessages[0].content
-          .map((p) => (p instanceof MockLanguageModelTextPart ? p.value : ""))
-          .join("");
+      const skillPath = resolve(
+        dirname(fileURLToPath(import.meta.url)),
+        "../../skills/dripview/SKILL.md"
+      );
+      const skillText = readFileSync(skillPath, "utf8");
+      assert.match(skillText, /^---\s*\n[\s\S]*name:\s*dripview\b/);
+      assert.match(skillText, /\buser-invocable:\s*true\b/);
+      assert.match(skillText, /\bdisable-model-invocation:\s*true\b/);
+      for (const toolName of [
+        "dripview_get_active_context",
+        "dripview_discover_sources",
+        "dripview_attach_source",
+        "dripview_run_query",
+      ]) {
         assert.ok(
-          firstUserText.includes("DripView SQL & Data assistant") &&
-            firstUserText.includes("first ok question")
+          skillText.includes(toolName),
+          `Expected SKILL.md to reference ${toolName}`
         );
-        assert.ok(
-          !recordedMessages.some((m) =>
-            m.content.some(
-              (p) =>
-                p instanceof MockLanguageModelTextPart &&
-                (p.value.includes("failed question") ||
-                  p.value.includes("transient failure"))
-            )
-          )
-        );
-        assert.ok(streamEmpty.text().includes("empty response"));
-
-        const failingModel = {
-          id: "gpt-4o",
-          family: "gpt-4o",
-          vendor: "copilot",
-          async sendRequest() {
-            throw new Error("boom");
-          },
-        };
-        const streamErr = createResponseStream();
-        const resErr = await registeredChatHandler(
-          {
-            prompt: "cause error",
-            command: undefined,
-            model: failingModel,
-            toolInvocationToken: undefined,
-          },
-          { history: [] },
-          streamErr,
-          noopToken
-        );
-        assert.equal(resErr?.errorDetails?.message, "boom");
-        assert.equal(streamErr.text(), "");
       }
     } finally {
       aiSessionRegistry.unregister(tracksUri, regEntry);

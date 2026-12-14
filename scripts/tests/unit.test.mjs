@@ -1148,6 +1148,7 @@ describe("DripView pure unit tests", () => {
     const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
     const expectedAssets = [
       "src/webview/style.css",
+      "skills/dripview/SKILL.md",
       "images/icon.png",
       "images/screenshot-viewer.png",
       "images/walkthrough-poster.png",
@@ -1189,6 +1190,19 @@ describe("DripView pure unit tests", () => {
       rules.has("**/*.mp4"),
       true,
       ".vscodeignore should exclude **/*.mp4 from VSIX builds"
+    );
+
+    const pkg = JSON.parse(
+      readFileSync(join(repoRoot, "package.json"), "utf8")
+    );
+    assert.equal(pkg.capabilities?.agentsWindow?.supported, true);
+    assert.equal(pkg.contributes?.chatParticipants, undefined);
+    assert.equal(
+      Array.isArray(pkg.contributes?.chatSkills) &&
+        pkg.contributes.chatSkills.some(
+          (s) => s.path === "./skills/dripview/SKILL.md"
+        ),
+      true
     );
   });
 

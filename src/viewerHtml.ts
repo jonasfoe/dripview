@@ -87,7 +87,7 @@ export function getViewerHtml(
             </svg>
             Run
           </button>
-          <button class="btn btn-ai" id="ask-ai-btn" style="display:none" title="Ask AI about this data in VS Code Chat (@dripview)">
+          <button class="btn btn-ai" id="ask-ai-btn" style="display:none" title="Ask AI about this data in VS Code Chat (/dripview)">
             <svg class="ai-sparkle-icon" width="14" height="14" viewBox="0 0 24 24" fill="currentColor" stroke="none" aria-hidden="true">
               <path d="M11 2l2.1 5.9L19 10l-5.9 2.1L11 18l-2.1-5.9L3 10l5.9-2.1L11 2z"/>
               <path d="M19 14.5l1 2.5 2.5 1-2.5 1-1 2.5-1-2.5-2.5-1 2.5-1 1-2.5z" opacity="0.85"/>

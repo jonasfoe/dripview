@@ -92,7 +92,7 @@ let cachedHasAiChatPromise: Promise<boolean> | null = null;
 function detectHasAiChat(): Promise<boolean> {
   if (!cachedHasAiChatPromise) {
     cachedHasAiChatPromise = (async () => {
-      if (typeof vscode.chat?.createChatParticipant !== "function") {
+      if (typeof vscode.lm?.registerTool !== "function") {
         return false;
       }
       try {
@@ -2238,7 +2238,8 @@ export class DripViewSession implements vscode.Disposable {
             break;
           }
           await vscode.commands.executeCommand("workbench.action.chat.open", {
-            query: "@dripview ",
+            query: "/dripview ",
+            isPartialQuery: true,
           });
           break;
         }

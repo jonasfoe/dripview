@@ -53,6 +53,11 @@
   "extensionKind": [
     "workspace"
   ],
+  "capabilities": {
+    "agentsWindow": {
+      "supported": true
+    }
+  },
   "dataViewerDeepLink": {
     "version": 1,
     "command": "dripview.openAt",
@@ -198,27 +203,9 @@
         "title": "DripView: Ask AI in Chat"
       }
     ],
-    "chatParticipants": [
+    "chatSkills": [
       {
-        "id": "dripgrep.dripview",
-        "name": "dripview",
-        "fullName": "DripView",
-        "description": "Query, join, and explore open DripView tables and attached databases with DuckDB SQL",
-        "isSticky": true,
-        "commands": [
-          {
-            "name": "join",
-            "description": "Find and attach another file or database and join it with the active table"
-          },
-          {
-            "name": "sql",
-            "description": "Write and run a read-only DuckDB SQL query in the active DripView tab"
-          },
-          {
-            "name": "explore",
-            "description": "Summarize and explore schemas, distributions, or anomalies in the active data"
-          }
-        ]
+        "path": "./skills/dripview/SKILL.md"
       }
     ],
     "languageModelTools": [
@@ -228,7 +215,7 @@
         "canBeReferencedInPrompt": true,
         "displayName": "Get Active DripView Context",
         "userDescription": "Inspect schemas, table references, SQL, and sample rows from the active DripView tab",
-        "modelDescription": "Inspect the active DripView tab's source file or connection, engine mode (duckdb vs native), whether attaching other sources is supported, all currently loaded/attached tables with their exact SQL tableRef and columns/types, last executed SQL, and optional sample rows from the current grid.",
+        "modelDescription": "Only use when the user explicitly asks to inspect or query an open DripView viewer tab (or invokes /dripview). Do not use for general database queries, DripDB MCP tasks, or standalone file analysis. Inspect the active DripView tab's source file or connection, engine mode (duckdb vs native), whether attaching other sources is supported, all currently loaded/attached tables with their exact SQL tableRef and columns/types, last executed SQL, and optional sample rows from the current grid.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -249,7 +236,7 @@
         "canBeReferencedInPrompt": true,
         "displayName": "Discover DripView Data & Database Sources",
         "userDescription": "Find workspace data files, local DuckDB/SQLite databases, and DripDB connections",
-        "modelDescription": "Discover attachable workspace and sibling-directory data files (CSV, TSV, Parquet, Vortex, Arrow, Excel `.xlsx` including `sheets` names, JSON), local DuckDB/SQLite databases (peeking their table and column names), and configured DripDB MySQL/PostgreSQL connections. Use this before dripview_attach_source when the user asks to join or pull data from another file or database.",
+        "modelDescription": "Only use when the user explicitly asks to inspect or query an open DripView viewer tab (or invokes /dripview). Do not use for general database queries, DripDB MCP tasks, or standalone file analysis. Discover attachable workspace and sibling-directory data files (CSV, TSV, Parquet, Vortex, Arrow, Excel `.xlsx` including `sheets` names, JSON), local DuckDB/SQLite databases (peeking their table and column names), and configured DripDB MySQL/PostgreSQL connections before dripview_attach_source.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -274,7 +261,7 @@
         "canBeReferencedInPrompt": true,
         "displayName": "Attach Source to DripView",
         "userDescription": "Attach a data file, local database, or DripDB connection (read-only) to the active DripView tab",
-        "modelDescription": "Attach a local data file (dataFile, including multi-sheet .xlsx workbooks), local DuckDB/SQLite database (localDb), or saved DripDB MySQL/PostgreSQL connection (remote) in read-only mode to the active DripView DuckDB session. Always attach external sources with this tool rather than inlining read_csv/read_parquet/read_xlsx paths in SQL so they appear in DripView's Schema sidebar and return exact tableRef names.",
+        "modelDescription": "Only use when the user explicitly asks to inspect or query an open DripView viewer tab (or invokes /dripview). Do not use for general database queries, DripDB MCP tasks, or standalone file analysis. Attach a local data file (dataFile, including multi-sheet .xlsx workbooks), local DuckDB/SQLite database (localDb), or saved DripDB MySQL/PostgreSQL connection (remote) in read-only mode to the active DripView DuckDB session so it appears in DripView's Schema sidebar and returns exact tableRef names.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -311,7 +298,7 @@
         "canBeReferencedInPrompt": true,
         "displayName": "Run Read-Only SQL in DripView",
         "userDescription": "Execute a read-only SQL query in the active DripView tab and update the grid",
-        "modelDescription": "Execute a single read-only SQL query in the active DripView tab, updating the SQL editor and data grid live. Use DuckDB SQL when engineKind is 'duckdb' (the default for all files, local DBs, and attached sources) or native MySQL/PostgreSQL SQL when engineKind is 'native' (avoiding DuckDB-only syntax like SUMMARIZE/QUALIFY/EXCLUDE). Multi-statement batches, writes/DDL, ATTACH, COPY, CALL, and *_query pass-through functions are blocked. Returns columns, total row count, preview rows, or any SQL error so you can fix and retry.",
+        "modelDescription": "Only use when the user explicitly asks to inspect or query an open DripView viewer tab (or invokes /dripview). Do not use for general database queries, DripDB MCP tasks, or standalone file analysis. Execute a single read-only SQL query in the active DripView tab, updating the SQL editor and data grid live. Use DuckDB SQL when engineKind is 'duckdb' or native MySQL/PostgreSQL SQL when engineKind is 'native' (avoiding DuckDB-only syntax like SUMMARIZE/QUALIFY/EXCLUDE). Multi-statement batches, writes/DDL, ATTACH, COPY, CALL, and *_query pass-through functions are blocked.",
         "inputSchema": {
           "type": "object",
           "properties": {

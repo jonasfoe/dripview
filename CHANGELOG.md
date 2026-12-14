@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-14
+
 ### Added
 - **VS Code Agents window support & `/dripview` Agent Skill:** Declared Agents window compatibility and bundled a `/dripview` Agent Skill (`skills/dripview/SKILL.md`) paired with DripView's Extension Tools for native Copilot harness support.
 

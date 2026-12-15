@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Open Folder as Dataset (`DripView: Open Folder as Dataset`):** Right-click any folder in Explorer (or run **DripView: Open Folder as Dataset**) to browse Delta Lake (`_delta_log/`), Apache Iceberg (`metadata/`, including an interactive snapshot switcher), Lance datasets/catalogs, Hive-partitioned Parquet, sharded Parquet (`part-*.parquet`), and QPX / multi-file folders as unified DuckDB views.
 - **TACO (`.tacozip`) & opt-in Parquet-in-`.zip` container viewing:** Generalized DripView's `zipfs` container adapter to open `.tacozip` containers (default editor + `COLLECTION.json`) and opt-in `.zip` archives via **Open with DripView** or DripGrep deep-links without hijacking standard `.zip` clicks.
 
 ## [0.8.0] - 2026-12-14

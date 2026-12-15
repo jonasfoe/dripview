@@ -4,6 +4,7 @@ import {
   upsertColumnFilter,
   type ColumnFilter,
   type ColumnFilterOp,
+  type DatasetStateMsg,
   type QueryResultMsg,
   type SortDir,
   type WebviewIncomingMessage,
@@ -797,6 +798,45 @@ function syncActionTooltipsForEngine(): void {
   els.exportJsonBtn.title = `Export as JSON${suffix}`;
 }
 
+function renderDatasetState(ds: DatasetStateMsg): void {
+  els.datasetBadge.style.display = "inline-flex";
+  els.datasetBadge.textContent = ds.badgeLabel;
+  els.datasetBadge.title = ds.badgeTooltip;
+
+  const select = els.snapshotSelect;
+  if (ds.datasetKind === "iceberg" && ds.snapshots && ds.snapshots.length > 0) {
+    select.replaceChildren();
+    const latestOpt = document.createElement("option");
+    latestOpt.value = "";
+    latestOpt.textContent = "Latest";
+    select.appendChild(latestOpt);
+
+    for (const snap of ds.snapshots) {
+      const opt = document.createElement("option");
+      opt.value = snap.snapshotId;
+      const d = snap.timestampMs ? new Date(snap.timestampMs) : null;
+      const tsStr =
+        d && Number.isFinite(d.getTime())
+          ? d.toISOString().slice(0, 16).replace("T", " ") + " UTC"
+          : "";
+      const shortId =
+        snap.snapshotId.length > 8
+          ? snap.snapshotId.slice(0, 8) + "…"
+          : snap.snapshotId;
+      opt.textContent = tsStr
+        ? `#${snap.sequenceNumber} · ${tsStr} · ${shortId}`
+        : `#${snap.sequenceNumber} · ${shortId}`;
+      opt.title = `Snapshot ${snap.snapshotId}`;
+      select.appendChild(opt);
+    }
+    select.value = ds.activeSnapshotId ?? "";
+    select.style.display = "inline-flex";
+  } else {
+    select.style.display = "none";
+    select.replaceChildren();
+  }
+}
+
 function renderEngineModeButton(): void {
   const es = state.engineState;
   const btn = els.engineModeBtn;
@@ -892,6 +932,9 @@ bridge.onMessage((msg: WebviewIncomingMessage) => {
           { addToHistory: false }
         );
       }
+      break;
+    case "datasetState":
+      renderDatasetState(msg);
       break;
     case "settingsUpdated":
       grid.applySettings(msg.settings);
@@ -1146,6 +1189,14 @@ els.engineModeBtn.addEventListener("click", () => {
     state.engineState.switchTarget ??
     (state.engineState.engineKind === "native" ? "duckdb" : "native");
   bridge.postMessage({ type: "switchEngine", target });
+});
+els.snapshotSelect.addEventListener("change", () => {
+  const val = els.snapshotSelect.value;
+  ui.showLoading(true);
+  bridge.postMessage({
+    type: "selectDatasetSnapshot",
+    snapshotId: val ? val : null,
+  });
 });
 
 els.queryResizer.addEventListener("mousedown", (e) => {

@@ -58,6 +58,7 @@ import {
   type ChartDataMsg,
   type ColumnFilter,
   type ColumnInfo,
+  type DatasetStateMsg,
   type DeepLinkTarget,
   type DiffResultMsg,
   type DiffRow,
@@ -355,6 +356,17 @@ export class DripViewSession implements vscode.Disposable {
     await this.webview.postMessage(msg);
   }
 
+  private async postDatasetState(): Promise<void> {
+    if (this.disposed || !this.provider || !this.webviewReady) return;
+    const ds = this.provider.getDatasetState?.();
+    if (!ds) return;
+    const msg: DatasetStateMsg = {
+      type: "datasetState",
+      ...ds,
+    };
+    await this.webview.postMessage(msg);
+  }
+
   private async showWarningPrompt(
     message: string,
     ...actions: string[]
@@ -542,6 +554,7 @@ export class DripViewSession implements vscode.Disposable {
 
     this.initialStateSent = true;
     await this.postEngineState();
+    await this.postDatasetState();
     const prefetched = this.prefetchedInitial;
     const canUsePrefetch =
       prefetched !== null && prefetched.gen === this.navGen;
@@ -1369,6 +1382,7 @@ export class DripViewSession implements vscode.Disposable {
           if (isStale()) break;
           this.cachedSchema = schema;
           await this.postEngineState();
+          await this.postDatasetState();
           await this.webview.postMessage({
             type: "schemaLoaded",
             schema,
@@ -2127,6 +2141,45 @@ export class DripViewSession implements vscode.Disposable {
         }
         case "switchEngine": {
           await this.switchEngine(msg.target);
+          break;
+        }
+        case "selectDatasetSnapshot": {
+          if (!this.provider?.selectDatasetSnapshot) break;
+          opGen = ++this.navGen;
+          const isStale = () => this.disposed || this.navGen !== opGen;
+          await this.provider.selectDatasetSnapshot(msg.snapshotId ?? null);
+          if (isStale()) break;
+          const schema = await this.provider.getSchema({ lazyCounts: true });
+          if (isStale()) break;
+          this.cachedSchema = schema;
+          await this.postDatasetState();
+          await this.webview.postMessage({
+            type: "schemaLoaded",
+            schema,
+          });
+          const targetTable =
+            schema.tables.find((t) => t.name === "data")?.name ??
+            schema.tables[0]?.name;
+          if (targetTable) {
+            const result = await this.provider.getTableData(
+              targetTable,
+              0,
+              undefined,
+              undefined,
+              undefined,
+              this.currentPageSize,
+              isStale
+            );
+            if (isStale()) break;
+            await this.postQueryResult(result, {
+              source: { kind: "table", table: targetTable },
+              page: 0,
+              navGen: opGen,
+            });
+            if (!isStale()) {
+              await this.maybeUpdateLazySchema(targetTable, result);
+            }
+          }
           break;
         }
         case "summarize": {

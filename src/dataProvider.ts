@@ -1,5 +1,6 @@
 import type {
   ColumnFilter,
+  DatasetStateMsg,
   DeepLinkTarget,
   SchemaInfo,
   SortDir,
@@ -122,6 +123,8 @@ export interface IDataProvider {
     target: Pick<DeepLinkTarget, "table" | "archivePath">,
     tableNames: readonly string[]
   ): string | undefined;
+  getDatasetState?(): Omit<DatasetStateMsg, "type"> | undefined;
+  selectDatasetSnapshot?(snapshotId: string | null): Promise<void>;
   runQuery(sql: string, maxRows?: number): Promise<IQueryResult>;
   interrupt?(): void;
   attachFile(filePath: string, alias: string): Promise<string>;

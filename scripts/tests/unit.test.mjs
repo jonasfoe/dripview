@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -2077,6 +2077,148 @@ describe("DripView pure unit tests", () => {
     assert.equal(
       JSON.stringify(adapter).includes("refreshed-secret-password"),
       false
+    );
+  });
+
+  it("detects Delta, Iceberg, Lance, Hive, Sharded Parquet, QPX/multi-file folders, and ignores directories in Custom Editor resolver", () => {
+    const {
+      ai,
+      createDuckDBSourceAdapter,
+      detectFolderDataset,
+      formatFolderDatasetBadge,
+      isDirectoryPath,
+      isShardedParquetSet,
+    } = env.exports;
+    const { resolveCustomEditorViewType } = ai;
+    const { Uri } = env.mockVscode;
+
+    // isShardedParquetSet
+    assert.equal(
+      isShardedParquetSet(["part-0000.parquet", "part-0001.parquet"]),
+      true
+    );
+    assert.equal(isShardedParquetSet(["0000.parquet", "0001.parquet"]), true);
+    assert.equal(
+      isShardedParquetSet(["events_000.parquet", "events_001.parquet"]),
+      true
+    );
+    assert.equal(
+      isShardedParquetSet(["events-0-of-2.parquet", "events-1-of-2.parquet"]),
+      true
+    );
+    assert.equal(
+      isShardedParquetSet(["users.parquet", "orders.parquet"]),
+      false
+    );
+    assert.equal(isShardedParquetSet(["part-0000.parquet"]), false);
+
+    const root = join(env.workDir, "folder-detect");
+    mkdirSync(root, { recursive: true });
+    assert.equal(isDirectoryPath(root), true);
+    assert.equal(isDirectoryPath(join(root, "missing")), false);
+
+    // 1. Delta Lake
+    const deltaDir = join(root, "delta_tbl");
+    mkdirSync(join(deltaDir, "_delta_log"), { recursive: true });
+    writeFileSync(join(deltaDir, "_delta_log", "00000000000000000000.json"), "{}");
+    const deltaDet = detectFolderDataset(deltaDir);
+    assert.equal(deltaDet?.kind, "delta");
+    assert.equal(formatFolderDatasetBadge(deltaDet).badgeLabel, "Delta Lake");
+    assert.equal(createDuckDBSourceAdapter(deltaDir).kind, "folder-dataset");
+
+    // 2a. Iceberg with version-hint.text
+    const iceHintDir = join(root, "ice_hint");
+    mkdirSync(join(iceHintDir, "metadata"), { recursive: true });
+    writeFileSync(join(iceHintDir, "metadata", "version-hint.text"), "2");
+    writeFileSync(join(iceHintDir, "metadata", "v2.metadata.json"), "{}");
+    const iceHintDet = detectFolderDataset(iceHintDir);
+    assert.equal(iceHintDet?.kind, "iceberg");
+    assert.equal(iceHintDet?.scanTarget, iceHintDir);
+    assert.equal(iceHintDet?.allowMovedPaths, true);
+    assert.equal(formatFolderDatasetBadge(iceHintDet).badgeLabel, "Iceberg");
+
+    // 2b. Iceberg without version-hint.text picks highest version metadata.json
+    const iceJsonDir = join(root, "ice_json");
+    mkdirSync(join(iceJsonDir, "metadata"), { recursive: true });
+    writeFileSync(join(iceJsonDir, "metadata", "v1.metadata.json"), "{}");
+    writeFileSync(join(iceJsonDir, "metadata", "v10.metadata.json"), "{}");
+    writeFileSync(join(iceJsonDir, "metadata", "v2.metadata.json"), "{}");
+    const iceJsonDet = detectFolderDataset(iceJsonDir);
+    assert.equal(iceJsonDet?.kind, "iceberg");
+    assert.equal(
+      iceJsonDet?.scanTarget,
+      join(iceJsonDir, "metadata", "v10.metadata.json")
+    );
+    assert.equal(iceJsonDet?.allowMovedPaths, false);
+
+    // 3a. Single Lance dataset
+    const lanceDir = join(root, "vecs.lance");
+    mkdirSync(join(lanceDir, "_versions"), { recursive: true });
+    mkdirSync(join(lanceDir, "data"), { recursive: true });
+    const lanceDet = detectFolderDataset(lanceDir);
+    assert.equal(lanceDet?.kind, "lance");
+    assert.equal(formatFolderDatasetBadge(lanceDet).badgeLabel, "Lance");
+
+    // 3b. Lance catalog directory
+    const lanceCatDir = join(root, "lance_cat");
+    mkdirSync(join(lanceCatDir, "docs.lance", "_versions"), { recursive: true });
+    mkdirSync(join(lanceCatDir, "docs.lance", "data"), { recursive: true });
+    mkdirSync(join(lanceCatDir, "users.lance", "_versions"), { recursive: true });
+    mkdirSync(join(lanceCatDir, "users.lance", "data"), { recursive: true });
+    const lanceCatDet = detectFolderDataset(lanceCatDir);
+    assert.equal(lanceCatDet?.kind, "lance-catalog");
+    assert.deepEqual(
+      lanceCatDet?.datasets.map((d) => d.tableName),
+      ["docs", "users"]
+    );
+
+    // 4. Hive-partitioned Parquet
+    const hiveDir = join(root, "hive_ds");
+    mkdirSync(join(hiveDir, "year=2024", "region=eu"), { recursive: true });
+    mkdirSync(join(hiveDir, "year=2025", "region=us"), { recursive: true });
+    writeFileSync(join(hiveDir, "year=2024", "region=eu", "a.parquet"), "x");
+    writeFileSync(join(hiveDir, "year=2025", "region=us", "b.parquet"), "y");
+    const hiveDet = detectFolderDataset(hiveDir);
+    assert.equal(hiveDet?.kind, "hive-parquet");
+    assert.deepEqual(hiveDet?.partitionKeys, ["year"]);
+    assert.equal(hiveDet?.parquetFiles.length, 2);
+    assert.equal(formatFolderDatasetBadge(hiveDet).badgeLabel, "Hive Parquet");
+
+    // 5a. Sharded Parquet
+    const shardedDir = join(root, "sharded_ds");
+    mkdirSync(shardedDir, { recursive: true });
+    writeFileSync(join(shardedDir, "part-0000.parquet"), "a");
+    writeFileSync(join(shardedDir, "part-0001.parquet"), "b");
+    const shardedDet = detectFolderDataset(shardedDir);
+    assert.equal(shardedDet?.kind, "sharded-parquet");
+    assert.equal(shardedDet?.parquetFiles.length, 2);
+
+    // 5b. QPX + heterogeneous multi-file folder
+    const qpxDir = join(root, "qpx_ds");
+    mkdirSync(qpxDir, { recursive: true });
+    writeFileSync(join(qpxDir, "PXD012345.psm.parquet"), "a");
+    writeFileSync(join(qpxDir, "PXD012345.feature.parquet"), "b");
+    writeFileSync(join(qpxDir, "sdrf.csv"), "a,b\n1,2\n");
+    writeFileSync(join(qpxDir, "datapackage.json"), "{}");
+    const qpxDet = detectFolderDataset(qpxDir);
+    assert.equal(qpxDet?.kind, "multi-file");
+    assert.equal(qpxDet?.strippedPrefix, "PXD012345");
+    assert.deepEqual(
+      qpxDet?.entries.map((e) => e.tableName),
+      ["feature", "psm", "sdrf", "datapackage"]
+    );
+
+    // 6. Empty folder returns null
+    const emptyDir = join(root, "empty_dir");
+    mkdirSync(emptyDir, { recursive: true });
+    assert.equal(detectFolderDataset(emptyDir), null);
+
+    // Custom editor resolver returns undefined for a directory even if named *.parquet
+    const dirNamedParquet = join(root, "folder.parquet");
+    mkdirSync(dirNamedParquet, { recursive: true });
+    assert.equal(
+      resolveCustomEditorViewType(Uri.file(dirNamedParquet)),
+      undefined
     );
   });
 });

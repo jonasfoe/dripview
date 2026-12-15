@@ -50,6 +50,7 @@ Forked from [caioricciuti/vs-duckdb-viewer](https://github.com/caioricciuti/vs-d
 ## Features
 
 - **Broad format support** — Open Parquet, Vortex, Arrow/Feather, DuckDB, SQLite, Excel (`.xlsx`), `.mzpeak`/`.tacozip` containers (plus opt-in `.zip`), and plain or `.gz`/`.zst` CSV, TSV, and JSON/JSONL.
+- **Folder datasets** — Right-click any folder (**DripView: Open Folder as Dataset**) to inspect Delta Lake, Iceberg (with snapshot switching), Lance, Hive-partitioned/sharded Parquet, and multi-file QPX directories.
 - **Plain-text friendly** — Binary and compressed formats open automatically; plain CSV, TSV, and JSON stay in your text editor with DripView available via **Open With…**.
 - **Fast & non-blocking** — Shares a single DuckDB engine across tabs, opens deep-links in native preview tabs, and idle-closes DB handles so open tabs never lock files.
 - **Schema sidebar** — Browse schemas, tables, columns, and types with live filtering and lazy row counts; click any column to highlight and center it in the grid.
@@ -60,7 +61,7 @@ Forked from [caioricciuti/vs-duckdb-viewer](https://github.com/caioricciuti/vs-d
 - **Safe browsing, copy & export** — Paginated host-side browsing with cell truncation on large values, spreadsheet-ready TSV range copy, and CSV/Parquet/JSON file export.
 - **Databases, DripGrep & `/dripview` AI** — Attach files or live MySQL/PostgreSQL databases (via DripDB) for cross-source joins, trace cells in DripGrep, and query with `/dripview` in VS Code Chat.
 
-> **Note on DuckDB extensions:** Vortex (`.vortex`), Arrow/Feather (`nanoarrow`), SQLite, Excel (`.xlsx`), and `.mzpeak`/`.tacozip`/`.zip` (`zipfs`) load their DuckDB extension lazily on first open (requires internet access once to download and cache locally).
+> **Note on DuckDB extensions:** Vortex (`.vortex`), Arrow/Feather (`nanoarrow`), SQLite, Excel (`.xlsx`), `.mzpeak`/`.tacozip`/`.zip` (`zipfs`), and Delta/Iceberg/Lance folder datasets load their DuckDB extension lazily on first open (requires internet access once to download and cache locally).
 
 ## Install
 

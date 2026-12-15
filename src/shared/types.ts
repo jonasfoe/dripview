@@ -1480,7 +1480,8 @@ export type ExtensionMessage =
   | { type: "searchInDripGrep"; column: string; value?: string }
   | { type: "searchColumnInDripGrep"; column: string }
   | { type: "getColumnSummary"; column: string; resultId?: number }
-  | { type: "switchEngine"; target: "duckdb" | "native" };
+  | { type: "switchEngine"; target: "duckdb" | "native" }
+  | { type: "selectDatasetSnapshot"; snapshotId: string | null };
 
 export interface QueryResultMsg {
   type: "queryResult";
@@ -1622,6 +1623,21 @@ export interface EngineStateMsg {
   fallbackReason?: string;
 }
 
+export interface DatasetSnapshotInfo {
+  snapshotId: string;
+  sequenceNumber: number;
+  timestampMs: number;
+}
+
+export interface DatasetStateMsg {
+  type: "datasetState";
+  datasetKind: string;
+  badgeLabel: string;
+  badgeTooltip: string;
+  snapshots?: DatasetSnapshotInfo[];
+  activeSnapshotId?: string | null;
+}
+
 export type WebviewIncomingMessage =
   | QueryResultMsg
   | TableCountUpdatedMsg
@@ -1639,4 +1655,5 @@ export type WebviewIncomingMessage =
   | CapabilitiesMsg
   | SettingsUpdatedMsg
   | ColumnSummaryMsg
-  | EngineStateMsg;
+  | EngineStateMsg
+  | DatasetStateMsg;

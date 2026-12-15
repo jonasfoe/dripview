@@ -1909,4 +1909,55 @@ describe("DripViewSession host behavior and single-source-of-truth", () => {
       env.mockState.noticePromptCount = saved.noticePromptCount;
     }
   });
+
+  it("opens folder datasets in DripViewSession and emits datasetState", async () => {
+    const { DripViewSession } = env.exports.ai;
+    const hiveDir = join(sessionDir, "session-hive-ds");
+    mkdirSync(join(hiveDir, "region=eu"), { recursive: true });
+    mkdirSync(join(hiveDir, "region=us"), { recursive: true });
+
+    {
+      const inst = await DuckDBInstance.create();
+      const conn = await inst.connect();
+      try {
+        await conn.run(
+          `COPY (SELECT 1 AS id, 'Berlin' AS city) TO '${join(hiveDir, "region=eu", "a.parquet").replace(/'/g, "''")}' (FORMAT PARQUET)`
+        );
+        await conn.run(
+          `COPY (SELECT 2 AS id, 'Austin' AS city) TO '${join(hiveDir, "region=us", "b.parquet").replace(/'/g, "''")}' (FORMAT PARQUET)`
+        );
+      } finally {
+        conn.disconnectSync();
+        inst.closeSync();
+      }
+    }
+
+    const mockContext = createMockContext(env.mockVscode);
+    const { webview, postedMessages, dispatch } = createMockWebview();
+    const session = new DripViewSession(
+      mockContext,
+      webview,
+      env.mockVscode.Uri.file(hiveDir)
+    );
+    try {
+      await session.initialize();
+      await dispatch({ type: "ready" });
+
+      const dsMsg = postedMessages.find((m) => m.type === "datasetState");
+      assert.ok(dsMsg, "Expected datasetState message for folder dataset");
+      assert.equal(dsMsg.datasetKind, "hive-parquet");
+      assert.equal(dsMsg.badgeLabel, "Hive Parquet");
+
+      const schemaMsg = postedMessages.find((m) => m.type === "schemaLoaded");
+      assert.equal(schemaMsg?.schema.tables[0]?.name, "data");
+      assert.equal(schemaMsg?.schema.tables[0]?.rowCount, 2);
+
+      const queryMsg = postedMessages.find((m) => m.type === "queryResult");
+      assert.ok(queryMsg, "Expected initial queryResult for folder dataset");
+      assert.equal(queryMsg.totalRows, 2);
+      assert.ok(queryMsg.columns.some((c) => c.name === "region"));
+    } finally {
+      session.dispose();
+    }
+  });
 });

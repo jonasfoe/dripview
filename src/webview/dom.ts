@@ -16,6 +16,8 @@ export interface WebviewElements {
   exportJsonBtn: HTMLButtonElement;
   refreshBtn: HTMLElement;
   statusBar: HTMLElement;
+  datasetBadge: HTMLElement;
+  snapshotSelect: HTMLSelectElement;
   engineModeBtn: HTMLButtonElement;
   emptyState: HTMLElement;
   gridWrapper: HTMLElement;
@@ -89,6 +91,8 @@ export function getElements(): WebviewElements {
     exportJsonBtn: $("export-json-btn") as HTMLButtonElement,
     refreshBtn: $("refresh-btn"),
     statusBar: $("status-bar"),
+    datasetBadge: $("dataset-badge"),
+    snapshotSelect: $("snapshot-select") as HTMLSelectElement,
     engineModeBtn: $("engine-mode-btn") as HTMLButtonElement,
     emptyState: $("empty-state"),
     gridWrapper: $("grid-wrapper"),

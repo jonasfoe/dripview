@@ -1737,6 +1737,35 @@ body.vscode-high-contrast-light .btn-ai {
   opacity: 0.85;
 }
 
+.dataset-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(55, 148, 255, 0.38);
+  background: rgba(55, 148, 255, 0.12);
+  color: var(--vscode-textLink-foreground, var(--vscode-foreground));
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.3;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.snapshot-select {
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 999px;
+  border: 1px solid var(--vscode-dropdown-border, var(--vscode-panel-border));
+  background: var(--vscode-dropdown-background, transparent);
+  color: var(--vscode-dropdown-foreground, var(--vscode-foreground));
+  font-size: 11px;
+  font-family: inherit;
+  cursor: pointer;
+  flex-shrink: 0;
+  max-width: 240px;
+}
+
 /* ─── Chart Panel ─── */
 
 .chart-panel {

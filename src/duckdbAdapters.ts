@@ -1,5 +1,6 @@
 import * as fs from "fs";
 import * as path from "path";
+import { pathToFileURL } from "url";
 import { DuckDBInstance, type DuckDBConnection } from "@duckdb/node-api";
 import type { RemoteConnectionParams } from "./dataProvider";
 import {
@@ -36,13 +37,25 @@ import {
   queryRemoteSchemaTables,
   type SchemaQueryContext,
 } from "./duckdbSchema";
-import type { DeepLinkTarget, SchemaTable } from "./shared/types";
+import type {
+  DatasetSnapshotInfo,
+  DatasetStateMsg,
+  DeepLinkTarget,
+  SchemaTable,
+} from "./shared/types";
+import {
+  detectFolderDataset,
+  formatFolderDatasetBadge,
+  isDirectoryPath,
+  type DetectedFolderDataset,
+} from "./folderDataset";
 import { readXlsxSheetMetadata } from "./xlsxSheets";
 
 export type DuckDBSourceKind =
   | "single-file"
   | "xlsx"
   | "zip-container"
+  | "folder-dataset"
   | "sqlite"
   | "duckdb"
   | "remote";
@@ -77,6 +90,12 @@ export interface DuckDBSourceAdapter {
     target: Pick<DeepLinkTarget, "table" | "archivePath">,
     tableNames: readonly string[]
   ): string | undefined;
+  getDatasetState?(): Omit<DatasetStateMsg, "type"> | undefined;
+  selectDatasetSnapshot?(
+    conn: DuckDBConnection,
+    snapshotId: string | null,
+    ctx: AdapterContext
+  ): Promise<void>;
   onBeforeCloseConnection?(conn: DuckDBConnection): Promise<void> | void;
   onCloseHandles?(): void;
   onReconnect?(): void;
@@ -493,6 +512,365 @@ export class ZipContainerAdapter implements DuckDBSourceAdapter {
   }
 }
 
+export class FolderDatasetAdapter implements DuckDBSourceAdapter {
+  readonly kind = "folder-dataset" as const;
+  readonly isInMemoryDataSource = true;
+  private isShared = false;
+  private detected: DetectedFolderDataset | null = null;
+  private orderedTables: string[] = [];
+  private snapshots: DatasetSnapshotInfo[] = [];
+  private activeSnapshotId: string | null = null;
+
+  constructor(private readonly dirPath: string) {}
+
+  holdsFileLock(): boolean {
+    return false;
+  }
+
+  private viewScope(): string {
+    return this.isShared ? "TEMP VIEW" : "VIEW";
+  }
+
+  private async mountIcebergView(
+    conn: DuckDBConnection,
+    detected: Extract<DetectedFolderDataset, { kind: "iceberg" }>,
+    snapshotId: string | null
+  ): Promise<void> {
+    if (snapshotId !== null && !/^-?\d+$/.test(snapshotId)) {
+      throw new Error(`Invalid Iceberg snapshot ID '${snapshotId}'.`);
+    }
+    const args = [`'${escapeSqlLiteral(detected.scanTarget)}'`];
+    if (detected.allowMovedPaths) {
+      args.push("allow_moved_paths = true");
+    }
+    if (snapshotId !== null) {
+      args.push(`snapshot_from_id = ${snapshotId}`);
+    }
+    await conn.run(
+      `CREATE OR REPLACE ${this.viewScope()} data AS SELECT * FROM iceberg_scan(${args.join(", ")})`
+    );
+  }
+
+  async open(ctx: AdapterContext): Promise<AdapterOpenResult> {
+    this.isShared = ctx.useSharedInstance !== false;
+    const detected = detectFolderDataset(this.dirPath);
+    if (!detected) {
+      throw new Error(
+        `No supported dataset (Delta Lake, Iceberg, Lance, Hive/sharded Parquet, or tabular files) found in folder '${path.basename(this.dirPath)}'.`
+      );
+    }
+    this.detected = detected;
+    this.orderedTables = [];
+    this.snapshots = [];
+
+    const base = await openBaseConnection(this.isShared);
+    try {
+      const { connection } = base;
+      const scope = this.viewScope();
+
+      switch (detected.kind) {
+        case "delta": {
+          await ensureDuckDBExtension(connection, ctx.loadedExtensions, "delta");
+          const escapedDir = escapeSqlLiteral(detected.dirPath);
+          try {
+            await connection.run(
+              `CREATE OR REPLACE ${scope} data AS SELECT * FROM delta_scan('${escapedDir}')`
+            );
+          } catch {
+            const fileUrl = escapeSqlLiteral(
+              pathToFileURL(detected.dirPath).href
+            );
+            await connection.run(
+              `CREATE OR REPLACE ${scope} data AS SELECT * FROM delta_scan('${fileUrl}')`
+            );
+          }
+          this.orderedTables = ["data"];
+          break;
+        }
+
+        case "iceberg": {
+          await ensureDuckDBExtension(
+            connection,
+            ctx.loadedExtensions,
+            "iceberg"
+          );
+          await this.mountIcebergView(
+            connection,
+            detected,
+            this.activeSnapshotId
+          );
+          this.orderedTables = ["data"];
+          try {
+            const snapReader = await connection.runAndReadAll(
+              `SELECT sequence_number, snapshot_id, timestamp_ms FROM iceberg_snapshots('${escapeSqlLiteral(detected.scanTarget)}') ORDER BY sequence_number DESC`
+            );
+            for (const row of snapReader.getRows()) {
+              const rawId = row[1];
+              if (rawId === null || rawId === undefined) continue;
+              const tsRaw = row[2];
+              const timestampMs =
+                tsRaw instanceof Date ? tsRaw.getTime() : Number(tsRaw ?? 0);
+              this.snapshots.push({
+                snapshotId: String(rawId),
+                sequenceNumber: Number(row[0] ?? 0),
+                timestampMs: Number.isFinite(timestampMs) ? timestampMs : 0,
+              });
+            }
+          } catch {
+            /* iceberg_snapshots is best-effort for snapshot picker UI */
+          }
+          break;
+        }
+
+        case "lance": {
+          await ensureDuckDBExtension(connection, ctx.loadedExtensions, "lance");
+          const escapedDir = escapeSqlLiteral(detected.dirPath);
+          await connection.run(
+            `CREATE OR REPLACE ${scope} data AS SELECT * FROM '${escapedDir}'`
+          );
+          this.orderedTables = ["data"];
+          break;
+        }
+
+        case "lance-catalog": {
+          await ensureDuckDBExtension(connection, ctx.loadedExtensions, "lance");
+          let createdCount = 0;
+          for (const ds of detected.datasets) {
+            try {
+              await connection.run(
+                `CREATE OR REPLACE ${scope} ${quoteIdent(ds.tableName)} AS SELECT * FROM '${escapeSqlLiteral(ds.dirPath)}'`
+              );
+              this.orderedTables.push(ds.tableName);
+              createdCount++;
+            } catch (err: unknown) {
+              const msg = err instanceof Error ? err.message : String(err);
+              console.warn(
+                `[DripView] Skipping unreadable Lance dataset '${ds.dirPath}': ${msg}`
+              );
+            }
+          }
+          if (createdCount === 0) {
+            throw new Error(
+              `No readable Lance datasets found in '${path.basename(this.dirPath)}'.`
+            );
+          }
+          break;
+        }
+
+        case "hive-parquet": {
+          const escapedGlob = escapeSqlLiteral(detected.globPattern);
+          await connection.run(
+            `CREATE OR REPLACE ${scope} data AS SELECT * FROM read_parquet('${escapedGlob}', hive_partitioning = true, union_by_name = true)`
+          );
+          this.orderedTables = ["data"];
+          if (
+            detected.parquetFiles.length > 0 &&
+            detected.parquetFiles.length <= 200
+          ) {
+            try {
+              const fileList = detected.parquetFiles
+                .map((f) => `'${escapeSqlLiteral(f)}'`)
+                .join(", ");
+              const metaReader = await connection.runAndReadAll(
+                `SELECT SUM(num_rows)::BIGINT FROM parquet_file_metadata([${fileList}])`
+              );
+              const count = Number(metaReader.getRows()[0]?.[0]);
+              if (Number.isFinite(count) && count >= 0) {
+                ctx.schemaCtx.tableRowCountCache.set("data", {
+                  count,
+                  estimated: false,
+                });
+              }
+            } catch {
+              /* fallback to lazy counting if metadata sum fails */
+            }
+          }
+          break;
+        }
+
+        case "sharded-parquet": {
+          const fileList = detected.parquetFiles
+            .map((f) => `'${escapeSqlLiteral(f)}'`)
+            .join(", ");
+          await connection.run(
+            `CREATE OR REPLACE ${scope} data AS SELECT * FROM read_parquet([${fileList}], union_by_name = true)`
+          );
+          this.orderedTables = ["data"];
+          if (detected.parquetFiles.length <= 200) {
+            try {
+              const metaReader = await connection.runAndReadAll(
+                `SELECT SUM(num_rows)::BIGINT FROM parquet_file_metadata([${fileList}])`
+              );
+              const count = Number(metaReader.getRows()[0]?.[0]);
+              if (Number.isFinite(count) && count >= 0) {
+                ctx.schemaCtx.tableRowCountCache.set("data", {
+                  count,
+                  estimated: false,
+                });
+              }
+            } catch {
+              /* fallback to lazy counting */
+            }
+          }
+          break;
+        }
+
+        case "multi-file": {
+          const parquetPaths: string[] = [];
+          const parquetPathToTable = new Map<string, string>();
+          const smallNonParquetTables: string[] = [];
+          let createdCount = 0;
+
+          for (const entry of detected.entries) {
+            try {
+              if (entry.requiredExtension) {
+                await ensureDuckDBExtension(
+                  connection,
+                  ctx.loadedExtensions,
+                  entry.requiredExtension
+                );
+              }
+              const escaped = escapeSqlLiteral(entry.filePath);
+              await connection.run(
+                `CREATE OR REPLACE ${scope} ${quoteIdent(entry.tableName)} AS SELECT * FROM ${entry.readerFn}('${escaped}')`
+              );
+              this.orderedTables.push(entry.tableName);
+              createdCount++;
+              if (entry.formatId === "parquet") {
+                parquetPaths.push(entry.filePath);
+                parquetPathToTable.set(
+                  entry.filePath.replace(/\\/g, "/").toLowerCase(),
+                  entry.tableName
+                );
+              } else if (entry.sizeBytes <= SMALL_CONTAINER_MEMBER_BYTES) {
+                smallNonParquetTables.push(entry.tableName);
+              }
+            } catch (err: unknown) {
+              const msg = err instanceof Error ? err.message : String(err);
+              console.warn(
+                `[DripView] Skipping unreadable dataset file '${entry.relPath}': ${msg}`
+              );
+            }
+          }
+
+          if (createdCount === 0) {
+            throw new Error(
+              `No readable data files found in '${path.basename(this.dirPath)}'.`
+            );
+          }
+
+          if (parquetPaths.length > 0 && parquetPaths.length <= 200) {
+            try {
+              const fileList = parquetPaths
+                .map((f) => `'${escapeSqlLiteral(f)}'`)
+                .join(", ");
+              const metaReader = await connection.runAndReadAll(
+                `SELECT file_name, num_rows FROM parquet_file_metadata([${fileList}])`
+              );
+              for (const row of metaReader.getRows()) {
+                const rawName = typeof row[0] === "string" ? row[0] : "";
+                const normName = rawName.replace(/\\/g, "/").toLowerCase();
+                const tableName = parquetPathToTable.get(normName);
+                const count = Number(row[1]);
+                if (tableName && Number.isFinite(count) && count >= 0) {
+                  ctx.schemaCtx.tableRowCountCache.set(tableName, {
+                    count,
+                    estimated: false,
+                  });
+                }
+              }
+            } catch {
+              /* fallback to lazy counting */
+            }
+          }
+
+          for (const tableName of smallNonParquetTables) {
+            try {
+              const countReader = await connection.runAndReadAll(
+                `SELECT COUNT(*)::BIGINT FROM ${quoteIdent(tableName)}`
+              );
+              const count = Number(countReader.getRows()[0]?.[0]);
+              if (Number.isFinite(count) && count >= 0) {
+                ctx.schemaCtx.tableRowCountCache.set(tableName, {
+                  count,
+                  estimated: false,
+                });
+              }
+            } catch {
+              /* ignore count failure on optional text files */
+            }
+          }
+          break;
+        }
+      }
+
+      return base;
+    } catch (err) {
+      closeBaseConnectionOnError(base);
+      throw err;
+    }
+  }
+
+  getDatasetState(): Omit<DatasetStateMsg, "type"> | undefined {
+    if (!this.detected) return undefined;
+    const { badgeLabel, badgeTooltip } = formatFolderDatasetBadge(this.detected);
+    return {
+      datasetKind: this.detected.kind,
+      badgeLabel,
+      badgeTooltip,
+      ...(this.detected.kind === "iceberg"
+        ? {
+            snapshots: this.snapshots,
+            activeSnapshotId: this.activeSnapshotId,
+          }
+        : {}),
+    };
+  }
+
+  async selectDatasetSnapshot(
+    conn: DuckDBConnection,
+    snapshotId: string | null,
+    ctx: AdapterContext
+  ): Promise<void> {
+    if (this.detected?.kind !== "iceberg") {
+      return;
+    }
+    await this.mountIcebergView(conn, this.detected, snapshotId);
+    this.activeSnapshotId = snapshotId;
+    ctx.schemaCtx.tableRowCountCache.clear();
+  }
+
+  async listSchema(
+    conn: DuckDBConnection,
+    lazyCounts: boolean,
+    ctx: AdapterContext,
+    estLookup?: { currentDb: string; estimates: Map<string, number> }
+  ): Promise<SchemaTable[]> {
+    const primary = await queryPrimarySchemaTables(
+      conn,
+      lazyCounts,
+      ctx.schemaCtx,
+      estLookup,
+      {
+        useTempCatalog: this.isShared,
+        excludeTempNames: ctx.excludeTempNames,
+      }
+    );
+    if (this.orderedTables.length > 0) {
+      const allowed = new Set(this.orderedTables);
+      const order = new Map(this.orderedTables.map((name, idx) => [name, idx]));
+      const filtered = primary.filter((t) => allowed.has(t.name));
+      filtered.sort(
+        (a, b) =>
+          (order.get(a.name) ?? Number.MAX_SAFE_INTEGER) -
+          (order.get(b.name) ?? Number.MAX_SAFE_INTEGER)
+      );
+      return filtered;
+    }
+    return primary;
+  }
+}
+
 export class SqliteAdapter implements DuckDBSourceAdapter {
   readonly kind = "sqlite" as const;
   readonly isInMemoryDataSource = false;
@@ -761,6 +1139,9 @@ export function createDuckDBSourceAdapter(
 ): DuckDBSourceAdapter {
   if (remoteParams) {
     return new RemoteDbAdapter(remoteParams, refreshRemoteParams);
+  }
+  if (isDirectoryPath(filePath)) {
+    return new FolderDatasetAdapter(filePath);
   }
   if (isXlsxFile(filePath)) {
     return new XlsxAdapter(filePath);

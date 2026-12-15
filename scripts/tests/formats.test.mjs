@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { copyFileSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, before, describe, it } from "node:test";
@@ -1041,6 +1041,141 @@ describe("DripView format engines and DuckDBProvider", () => {
       assert.equal(row[10], '{"d":"-infinity","ts":"infinity"}');
     } finally {
       provider.dispose();
+    }
+  });
+
+  it("opens Hive-partitioned, sharded Parquet, and QPX/multi-file folders as datasets", async () => {
+    const { DuckDBProvider } = env.exports;
+    const baseDir = join(env.workDir, "folder-formats");
+
+    // 1. Hive-partitioned Parquet
+    const hiveDir = join(baseDir, "hive_sales");
+    mkdirSync(join(hiveDir, "year=2024"), { recursive: true });
+    mkdirSync(join(hiveDir, "year=2025"), { recursive: true });
+
+    // 2. Sharded Parquet
+    const shardDir = join(baseDir, "sharded_events");
+    mkdirSync(shardDir, { recursive: true });
+
+    // 3. QPX / multi-file folder
+    const qpxDir = join(baseDir, "qpx_study");
+    mkdirSync(qpxDir, { recursive: true });
+
+    {
+      const inst = await DuckDBInstance.create();
+      const conn = await inst.connect();
+      try {
+        await conn.run(
+          `COPY (SELECT 1 AS order_id, 100.0 AS amount) TO '${join(hiveDir, "year=2024", "p1.parquet").replace(/'/g, "''")}' (FORMAT PARQUET)`
+        );
+        await conn.run(
+          `COPY (SELECT 2 AS order_id, 250.0 AS amount UNION ALL SELECT 3, 300.0) TO '${join(hiveDir, "year=2025", "p2.parquet").replace(/'/g, "''")}' (FORMAT PARQUET)`
+        );
+
+        await conn.run(
+          `COPY (SELECT 10 AS id, 'boot' AS ev) TO '${join(shardDir, "part-0000.parquet").replace(/'/g, "''")}' (FORMAT PARQUET)`
+        );
+        await conn.run(
+          `COPY (SELECT 11 AS id, 'ready' AS ev UNION ALL SELECT 12, 'done') TO '${join(shardDir, "part-0001.parquet").replace(/'/g, "''")}' (FORMAT PARQUET)`
+        );
+
+        await conn.run(
+          `COPY (SELECT 1 AS sample_id, 'PEPTIDE_A' AS seq UNION ALL SELECT 2, 'PEPTIDE_B') TO '${join(qpxDir, "PXD999.psm.parquet").replace(/'/g, "''")}' (FORMAT PARQUET)`
+        );
+        await conn.run(
+          `COPY (SELECT 1 AS sample_id, 42.5 AS intensity) TO '${join(qpxDir, "PXD999.feature.parquet").replace(/'/g, "''")}' (FORMAT PARQUET)`
+        );
+      } finally {
+        conn.disconnectSync();
+        inst.closeSync();
+      }
+    }
+    writeFileSync(
+      join(qpxDir, "sdrf.csv"),
+      "sample_id,tissue\n1,liver\n2,brain\n",
+      "utf8"
+    );
+    writeFileSync(
+      join(qpxDir, "datapackage.json"),
+      JSON.stringify({ name: "pxd999" }),
+      "utf8"
+    );
+
+    // Verify Hive-partitioned Parquet
+    const hiveProvider = new DuckDBProvider(hiveDir);
+    try {
+      await hiveProvider.connect();
+      const schema = await hiveProvider.getSchema({ lazyCounts: true });
+      assert.deepEqual(
+        schema.tables.map((t) => t.name),
+        ["data"]
+      );
+      assert.equal(schema.tables[0].rowCount, 3);
+      assert.equal(Boolean(schema.tables[0].rowCountEstimated), false);
+      assert.ok(schema.tables[0].columns.some((c) => c.name === "year"));
+
+      const page = await hiveProvider.getTableData("data", 0, "order_id", "ASC");
+      assert.equal(page.totalRows, 3);
+      assert.equal(page.rows[0][0], 1);
+      assert.equal(String(page.rows[0][2]), "2024");
+      assert.equal(String(page.rows[2][2]), "2025");
+    } finally {
+      hiveProvider.dispose();
+    }
+
+    // Verify Sharded Parquet
+    const shardProvider = new DuckDBProvider(shardDir);
+    try {
+      await shardProvider.connect();
+      const schema = await shardProvider.getSchema({ lazyCounts: true });
+      assert.equal(schema.tables.length, 1);
+      assert.equal(schema.tables[0].name, "data");
+      assert.equal(schema.tables[0].rowCount, 3);
+      assert.equal(Boolean(schema.tables[0].rowCountEstimated), false);
+      const page = await shardProvider.getTableData("data", 0, "id", "ASC");
+      assert.deepEqual(
+        page.rows.map((r) => r[0]),
+        [10, 11, 12]
+      );
+    } finally {
+      shardProvider.dispose();
+    }
+
+    // Verify QPX / multi-file folder + cross-table JOIN
+    const qpxProvider = new DuckDBProvider(qpxDir);
+    try {
+      await qpxProvider.connect();
+      const schema = await qpxProvider.getSchema({ lazyCounts: true });
+      assert.deepEqual(
+        schema.tables.map((t) => t.name),
+        ["feature", "psm", "sdrf", "datapackage"]
+      );
+      assert.equal(schema.tables[0].rowCount, 1);
+      assert.equal(Boolean(schema.tables[0].rowCountEstimated), false);
+      assert.equal(schema.tables[1].rowCount, 2);
+      assert.equal(Boolean(schema.tables[1].rowCountEstimated), false);
+      assert.equal(schema.tables[2].rowCount, 2);
+      assert.equal(schema.tables[3].rowCount, 1);
+
+      const joined = await qpxProvider.runQuery(
+        'SELECT p.seq, f.intensity, s.tissue FROM "psm" p JOIN "feature" f USING (sample_id) JOIN "sdrf" s USING (sample_id)'
+      );
+      assert.deepEqual(joined.rows, [["PEPTIDE_A", 42.5, "liver"]]);
+    } finally {
+      qpxProvider.dispose();
+    }
+
+    // Empty folder surfaces clear error
+    const emptyDir = join(baseDir, "empty_folder");
+    mkdirSync(emptyDir, { recursive: true });
+    const emptyProvider = new DuckDBProvider(emptyDir);
+    try {
+      await assert.rejects(
+        () => emptyProvider.connect(),
+        /No supported dataset/
+      );
+    } finally {
+      emptyProvider.dispose();
     }
   });
 });

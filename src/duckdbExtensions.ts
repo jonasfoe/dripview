@@ -123,6 +123,9 @@ export type DuckDBExtensionName =
   | "sqlite"
   | "excel"
   | "zipfs"
+  | "delta"
+  | "iceberg"
+  | "lance"
   | "mysql"
   | "postgres";
 
@@ -154,6 +157,21 @@ const EXTENSION_SPECS: Record<
     installSql: "INSTALL zipfs FROM community",
     errorPrefix:
       "Failed to load DuckDB 'zipfs' extension for .mzpeak, .tacozip, and .zip container files (first open requires internet access to download it)",
+  },
+  delta: {
+    installSql: "INSTALL delta",
+    errorPrefix:
+      "Failed to load DuckDB 'delta' extension for Delta Lake folders (first open requires internet access to download it)",
+  },
+  iceberg: {
+    installSql: "INSTALL iceberg",
+    errorPrefix:
+      "Failed to load DuckDB 'iceberg' extension for Apache Iceberg folders (first open requires internet access to download it)",
+  },
+  lance: {
+    installSql: "INSTALL lance",
+    errorPrefix:
+      "Failed to load DuckDB 'lance' extension for Lance datasets (first open requires internet access to download it)",
   },
   mysql: {
     installSql: "INSTALL mysql",

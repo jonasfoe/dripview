@@ -61,11 +61,18 @@ import {
   type XlsxSheetMeta,
 } from "./xlsxSheets";
 import {
+  detectFolderDataset,
+  formatFolderDatasetBadge,
+  isDirectoryPath,
+  isShardedParquetSet,
+} from "./folderDataset";
+import {
   MAX_QUERY_ROWS,
   PAGE_SIZE,
   buildWhereClauseSql,
   type ColumnFilter,
   type ColumnInfo,
+  type DatasetStateMsg,
   type DeepLinkTarget,
   type SchemaInfo,
   type SchemaTable,
@@ -80,8 +87,12 @@ export {
   closeSharedDuckDBInstance,
   countXmlWorksheetRows,
   createDuckDBSourceAdapter,
+  detectFolderDataset,
   findSingleFileFormatSpec,
+  formatFolderDatasetBadge,
+  isDirectoryPath,
   isMzPeakFile,
+  isShardedParquetSet,
   isTacoZipFile,
   isZipContainerFile,
   isZipContainerMemberSupported,
@@ -251,6 +262,20 @@ export class DuckDBProvider implements IDataProvider {
       return this.adapter.resolveDeepLinkTable(target, tableNames);
     }
     return target.table;
+  }
+
+  getDatasetState(): Omit<DatasetStateMsg, "type"> | undefined {
+    return this.adapter.getDatasetState?.();
+  }
+
+  async selectDatasetSnapshot(snapshotId: string | null): Promise<void> {
+    if (!this.adapter.selectDatasetSnapshot) {
+      return;
+    }
+    await this.withConnection(async (conn) => {
+      const ctx = this.adapterContext();
+      await this.adapter.selectDatasetSnapshot!(conn, snapshotId, ctx);
+    });
   }
 
   async countTableRows(table: string): Promise<number> {

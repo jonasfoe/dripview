@@ -27,6 +27,7 @@ import { DripViewPanel } from "./webviewPanel";
 
 export interface DripViewApi {
   openFile(uri?: vscode.Uri | string): Promise<void>;
+  openFolder(uri?: vscode.Uri | string): Promise<void>;
   openAt(uri: vscode.Uri | string, target?: DeepLinkTarget): Promise<void>;
   receiveConnectionParams(
     requestId: string,
@@ -107,6 +108,22 @@ export function activate(context: vscode.ExtensionContext): DripViewApi {
       targetUri = files[0];
     }
     await openWithCustomEditorOrPanel(targetUri, { preview: false });
+  };
+
+  const openFolder = async (uri?: vscode.Uri | string): Promise<void> => {
+    let targetUri: vscode.Uri | undefined = uri ? normalizeUri(uri) : undefined;
+    if (!targetUri) {
+      const folders = await vscode.window.showOpenDialog({
+        canSelectFiles: false,
+        canSelectFolders: true,
+        canSelectMany: false,
+        defaultUri: vscode.workspace.workspaceFolders?.[0]?.uri,
+        openLabel: "Open Folder as Dataset",
+      });
+      if (!folders || folders.length === 0) return;
+      targetUri = folders[0];
+    }
+    await DripViewPanel.createOrShow(context, targetUri);
   };
 
   const openDatabase = async (): Promise<void> => {
@@ -250,6 +267,10 @@ export function activate(context: vscode.ExtensionContext): DripViewApi {
     "dripview.openFile",
     openFile
   );
+  const openFolderCmd = vscode.commands.registerCommand(
+    "dripview.openFolder",
+    openFolder
+  );
   const openAtCmd = vscode.commands.registerCommand("dripview.openAt", openAt);
   const openDbCmd = vscode.commands.registerCommand(
     "dripview.openDatabase",
@@ -293,6 +314,7 @@ export function activate(context: vscode.ExtensionContext): DripViewApi {
     editorProvider,
     textEditorProvider,
     openFileCmd,
+    openFolderCmd,
     openAtCmd,
     openDbCmd,
     attachDbCmd,
@@ -304,7 +326,7 @@ export function activate(context: vscode.ExtensionContext): DripViewApi {
     DripViewEditorProvider.viewType
   );
 
-  return { openFile, openAt, receiveConnectionParams };
+  return { openFile, openFolder, openAt, receiveConnectionParams };
 }
 
 export function deactivate(): void {

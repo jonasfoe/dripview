@@ -1,4 +1,5 @@
 import * as vscode from "vscode";
+import { isDirectoryPath } from "./folderDataset";
 import { sessionRegistry, uriSessionKey } from "./sessionRegistry";
 import type { DeepLinkTarget } from "./shared/types";
 import { DripViewSession } from "./viewerSession";
@@ -47,6 +48,7 @@ export function resolveCustomEditorViewType(uri: {
   if (uri.scheme !== "file") return undefined;
   const target = (uri.fsPath || uri.path || "").toLowerCase();
   if (!target) return undefined;
+  if (uri.fsPath && isDirectoryPath(uri.fsPath)) return undefined;
   if (DATA_VIEWER_SUFFIXES.some((ext) => target.endsWith(ext))) {
     return DripViewEditorProvider.viewType;
   }

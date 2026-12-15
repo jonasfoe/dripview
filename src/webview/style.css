@@ -223,6 +223,46 @@ textarea,
   line-height: 16px;
 }
 
+.table-diff-badge {
+  flex-shrink: 0;
+  border: 1px solid transparent;
+  cursor: pointer;
+  font-family: inherit;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 0 6px;
+  border-radius: 10px;
+  line-height: 16px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  transition: filter 0.1s ease, border-color 0.1s ease;
+}
+
+.table-diff-badge:hover {
+  filter: brightness(1.18);
+  border-color: currentColor;
+}
+
+.table-diff-badge.is-active {
+  border-color: var(--vscode-focusBorder, currentColor);
+  box-shadow: 0 0 0 1px var(--vscode-focusBorder, currentColor);
+}
+
+.table-diff-badge-added {
+  background: rgba(46, 160, 67, 0.22);
+  color: var(--vscode-gitDecoration-addedResourceForeground, #73c991);
+}
+
+.table-diff-badge-removed {
+  background: rgba(248, 81, 73, 0.22);
+  color: var(--vscode-gitDecoration-deletedResourceForeground, #f48771);
+}
+
+.table-diff-badge-changed {
+  background: rgba(204, 167, 0, 0.22);
+  color: var(--vscode-gitDecoration-modifiedResourceForeground, #e2c08d);
+}
+
 .tree-columns {
   list-style: none;
   padding: 0;

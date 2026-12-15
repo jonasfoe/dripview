@@ -11,6 +11,7 @@ import {
   type ColumnFilter,
   type ColumnInfo,
   type ColumnSummaryStats,
+  type DiffTableOption,
   type HighlightSearch,
   type QueryResultMsg,
   type SchemaTable,
@@ -163,6 +164,7 @@ export interface ViewerState {
     hasSnapshot: boolean;
     hasDiff: boolean;
     pageState: DiffPageState | null;
+    tables: DiffTableOption[];
   };
 }
 
@@ -240,6 +242,7 @@ export function createInitialState(): ViewerState {
       hasSnapshot: false,
       hasDiff: false,
       pageState: null,
+      tables: [],
     },
   };
 }

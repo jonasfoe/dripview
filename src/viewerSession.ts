@@ -15,18 +15,7 @@ import {
 } from "./connectionResolver";
 import { sessionRegistry } from "./sessionRegistry";
 import type { IDataProvider, IQueryResult } from "./dataProvider";
-import {
-  buildDuckDbDiffPlan,
-  computeSingleSideDuckDbDiffSummary,
-  decodeDuckDbDiffPageRows,
-  describeDuckDbRelation,
-  detectDuckDbAutoKey,
-  fetchSingleSideDuckDbDiffPage,
-  pairGitDiffTables,
-  type DuckDbDiffPlan,
-  type PairedDiffTable,
-} from "./duckdbDiff";
-import { isSqliteFile, quoteIdent, quoteTableRef } from "./duckdbFormats";
+import { quoteTableRef } from "./duckdbFormats";
 import { DuckDBProvider } from "./duckdbProvider";
 import { formatVirtualDisplayLabel } from "./gitSupport";
 import { quoteRemoteTable } from "./remoteDbProvider";
@@ -45,6 +34,11 @@ import {
   type SessionAttachHost,
 } from "./sessionAttach";
 import {
+  SessionDiffController,
+  type GitDiffSessionConfig,
+  type SessionDiffHost,
+} from "./sessionDiff";
+import {
   clampCopyRange,
   exportSqlToFile,
   formatColumnLines,
@@ -59,8 +53,6 @@ import {
   PAGE_SIZE,
   buildWhereClauseSql,
   computeColumnSummaryInMemory,
-  computeTableDiff,
-  detectInMemoryAutoKey,
   extractHighlightSearch,
   filterRowsByColumnFilters,
   formatRangeAsTsv,
@@ -68,18 +60,12 @@ import {
   normalizePageSize,
   resolveSchemaTargetMode,
   sortRowsByColumn,
-  truncateDiffCell,
   truncatePageRows,
   type ChartDataMsg,
   type ColumnFilter,
   type ColumnInfo,
   type DatasetStateMsg,
   type DeepLinkTarget,
-  type DiffColumnInfo,
-  type DiffResultMsg,
-  type DiffRow,
-  type DiffSchemaChanges,
-  type DiffSummary,
   type EngineStateMsg,
   type ExtensionMessage,
   type GitContextMsg,
@@ -87,78 +73,18 @@ import {
   type QueryResultMsg,
   type SchemaInfo,
   type SettingsUpdatedMsg,
-  type SnapshotSavedMsg,
   type SortDir,
   type SqlDialect,
   type ViewerSettings,
 } from "./shared/types";
 
-export interface GitDiffSessionConfig {
-  workingFilePath: string;
-  baseTempPath: string;
-  baseRef: string;
-  baseDisplayRef: string;
-  cleanupBase: () => void;
-  rematerializeBase?: () => Promise<void>;
-}
+export type { GitDiffSessionConfig };
 
-function isLocalDatabasePath(filePath: string): boolean {
-  const lower = filePath.toLowerCase();
-  return (
-    lower.endsWith(".duckdb") ||
-    lower.endsWith(".ddb") ||
-    lower.endsWith(".sqlite") ||
-    lower.endsWith(".sqlite3") ||
-    isSqliteFile(filePath)
-  );
-}
-
-type ActiveDiffState =
-  | {
-      mode: "memory";
-      snapCols: ColumnInfo[];
-      snapRows: unknown[][];
-      currCols: ColumnInfo[];
-      currRows: unknown[][];
-      columns: DiffColumnInfo[];
-      allRows: DiffRow[];
-      changedOnlyRows: DiffRow[];
-      summary: DiffSummary;
-      schemaChanges: DiffSchemaChanges;
-      sharedColumns: string[];
-      keyColumns: string[];
-      autoKeyColumns?: string[];
-      duplicateKeys?: boolean;
-      snapshotLabel: string;
-      currentLabel: string;
-      snapshotTruncated: boolean;
-      currentTruncated: boolean;
-      onlyChanges: boolean;
-      page: number;
-    }
-  | {
-      mode: "duckdb";
-      kind: "git" | "tables";
-      leftRel?: string;
-      rightRel?: string;
-      leftCols: ColumnInfo[];
-      rightCols: ColumnInfo[];
-      plan: DuckDbDiffPlan | null;
-      singleSide?: { side: "added" | "removed"; rel: string };
-      columns: DiffColumnInfo[];
-      summary: DiffSummary;
-      schemaChanges: DiffSchemaChanges;
-      sharedColumns: string[];
-      keyColumns: string[];
-      autoKeyColumns: string[];
-      duplicateKeys?: boolean;
-      snapshotLabel: string;
-      currentLabel: string;
-      onlyChanges: boolean;
-      page: number;
-      tables?: PairedDiffTable[];
-      activeTable?: string;
-    };
+type SessionInitState =
+  | { kind: "idle" }
+  | { kind: "initializing"; gen: number }
+  | { kind: "ready"; gen: number; schema: SchemaInfo }
+  | { kind: "error"; gen: number; message: string };
 
 export { getViewerHtml };
 export { computeTableColumnSummary };
@@ -218,12 +144,11 @@ interface PrefetchedInitialState {
 export class DripViewSession implements vscode.Disposable {
   private provider: IDataProvider | null = null;
   private readonly disposables: vscode.Disposable[] = [];
-  private cachedSchema: SchemaInfo | null = null;
+  private initState: SessionInitState = { kind: "idle" };
   private webviewReady = false;
   private initialStateSent = false;
   private pendingTarget: DeepLinkTarget | undefined;
   private prefetchedInitial: PrefetchedInitialState | null = null;
-  private initError: string | null = null;
   private hasSentInitialTable = false;
   private disposed = false;
   private navGen = 0;
@@ -245,15 +170,63 @@ export class DripViewSession implements vscode.Disposable {
   } | null = null;
   private nextResultId = 1;
   private currentPageSize = PAGE_SIZE;
-  private snapshot: {
-    columns: ColumnInfo[];
-    rows: unknown[][];
-    totalRows: number;
-    truncated: boolean;
-    label: string;
-  } | null = null;
-  private activeDiff: ActiveDiffState | null = null;
-  private gitDiffBaseAlias: string | null = null;
+  private readonly diffCtrl: SessionDiffController = new SessionDiffController(
+    this.getDiffHost()
+  );
+
+  private get cachedSchema(): SchemaInfo | null {
+    return this.initState.kind === "ready" ? this.initState.schema : null;
+  }
+
+  private set cachedSchema(schema: SchemaInfo | null) {
+    if (schema) {
+      this.initState = {
+        kind: "ready",
+        gen: this.initState.kind === "ready" ? this.initState.gen : this.navGen,
+        schema,
+      };
+    } else if (this.initState.kind === "ready") {
+      this.initState = { kind: "idle" };
+    }
+  }
+
+  private getDiffHost(): SessionDiffHost {
+    const session = this;
+    return {
+      get provider() {
+        return session.provider;
+      },
+      get cachedSchema() {
+        return session.cachedSchema;
+      },
+      get pageSize() {
+        return session.currentPageSize;
+      },
+      setPageSize: (pageSize: number) => {
+        session.currentPageSize = pageSize;
+      },
+      ensureCachedSchema: async () => {
+        if (!session.provider) {
+          throw new Error("DripView session is not initialized yet.");
+        }
+        if (!session.cachedSchema) {
+          session.cachedSchema = await session.provider.getSchema({
+            lazyCounts: true,
+          });
+        }
+        return session.cachedSchema;
+      },
+      ensureDuckDbEngine: (actionLabel: string) =>
+        session.ensureDuckDbEngineForAction(actionLabel),
+      collectActiveDatasetRows: (limit: number) =>
+        session.collectActiveDatasetRows(limit),
+      getActiveResultId: () => session.activeResult?.id ?? null,
+      getMaxQueryRows: () => session.getMaxQueryRows(),
+      postMessage: async (msg) => {
+        await session.webview.postMessage(msg);
+      },
+    };
+  }
 
   private getMaxQueryRows(): number {
     const raw = vscode.workspace
@@ -334,17 +307,15 @@ export class DripViewSession implements vscode.Disposable {
 
   async initialize(initialTarget?: DeepLinkTarget): Promise<void> {
     const initGen = ++this.navGen;
+    this.initState = { kind: "initializing", gen: initGen };
     this.initialStateSent = false;
     this.pendingTarget = initialTarget;
     this.prefetchedInitial = null;
-    this.initError = null;
     this.activeResult = null;
     this.attachedSourceAliases.clear();
-    this.snapshot = null;
-    this.activeDiff = null;
+    this.diffCtrl.clearAll();
     try {
       this.provider?.dispose();
-      this.gitDiffBaseAlias = null;
       if (this.gitDiffConfig) {
         const cfg = this.gitDiffConfig;
         const label = `${path.basename(cfg.workingFilePath)} (${cfg.baseDisplayRef} ↔ Working Tree)`;
@@ -361,34 +332,14 @@ export class DripViewSession implements vscode.Disposable {
         );
         this.provider = provider;
         await provider.connect();
-        const baseAlias = isLocalDatabasePath(cfg.baseTempPath)
-          ? await provider.attachDatabase(cfg.baseTempPath, "git_base")
-          : await provider.attachFile(cfg.baseTempPath, "git_base");
-        this.gitDiffBaseAlias = baseAlias;
         this.onLabelResolved?.(provider.sourceLabel);
-        const schema = await provider.getSchema({ lazyCounts: true });
-        let initialDiff: ActiveDiffState | null = null;
-        if (!this.disposed && this.navGen === initGen) {
-          const paired = pairGitDiffTables(schema.tables, baseAlias);
-          const firstTarget =
-            paired.find((t) => t.status === "both") ?? paired[0];
-          if (firstTarget) {
-            initialDiff = await this.computeDuckDbDiffForPair({
-              kind: "git",
-              leftRel: firstTarget.leftRel,
-              rightRel: firstTarget.rightRel,
-              snapshotLabel: cfg.baseDisplayRef,
-              currentLabel: "Working Tree",
-              autoDetectKey: true,
-              onlyChanges: true,
-              tables: paired,
-              activeTable: firstTarget.name,
-            });
-          }
-        }
-        if (this.disposed || this.navGen !== initGen) return;
-        this.cachedSchema = schema;
-        this.activeDiff = initialDiff;
+        const schema = await this.diffCtrl.initializeGitDiff(
+          provider,
+          cfg,
+          () => this.disposed || this.navGen !== initGen
+        );
+        if (this.disposed || this.navGen !== initGen || !schema) return;
+        this.initState = { kind: "ready", gen: initGen, schema };
       } else {
         this.provider = await createProviderForUri(
           this.sourceUri,
@@ -396,10 +347,17 @@ export class DripViewSession implements vscode.Disposable {
         );
         await this.provider.connect();
         this.onLabelResolved?.(this.provider.sourceLabel);
-        this.cachedSchema = await this.provider.getSchema({ lazyCounts: true });
+        const schema = await this.provider.getSchema({ lazyCounts: true });
+        if (this.disposed || this.navGen !== initGen) return;
+        this.initState = { kind: "ready", gen: initGen, schema };
       }
     } catch (err: unknown) {
-      this.initError = err instanceof Error ? err.message : String(err);
+      if (this.disposed || this.navGen !== initGen) return;
+      this.initState = {
+        kind: "error",
+        gen: initGen,
+        message: err instanceof Error ? err.message : String(err),
+      };
     }
     if (this.disposed || this.navGen !== initGen) return;
     if (this.webviewReady) {
@@ -408,15 +366,15 @@ export class DripViewSession implements vscode.Disposable {
     }
 
     if (
-      !this.initError &&
+      this.initState.kind === "ready" &&
       !this.gitDiffConfig &&
-      this.cachedSchema &&
       this.provider
     ) {
+      const schema = this.initState.schema;
       const targetToPrefetch =
         this.pendingTarget ??
-        (this.cachedSchema.tables.length > 0 && !this.isRemoteSession()
-          ? { table: this.cachedSchema.tables[0].name }
+        (schema.tables.length > 0 && !this.isRemoteSession()
+          ? { table: schema.tables[0].name }
           : undefined);
       if (targetToPrefetch) {
         const isStale = () => this.disposed || this.navGen !== initGen;
@@ -587,7 +545,7 @@ export class DripViewSession implements vscode.Disposable {
       this.cachedSchema = nextSchema;
       this.attachedSourceAliases.clear();
       this.activeResult = null;
-      this.activeDiff = null;
+      this.diffCtrl.clearForSwitchOrRefresh();
       this.onLabelResolved?.(nextProvider.sourceLabel);
 
       await this.postEngineState();
@@ -682,12 +640,21 @@ export class DripViewSession implements vscode.Disposable {
 
   private async sendInitialState(): Promise<void> {
     if (this.initialStateSent || this.disposed) return;
-    if (this.initError) {
-      this.initialStateSent = true;
-      await this.webview.postMessage({ type: "error", message: this.initError });
+    if (
+      this.initState.kind === "idle" ||
+      this.initState.kind === "initializing"
+    ) {
       return;
     }
-    if (!this.cachedSchema) return;
+    if (this.initState.kind === "error") {
+      this.initialStateSent = true;
+      await this.webview.postMessage({
+        type: "error",
+        message: this.initState.message,
+      });
+      return;
+    }
+    const schema = this.initState.schema;
 
     this.initialStateSent = true;
     await this.postEngineState();
@@ -704,11 +671,11 @@ export class DripViewSession implements vscode.Disposable {
     if (this.gitDiffConfig) {
       await this.webview.postMessage({
         type: "schemaLoaded",
-        schema: this.cachedSchema,
+        schema,
       });
-      if (this.activeDiff) {
+      if (this.diffCtrl.hasActiveDiff) {
         this.hasSentInitialTable = true;
-        await this.postDiffPage(0);
+        await this.diffCtrl.postDiffPage(0);
       }
       return;
     }
@@ -797,11 +764,11 @@ export class DripViewSession implements vscode.Disposable {
       await this.applyTarget(target);
     } else if (
       !this.hasSentInitialTable &&
-      this.cachedSchema.tables.length > 0 &&
+      schema.tables.length > 0 &&
       !this.isRemoteSession()
     ) {
       this.hasSentInitialTable = true;
-      await this.applyTarget({ table: this.cachedSchema.tables[0].name });
+      await this.applyTarget({ table: schema.tables[0].name });
     }
   }
 
@@ -901,9 +868,7 @@ export class DripViewSession implements vscode.Disposable {
       this.getSqlDialect()
     );
 
-    if (this.activeDiff?.mode !== "duckdb") {
-      this.activeDiff = null;
-    }
+    this.diffCtrl.clearTransientOnQueryResult();
     this.activeResult = {
       id,
       source: opts.source,
@@ -1182,259 +1147,6 @@ export class DripViewSession implements vscode.Disposable {
     };
   }
 
-  private async computeDuckDbDiffForPair(opts: {
-    kind: "git" | "tables";
-    leftRel?: string;
-    rightRel?: string;
-    snapshotLabel: string;
-    currentLabel: string;
-    keyColumns?: readonly string[];
-    autoDetectKey?: boolean;
-    autoKeyColumnsOverride?: string[];
-    onlyChanges: boolean;
-    tables?: PairedDiffTable[];
-    activeTable?: string;
-  }): Promise<Extract<ActiveDiffState, { mode: "duckdb" }>> {
-    if (!this.provider) {
-      throw new Error("DripView session is not initialized.");
-    }
-    const runSql = (sql: string, maxRows?: number) =>
-      this.provider!.runQuery(sql, maxRows);
-
-    if (!opts.leftRel && !opts.rightRel) {
-      throw new Error("No tables available to compare.");
-    }
-
-    if (!opts.leftRel || !opts.rightRel) {
-      const side: "added" | "removed" = opts.rightRel ? "added" : "removed";
-      const rel = (opts.rightRel ?? opts.leftRel)!;
-      const rawCols = await describeDuckDbRelation(runSql, rel);
-      const cols: DiffColumnInfo[] = rawCols.map((c) => ({
-        name: c.name,
-        type: c.type,
-        status: side,
-        ...(side === "removed" ? { oldType: c.type } : {}),
-      }));
-      const summary = await computeSingleSideDuckDbDiffSummary(
-        runSql,
-        rel,
-        side
-      );
-      return {
-        mode: "duckdb",
-        kind: opts.kind,
-        leftRel: opts.leftRel,
-        rightRel: opts.rightRel,
-        leftCols: side === "removed" ? rawCols : [],
-        rightCols: side === "added" ? rawCols : [],
-        plan: null,
-        singleSide: { side, rel },
-        columns: cols,
-        summary,
-        schemaChanges: {
-          added: side === "added" ? rawCols.map((c) => c.name) : [],
-          removed: side === "removed" ? rawCols.map((c) => c.name) : [],
-          typeChanged: [],
-        },
-        sharedColumns: [],
-        keyColumns: [],
-        autoKeyColumns: [],
-        snapshotLabel: opts.snapshotLabel,
-        currentLabel: opts.currentLabel,
-        onlyChanges: opts.onlyChanges,
-        page: 0,
-        tables: opts.tables,
-        activeTable: opts.activeTable,
-      };
-    }
-
-    const [leftCols, rightCols] = await Promise.all([
-      describeDuckDbRelation(runSql, opts.leftRel),
-      describeDuckDbRelation(runSql, opts.rightRel),
-    ]);
-    const prelimPlan = buildDuckDbDiffPlan({
-      leftRel: opts.leftRel,
-      rightRel: opts.rightRel,
-      leftCols,
-      rightCols,
-    });
-    const autoKeys = opts.autoKeyColumnsOverride
-      ? opts.autoKeyColumnsOverride
-      : opts.autoDetectKey
-        ? await detectDuckDbAutoKey(
-            runSql,
-            opts.leftRel,
-            opts.rightRel,
-            prelimPlan.aligned.sharedColumns
-          )
-        : [];
-    const chosenKeys =
-      opts.keyColumns !== undefined ? [...opts.keyColumns] : autoKeys;
-
-    const plan =
-      chosenKeys.length > 0
-        ? buildDuckDbDiffPlan({
-            leftRel: opts.leftRel,
-            rightRel: opts.rightRel,
-            leftCols,
-            rightCols,
-            keyColumns: chosenKeys,
-          })
-        : prelimPlan;
-
-    const sumRes = await runSql(plan.summarySql, 1);
-    const sRow = sumRes.rows[0] ?? [0, 0, 0, 0, false];
-    const summary: DiffSummary = {
-      added: Number(sRow[0] ?? 0),
-      removed: Number(sRow[1] ?? 0),
-      changed: Number(sRow[2] ?? 0),
-      unchanged: Number(sRow[3] ?? 0),
-    };
-    const duplicateKeys = Boolean(sRow[4]);
-    const columns: DiffColumnInfo[] = plan.aligned.columns.map(
-      ({ name, type, status, oldType }) => ({
-        name,
-        type,
-        ...(status ? { status } : {}),
-        ...(oldType !== undefined ? { oldType } : {}),
-      })
-    );
-
-    return {
-      mode: "duckdb",
-      kind: opts.kind,
-      leftRel: opts.leftRel,
-      rightRel: opts.rightRel,
-      leftCols,
-      rightCols,
-      plan,
-      columns,
-      summary,
-      schemaChanges: plan.aligned.schemaChanges,
-      sharedColumns: plan.aligned.sharedColumns,
-      keyColumns: plan.keyColumns,
-      autoKeyColumns: autoKeys,
-      ...(duplicateKeys ? { duplicateKeys: true } : {}),
-      snapshotLabel: opts.snapshotLabel,
-      currentLabel: opts.currentLabel,
-      onlyChanges: opts.onlyChanges,
-      page: 0,
-      tables: opts.tables,
-      activeTable: opts.activeTable,
-    };
-  }
-
-  private async postDiffPage(requestedPage: number): Promise<void> {
-    if (!this.activeDiff) return;
-    const diff = this.activeDiff;
-    const pageSize = this.currentPageSize;
-
-    if (diff.mode === "memory") {
-      const sourceRows = diff.onlyChanges ? diff.changedOnlyRows : diff.allRows;
-      const totalRows = sourceRows.length;
-      const totalPages = Math.max(1, Math.ceil(totalRows / pageSize));
-      const page = Math.max(0, Math.min(requestedPage, totalPages - 1));
-      diff.page = page;
-      const start = page * pageSize;
-      const pageRows: DiffRow[] = sourceRows
-        .slice(start, start + pageSize)
-        .map((dr) => ({
-          rowIndex: dr.rowIndex,
-          status: dr.status,
-          cells: dr.cells.map((cell) => truncateDiffCell(cell)),
-          changedCells: dr.changedCells?.map((cc) => ({
-            col: cc.col,
-            oldVal: truncateDiffCell(cc.oldVal),
-            newVal: truncateDiffCell(cc.newVal),
-          })),
-        }));
-
-      const msg: DiffResultMsg = {
-        type: "diffResult",
-        columns: diff.columns,
-        rows: pageRows,
-        totalRows,
-        page,
-        pageSize,
-        summary: diff.summary,
-        snapshotLabel: diff.snapshotLabel,
-        currentLabel: diff.currentLabel,
-        snapshotTruncated: diff.snapshotTruncated,
-        currentTruncated: diff.currentTruncated,
-        onlyChanges: diff.onlyChanges,
-        schemaChanges: diff.schemaChanges,
-        sharedColumns: diff.sharedColumns,
-        keyColumns: diff.keyColumns,
-        ...(diff.autoKeyColumns ? { autoKeyColumns: diff.autoKeyColumns } : {}),
-        ...(diff.duplicateKeys ? { duplicateKeys: true } : {}),
-        engine: "memory",
-      };
-      await this.webview.postMessage(msg);
-      return;
-    }
-
-    if (!this.provider) return;
-    const totalRows = diff.onlyChanges
-      ? diff.summary.added + diff.summary.removed + diff.summary.changed
-      : diff.summary.added +
-        diff.summary.removed +
-        diff.summary.changed +
-        diff.summary.unchanged;
-    const totalPages = Math.max(1, Math.ceil(totalRows / pageSize));
-    const page = Math.max(0, Math.min(requestedPage, totalPages - 1));
-    diff.page = page;
-
-    let pageRows: DiffRow[] = [];
-    if (totalRows > 0) {
-      if (diff.plan) {
-        const sql = diff.plan.buildPageSql({
-          onlyChanges: diff.onlyChanges,
-          page,
-          pageSize,
-        });
-        const res = await this.provider.runQuery(sql, pageSize);
-        pageRows = decodeDuckDbDiffPageRows(res.rows, diff.plan);
-      } else if (diff.singleSide) {
-        pageRows = await fetchSingleSideDuckDbDiffPage(
-          (sql, maxRows) => this.provider!.runQuery(sql, maxRows),
-          diff.singleSide.rel,
-          diff.singleSide.side,
-          diff.columns,
-          page,
-          pageSize
-        );
-      }
-    }
-
-    const msg: DiffResultMsg = {
-      type: "diffResult",
-      columns: diff.columns,
-      rows: pageRows,
-      totalRows,
-      page,
-      pageSize,
-      summary: diff.summary,
-      snapshotLabel: diff.snapshotLabel,
-      currentLabel: diff.currentLabel,
-      snapshotTruncated: false,
-      currentTruncated: false,
-      onlyChanges: diff.onlyChanges,
-      schemaChanges: diff.schemaChanges,
-      sharedColumns: diff.sharedColumns,
-      keyColumns: diff.keyColumns,
-      autoKeyColumns: diff.autoKeyColumns,
-      ...(diff.duplicateKeys ? { duplicateKeys: true } : {}),
-      engine: "duckdb",
-      ...(diff.tables
-        ? {
-            tables: diff.tables.map(({ name, status }) => ({ name, status })),
-            activeTable: diff.activeTable,
-          }
-        : {}),
-    };
-    await this.webview.postMessage(msg);
-  }
-
   private async postTargetError(err: unknown): Promise<void> {
     const message = err instanceof Error ? err.message : String(err);
     if (/interrupt/i.test(message)) {
@@ -1668,7 +1380,7 @@ export class DripViewSession implements vscode.Disposable {
       this.prefetchedInitial = null;
       return;
     }
-    if (this.initError) {
+    if (this.initState.kind === "error") {
       await this.initialize(target);
       return;
     }
@@ -1743,37 +1455,20 @@ export class DripViewSession implements vscode.Disposable {
                   page: this.activeResult.page,
                 }
               : null;
-          const prevGitDiff =
-            isRefresh && this.gitDiffConfig && this.activeDiff?.mode === "duckdb"
-              ? {
-                  activeTable: this.activeDiff.activeTable,
-                  keyColumns: this.activeDiff.keyColumns,
-                  onlyChanges: this.activeDiff.onlyChanges,
-                  wasAuto:
-                    this.activeDiff.keyColumns.length > 0 &&
-                    this.activeDiff.keyColumns.join("\0") ===
-                      this.activeDiff.autoKeyColumns.join("\0"),
-                }
-              : null;
+          const prevGitDiff = isRefresh && this.gitDiffConfig
+            ? this.diffCtrl.captureGitRefreshState()
+            : null;
           if (isRefresh) {
             this.activeResult = null;
-            this.activeDiff = null;
+            this.diffCtrl.clearForSwitchOrRefresh();
             this.attachedSourceAliases.clear();
             await this.provider.reconnect();
             if (isStale()) break;
             if (this.gitDiffConfig && this.provider instanceof DuckDBProvider) {
-              const baseAlias = isLocalDatabasePath(
-                this.gitDiffConfig.baseTempPath
-              )
-                ? await this.provider.attachDatabase(
-                    this.gitDiffConfig.baseTempPath,
-                    "git_base"
-                  )
-                : await this.provider.attachFile(
-                    this.gitDiffConfig.baseTempPath,
-                    "git_base"
-                  );
-              this.gitDiffBaseAlias = baseAlias;
+              await this.diffCtrl.attachGitBase(
+                this.provider,
+                this.gitDiffConfig
+              );
               if (isStale()) break;
             }
           }
@@ -1786,36 +1481,19 @@ export class DripViewSession implements vscode.Disposable {
             type: "schemaLoaded",
             schema,
           });
-          if (isRefresh && this.gitDiffConfig && this.gitDiffBaseAlias) {
-            const paired = pairGitDiffTables(
-              schema.tables,
-              this.gitDiffBaseAlias
+          if (
+            isRefresh &&
+            this.gitDiffConfig &&
+            this.provider instanceof DuckDBProvider &&
+            this.diffCtrl.baseAlias
+          ) {
+            await this.diffCtrl.refreshGitDiff(
+              this.provider,
+              this.gitDiffConfig,
+              schema,
+              prevGitDiff,
+              isStale
             );
-            const target =
-              (prevGitDiff?.activeTable &&
-                paired.find((t) => t.name === prevGitDiff.activeTable)) ||
-              paired.find((t) => t.status === "both") ||
-              paired[0];
-            if (target) {
-              this.activeDiff = await this.computeDuckDbDiffForPair({
-                kind: "git",
-                leftRel: target.leftRel,
-                rightRel: target.rightRel,
-                snapshotLabel: this.gitDiffConfig.baseDisplayRef,
-                currentLabel: "Working Tree",
-                keyColumns:
-                  prevGitDiff && !prevGitDiff.wasAuto
-                    ? prevGitDiff.keyColumns
-                    : undefined,
-                autoDetectKey: !prevGitDiff || prevGitDiff.wasAuto,
-                onlyChanges: prevGitDiff?.onlyChanges ?? true,
-                tables: paired,
-                activeTable: target.name,
-              });
-              if (!isStale()) {
-                await this.postDiffPage(0);
-              }
-            }
             break;
           }
           if (isRefresh) {
@@ -2492,265 +2170,27 @@ export class DripViewSession implements vscode.Disposable {
           break;
         }
         case "takeSnapshot": {
-          if (!this.activeResult || !this.provider) break;
-          if (
-            msg.resultId !== undefined &&
-            this.activeResult.id !== msg.resultId
-          ) {
-            break;
-          }
-          const resultId = this.activeResult.id;
-          const dataset = await this.collectActiveDatasetRows(
-            this.getMaxQueryRows()
-          );
-          if (!dataset || this.activeResult?.id !== resultId) break;
-          this.snapshot = {
-            columns: dataset.columns,
-            rows: dataset.rows,
-            totalRows: dataset.totalRows,
-            truncated: dataset.truncated,
-            label: dataset.label,
-          };
-          const snapMsg: SnapshotSavedMsg = {
-            type: "snapshotSaved",
-            rowCount: dataset.rows.length,
-            colCount: dataset.columns.length,
-            label: dataset.label,
-            truncated: dataset.truncated,
-          };
-          await this.webview.postMessage(snapMsg);
+          await this.diffCtrl.handleTakeSnapshot(msg);
           break;
         }
         case "compareSnapshot": {
-          if (!this.activeResult || !this.provider || !this.snapshot) break;
-          if (
-            msg.resultId !== undefined &&
-            this.activeResult.id !== msg.resultId
-          ) {
-            break;
-          }
-          const resultId = this.activeResult.id;
-          const current = await this.collectActiveDatasetRows(
-            this.getMaxQueryRows()
-          );
-          if (!current || this.activeResult?.id !== resultId || !this.snapshot) {
-            break;
-          }
-          const explicitKeys = Array.isArray(msg.keyColumns)
-            ? msg.keyColumns.filter((k): k is string => typeof k === "string")
-            : undefined;
-          const autoKeys = detectInMemoryAutoKey(
-            this.snapshot.columns,
-            this.snapshot.rows,
-            current.columns,
-            current.rows
-          );
-          const effectiveKeys = explicitKeys ?? autoKeys;
-          const diff = computeTableDiff(
-            this.snapshot.columns,
-            this.snapshot.rows,
-            current.columns,
-            current.rows,
-            effectiveKeys.length > 0 ? { keyColumns: effectiveKeys } : undefined
-          );
-          this.activeDiff = {
-            mode: "memory",
-            snapCols: this.snapshot.columns,
-            snapRows: this.snapshot.rows,
-            currCols: current.columns,
-            currRows: current.rows,
-            columns: diff.columns,
-            allRows: diff.rows,
-            changedOnlyRows: diff.rows.filter((r) => r.status !== "unchanged"),
-            summary: diff.summary,
-            schemaChanges: diff.schemaChanges,
-            sharedColumns: diff.sharedColumns,
-            keyColumns: diff.keyColumns,
-            autoKeyColumns: autoKeys,
-            duplicateKeys: diff.duplicateKeys,
-            snapshotLabel: this.snapshot.label,
-            currentLabel: current.label,
-            snapshotTruncated: this.snapshot.truncated,
-            currentTruncated: current.truncated,
-            onlyChanges: Boolean(msg.onlyChanges),
-            page: 0,
-          };
-          await this.postDiffPage(0);
+          await this.diffCtrl.handleCompareSnapshot(msg);
           break;
         }
         case "getDiffPage": {
-          if (!this.activeDiff) break;
-          if (typeof msg.pageSize === "number") {
-            this.currentPageSize = normalizePageSize(msg.pageSize);
-          }
-          if (typeof msg.onlyChanges === "boolean") {
-            this.activeDiff.onlyChanges = msg.onlyChanges;
-          }
-          const requested =
-            typeof msg.page === "number" ? Math.floor(msg.page) : 0;
-          await this.postDiffPage(requested);
+          await this.diffCtrl.handleGetDiffPage(msg);
           break;
         }
         case "updateDiffOptions": {
-          if (!this.activeDiff) break;
-          if (typeof msg.pageSize === "number") {
-            this.currentPageSize = normalizePageSize(msg.pageSize);
-          }
-          const nextOnlyChanges =
-            typeof msg.onlyChanges === "boolean"
-              ? msg.onlyChanges
-              : this.activeDiff.onlyChanges;
-
-          if (this.activeDiff.mode === "memory") {
-            this.activeDiff.onlyChanges = nextOnlyChanges;
-            if (Array.isArray(msg.keyColumns)) {
-              const nextKeys = msg.keyColumns.filter(
-                (k): k is string => typeof k === "string"
-              );
-              const diff = computeTableDiff(
-                this.activeDiff.snapCols,
-                this.activeDiff.snapRows,
-                this.activeDiff.currCols,
-                this.activeDiff.currRows,
-                { keyColumns: nextKeys }
-              );
-              this.activeDiff.columns = diff.columns;
-              this.activeDiff.allRows = diff.rows;
-              this.activeDiff.changedOnlyRows = diff.rows.filter(
-                (r) => r.status !== "unchanged"
-              );
-              this.activeDiff.summary = diff.summary;
-              this.activeDiff.schemaChanges = diff.schemaChanges;
-              this.activeDiff.sharedColumns = diff.sharedColumns;
-              this.activeDiff.keyColumns = diff.keyColumns;
-              this.activeDiff.duplicateKeys = diff.duplicateKeys;
-              await this.postDiffPage(msg.page ?? 0);
-            } else {
-              await this.postDiffPage(msg.page ?? this.activeDiff.page);
-            }
-            break;
-          }
-
-          const curDuck = this.activeDiff;
-          if (
-            typeof msg.table === "string" &&
-            curDuck.tables &&
-            msg.table !== curDuck.activeTable
-          ) {
-            const nextPair = curDuck.tables.find((t) => t.name === msg.table);
-            if (nextPair) {
-              this.activeDiff = await this.computeDuckDbDiffForPair({
-                kind: curDuck.kind,
-                leftRel: nextPair.leftRel,
-                rightRel: nextPair.rightRel,
-                snapshotLabel: curDuck.snapshotLabel,
-                currentLabel: curDuck.currentLabel,
-                autoDetectKey: true,
-                onlyChanges: nextOnlyChanges,
-                tables: curDuck.tables,
-                activeTable: nextPair.name,
-              });
-              await this.postDiffPage(0);
-              break;
-            }
-          }
-
-          if (Array.isArray(msg.keyColumns)) {
-            const nextKeys = msg.keyColumns.filter(
-              (k): k is string => typeof k === "string"
-            );
-            this.activeDiff = await this.computeDuckDbDiffForPair({
-              kind: curDuck.kind,
-              leftRel: curDuck.leftRel,
-              rightRel: curDuck.rightRel,
-              snapshotLabel: curDuck.snapshotLabel,
-              currentLabel: curDuck.currentLabel,
-              keyColumns: nextKeys,
-              autoDetectKey: false,
-              autoKeyColumnsOverride: curDuck.autoKeyColumns,
-              onlyChanges: nextOnlyChanges,
-              tables: curDuck.tables,
-              activeTable: curDuck.activeTable,
-            });
-            await this.postDiffPage(msg.page ?? 0);
-            break;
-          }
-
-          curDuck.onlyChanges = nextOnlyChanges;
-          await this.postDiffPage(msg.page ?? curDuck.page);
+          await this.diffCtrl.handleUpdateDiffOptions(msg);
           break;
         }
         case "compareTables": {
-          if (!this.provider) break;
-          if (this.provider.engineKind === "native") {
-            const switched = await this.ensureDuckDbEngineForAction(
-              "Comparing tables"
-            );
-            if (!switched) break;
-          }
-          if (!this.cachedSchema) {
-            this.cachedSchema = await this.provider.getSchema({ lazyCounts: true });
-          }
-          const leftRel = quoteTableRef(msg.leftTable, this.cachedSchema.tables);
-          const rightRel = quoteTableRef(
-            msg.rightTable,
-            this.cachedSchema.tables
-          );
-          this.activeDiff = await this.computeDuckDbDiffForPair({
-            kind: "tables",
-            leftRel,
-            rightRel,
-            snapshotLabel: msg.leftTable,
-            currentLabel: msg.rightTable,
-            autoDetectKey: true,
-            onlyChanges: false,
-          });
-          await this.postDiffPage(0);
+          await this.diffCtrl.handleCompareTables(msg.leftTable, msg.rightTable);
           break;
         }
         case "promptCompareTable": {
-          if (!this.provider) break;
-          if (this.provider.engineKind === "native") {
-            const switched = await this.ensureDuckDbEngineForAction(
-              "Comparing tables"
-            );
-            if (!switched) break;
-          }
-          if (!this.cachedSchema) {
-            this.cachedSchema = await this.provider.getSchema({ lazyCounts: true });
-          }
-          const candidates = this.cachedSchema.tables
-            .filter((t) => t.name !== msg.table)
-            .map((t) => ({
-              label: t.name,
-              description:
-                t.rowCount >= 0
-                  ? `${t.rowCount.toLocaleString()} rows · ${t.columns.length} cols`
-                  : `${t.columns.length} cols`,
-            }));
-          if (candidates.length === 0) {
-            void vscode.window.showInformationMessage(
-              "Attach another file or database (+ in Schema) to compare tables."
-            );
-            break;
-          }
-          const picked = await vscode.window.showQuickPick(candidates, {
-            title: `Compare "${msg.table}" with…`,
-            placeHolder: "Select the target table to compare against",
-          });
-          if (!picked) break;
-          const leftRel = quoteTableRef(msg.table, this.cachedSchema.tables);
-          const rightRel = quoteTableRef(picked.label, this.cachedSchema.tables);
-          this.activeDiff = await this.computeDuckDbDiffForPair({
-            kind: "tables",
-            leftRel,
-            rightRel,
-            snapshotLabel: msg.table,
-            currentLabel: picked.label,
-            autoDetectKey: true,
-            onlyChanges: false,
-          });
-          await this.postDiffPage(0);
+          await this.diffCtrl.handlePromptCompareTable(msg.table);
           break;
         }
         case "openUnifiedGitDiff": {
@@ -3208,8 +2648,7 @@ export class DripViewSession implements vscode.Disposable {
     this.navGen++;
     this.prefetchedInitial = null;
     this.activeResult = null;
-    this.snapshot = null;
-    this.activeDiff = null;
+    this.diffCtrl.clearAll();
     this.attachedSourceAliases.clear();
     if (this.provider) {
       this.provider.dispose();

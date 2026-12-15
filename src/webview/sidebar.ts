@@ -1,4 +1,4 @@
-import type { SchemaTable } from "../shared/types";
+import type { DiffTableOption, SchemaTable } from "../shared/types";
 import type { HostBridge } from "./bridge";
 import { formatNumber, type UiChrome, type WebviewElements } from "./dom";
 import {
@@ -23,6 +23,7 @@ export function createSidebarController(deps: {
   ui: UiChrome;
   onSelectTable: (table: string) => void;
   onSelectColumn: (table: string, colName: string) => void;
+  onOpenTableDiff: (tableName: string) => void;
   onShowColumnContextMenu: (
     pos: { x: number; y: number },
     colName: string,
@@ -37,6 +38,7 @@ export function createSidebarController(deps: {
     ui,
     onSelectTable,
     onSelectColumn,
+    onOpenTableDiff,
     onShowColumnContextMenu,
   } = deps;
 
@@ -138,6 +140,26 @@ export function createSidebarController(deps: {
     ui.mountContextMenu(menu, { x: e.clientX, y: e.clientY }, false);
   }
 
+  function findDiffTableForSchemaEntry(
+    t: SchemaTable
+  ): DiffTableOption | undefined {
+    const diffTables = state.diff.tables;
+    if (diffTables.length === 0) return undefined;
+    if (!t.catalog) {
+      return diffTables.find(
+        (dt) => dt.name === t.name && dt.status !== "removed"
+      );
+    }
+    if (t.catalog.startsWith("git_base")) {
+      return diffTables.find(
+        (dt) =>
+          dt.status === "removed" &&
+          (t.tableName === dt.name || t.name.endsWith("." + dt.name))
+      );
+    }
+    return undefined;
+  }
+
   function createSchemaTableItem(
     t: SchemaTable,
     displayLabel: string,
@@ -207,6 +229,52 @@ export function createSidebarController(deps: {
 
     row.appendChild(toggle);
     row.appendChild(name);
+
+    const diffOpt = findDiffTableForSchemaEntry(t);
+    if (
+      diffOpt &&
+      ((diffOpt.changeCount ?? 0) > 0 ||
+        diffOpt.hasSchemaChanges ||
+        diffOpt.status !== "both")
+    ) {
+      const diffBadge = document.createElement("button");
+      diffBadge.type = "button";
+      diffBadge.dataset.diffTable = diffOpt.name;
+      const isDiffActive =
+        state.activeView === "diff" &&
+        state.diff.pageState?.activeTable === diffOpt.name;
+      let variantClass = "table-diff-badge-changed";
+      let badgeText = "Δ";
+      let badgeTitle = "Schema changed — click to view diff";
+      if (diffOpt.status === "added") {
+        variantClass = "table-diff-badge-added";
+        badgeText =
+          diffOpt.changeCount !== undefined
+            ? `+${formatNumber(diffOpt.changeCount)}`
+            : "+new";
+        badgeTitle = `Added table (${diffOpt.changeCount?.toLocaleString() ?? "?"} rows) — click to view diff`;
+      } else if (diffOpt.status === "removed") {
+        variantClass = "table-diff-badge-removed";
+        badgeText =
+          diffOpt.changeCount !== undefined
+            ? `-${formatNumber(diffOpt.changeCount)}`
+            : "-del";
+        badgeTitle = `Removed table (${diffOpt.changeCount?.toLocaleString() ?? "?"} rows) — click to view diff`;
+      } else if ((diffOpt.changeCount ?? 0) > 0) {
+        badgeText = `Δ${formatNumber(diffOpt.changeCount!)}`;
+        badgeTitle = `${diffOpt.changeCount!.toLocaleString()} changed row(s) — click to view diff`;
+      }
+      diffBadge.className =
+        `table-diff-badge ${variantClass}` + (isDiffActive ? " is-active" : "");
+      diffBadge.textContent = badgeText;
+      diffBadge.title = badgeTitle;
+      diffBadge.addEventListener("click", (e) => {
+        e.stopPropagation();
+        onOpenTableDiff(diffOpt.name);
+      });
+      row.appendChild(diffBadge);
+    }
+
     row.appendChild(badge);
     row.addEventListener("click", () => onSelectTable(t.name));
     row.addEventListener("contextmenu", (e) => {
@@ -359,6 +427,15 @@ export function createSidebarController(deps: {
     if (sidebarTargetEl) {
       (sidebarTargetEl as HTMLElement).scrollIntoView({ block: "nearest" });
     }
+    const activeDiffTable =
+      state.activeView === "diff" ? state.diff.pageState?.activeTable : undefined;
+    document.querySelectorAll<HTMLElement>(".table-diff-badge").forEach((el) => {
+      const target = el.dataset.diffTable;
+      el.classList.toggle(
+        "is-active",
+        Boolean(activeDiffTable && target === activeDiffTable)
+      );
+    });
   }
 
   els.sidebarCollapseBtn.addEventListener("click", () =>

@@ -20,8 +20,9 @@ export function createDiffController(deps: {
   bridge: HostBridge;
   ui: UiChrome;
   onRenderPagination: () => void;
+  onDiffTablesUpdated?: () => void;
 }): DiffController {
-  const { state, els, bridge, ui, onRenderPagination } = deps;
+  const { state, els, bridge, ui, onRenderPagination, onDiffTablesUpdated } = deps;
 
   function takeSnapshot(): void {
     const resultId = getResultId(state.source);
@@ -209,6 +210,7 @@ export function createDiffController(deps: {
         .map((c) => c.name);
 
     state.diff.hasDiff = true;
+    state.diff.tables = msg.tables ?? [];
     state.diff.pageState = {
       totalRows: msg.totalRows,
       page: msg.page,
@@ -232,12 +234,24 @@ export function createDiffController(deps: {
     if (msg.tables && msg.tables.length > 1) {
       const optsHtml = msg.tables
         .map((t) => {
-          const suffix =
-            t.status === "added"
-              ? " (+)"
-              : t.status === "removed"
-                ? " (-)"
-                : "";
+          let suffix = "";
+          if (t.status === "added") {
+            suffix =
+              t.changeCount !== undefined
+                ? ` (+${t.changeCount.toLocaleString()})`
+                : " (+)";
+          } else if (t.status === "removed") {
+            suffix =
+              t.changeCount !== undefined
+                ? ` (-${t.changeCount.toLocaleString()})`
+                : " (-)";
+          } else if ((t.changeCount ?? 0) > 0) {
+            suffix = ` (Δ ${t.changeCount!.toLocaleString()})`;
+          } else if (t.hasSchemaChanges) {
+            suffix = " (schema)";
+          } else if (t.changeCount === 0) {
+            suffix = " (unchanged)";
+          }
           const sel = t.name === msg.activeTable ? " selected" : "";
           return `<option value="${esc(t.name)}"${sel}>${esc(t.name + suffix)}</option>`;
         })
@@ -422,6 +436,7 @@ export function createDiffController(deps: {
     els.diffViewBtn.classList.add("active");
     ui.setViewControlsVisible(true);
     onRenderPagination();
+    onDiffTablesUpdated?.();
   }
 
   els.snapshotBtn.addEventListener("click", takeSnapshot);

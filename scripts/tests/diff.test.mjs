@@ -490,9 +490,9 @@ describe("DripView Git diff views & DuckDB compare", () => {
       const msg = xlsxWv.postedMessages.find((m) => m.type === "diffResult");
       assert.equal(msg.activeTable, "Users");
       assert.deepEqual(msg.tables, [
-        { name: "Users", status: "both" },
-        { name: "Audit", status: "added" },
-        { name: "Legacy", status: "removed" },
+        { name: "Users", status: "both", changeCount: 2 },
+        { name: "Audit", status: "added", changeCount: 1 },
+        { name: "Legacy", status: "removed", changeCount: 1 },
       ]);
       assert.deepEqual(msg.summary, {
         added: 1,
@@ -688,6 +688,83 @@ describe("DripView Git diff views & DuckDB compare", () => {
       assert.equal(posSnapDiff.summary.changed, 3);
     } finally {
       snapSession.dispose();
+    }
+  });
+
+  it("auto-selects first changed table when earlier alphabetical table is unchanged and populates per-table changeCounts", async () => {
+    const { gitSupport, ai } = env.exports;
+    const { DripViewSession } = ai;
+
+    const multiSqlite = join(repoDir, "multi_chinook.sqlite");
+    const db = new DatabaseSync(multiSqlite);
+    try {
+      db.exec(
+        "CREATE TABLE Album (AlbumId INTEGER PRIMARY KEY, Title TEXT);" +
+          "INSERT INTO Album VALUES (1, 'For Those About To Rock'), (2, 'Balls to the Wall');" +
+          "CREATE TABLE Artist (ArtistId INTEGER PRIMARY KEY, Name TEXT);" +
+          "INSERT INTO Artist VALUES (1, 'AC/DC'), (2, 'Accept');"
+      );
+    } finally {
+      db.close();
+    }
+    runGit(["add", "multi_chinook.sqlite"]);
+    runGit(["commit", "-m", "Add multi-table sqlite fixture"]);
+
+    const dbEdit = new DatabaseSync(multiSqlite);
+    try {
+      dbEdit.exec(
+        "UPDATE Artist SET Name = 'AC/DC (Remastered)' WHERE ArtistId = 1;" +
+          "CREATE TABLE NewPromo (PromoId INTEGER PRIMARY KEY, Code TEXT);" +
+          "INSERT INTO NewPromo VALUES (10, 'SPRING'), (11, 'VIP');"
+      );
+    } finally {
+      dbEdit.close();
+    }
+
+    const mat = await gitSupport.materializeGitFile(multiSqlite, "HEAD");
+    const wv = createMockWebview();
+    const session = new DripViewSession(
+      createMockContext(env.mockVscode),
+      wv.webview,
+      env.mockVscode.Uri.parse(
+        `dripview-diff://git/${encodeURIComponent(multiSqlite)}?ref=HEAD`
+      ),
+      undefined,
+      {
+        workingFilePath: multiSqlite,
+        baseTempPath: mat.filePath,
+        baseRef: "HEAD",
+        baseDisplayRef: "HEAD",
+        cleanupBase: mat.cleanup,
+      }
+    );
+    try {
+      await session.initialize();
+      await wv.dispatch({ type: "ready" });
+
+      const diffMsg = wv.postedMessages.find((m) => m.type === "diffResult");
+      assert.ok(diffMsg, "expected initial diffResult");
+      assert.equal(
+        diffMsg.activeTable,
+        "Artist",
+        "should skip unchanged Album and auto-open changed Artist"
+      );
+      assert.deepEqual(diffMsg.summary, {
+        added: 0,
+        removed: 0,
+        changed: 1,
+        unchanged: 1,
+      });
+
+      const byName = new Map((diffMsg.tables ?? []).map((t) => [t.name, t]));
+      assert.equal(byName.get("Album")?.status, "both");
+      assert.equal(byName.get("Album")?.changeCount, 0);
+      assert.equal(byName.get("Artist")?.status, "both");
+      assert.equal(byName.get("Artist")?.changeCount, 1);
+      assert.equal(byName.get("NewPromo")?.status, "added");
+      assert.equal(byName.get("NewPromo")?.changeCount, 2);
+    } finally {
+      session.dispose();
     }
   });
 });

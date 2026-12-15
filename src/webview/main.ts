@@ -425,6 +425,21 @@ sidebar = createSidebarController({
   ui,
   onSelectTable: selectTable,
   onSelectColumn: selectColumn,
+  onOpenTableDiff: (tableName) => {
+    if (
+      state.diff.hasDiff &&
+      state.diff.pageState?.activeTable === tableName
+    ) {
+      switchView("diff");
+      return;
+    }
+    ui.showLoading();
+    bridge.postMessage({
+      type: "updateDiffOptions",
+      table: tableName,
+      onlyChanges: state.diff.pageState?.onlyChanges ?? true,
+    });
+  },
   onShowColumnContextMenu: (pos, colName, colIdx, tableName) =>
     grid.showColumnContextMenu(pos, colName, colIdx, tableName),
 });
@@ -437,6 +452,7 @@ const diff = createDiffController({
   bridge,
   ui,
   onRenderPagination: () => grid.renderPagination(),
+  onDiffTablesUpdated: () => sidebar.renderSchemaTree(),
 });
 
 // ─── Core orchestration ───
@@ -699,6 +715,7 @@ function renderResult(result: QueryResultMsg): void {
     els.gridWrapper.style.display = "flex";
     els.chartPanel.style.display = "none";
     els.diffPanel.style.display = "none";
+    sidebar.syncSidebarActiveState();
     grid.renderGrid();
   } else {
     els.diffViewBtn.classList.remove("active");
@@ -745,6 +762,7 @@ function switchView(view: "table" | "chart" | "diff"): void {
     charts.populateChartControls();
     charts.ensureChartData();
   }
+  sidebar.syncSidebarActiveState();
   grid.renderPagination();
 }
 

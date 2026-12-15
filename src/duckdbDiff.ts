@@ -529,3 +529,115 @@ export function pairGitDiffTables(
     };
   });
 }
+
+export async function scanPairedDiffTableChanges(
+  runSql: DuckDbSqlRunner,
+  paired: readonly PairedDiffTable[],
+  opts?: { maxTables?: number; timeBudgetMs?: number }
+): Promise<PairedDiffTable[]> {
+  if (paired.length <= 1) {
+    return paired.map((t) => ({ ...t }));
+  }
+  const maxTables = opts?.maxTables ?? 40;
+  const timeBudgetMs = opts?.timeBudgetMs ?? 800;
+  const start = Date.now();
+  const out: PairedDiffTable[] = [];
+
+  for (let i = 0; i < paired.length; i++) {
+    const item = paired[i];
+    if (i >= maxTables || (i > 0 && Date.now() - start >= timeBudgetMs)) {
+      out.push({ ...item });
+      continue;
+    }
+    try {
+      if (item.status !== "both") {
+        const rel = item.rightRel ?? item.leftRel;
+        if (!rel) {
+          out.push({ ...item });
+          continue;
+        }
+        const res = await runSql(`SELECT COUNT(*)::BIGINT FROM ${rel}`, 1);
+        const count = Number(res.rows[0]?.[0] ?? 0);
+        out.push({
+          ...item,
+          changeCount: Number.isFinite(count) && count >= 0 ? count : 0,
+        });
+        continue;
+      }
+
+      if (!item.leftRel || !item.rightRel) {
+        out.push({ ...item });
+        continue;
+      }
+
+      const [leftCols, rightCols] = await Promise.all([
+        describeDuckDbRelation(runSql, item.leftRel),
+        describeDuckDbRelation(runSql, item.rightRel),
+      ]);
+      const aligned = alignDiffColumns(leftCols, rightCols);
+      const hasSchemaChanges =
+        aligned.schemaChanges.added.length > 0 ||
+        aligned.schemaChanges.removed.length > 0 ||
+        aligned.schemaChanges.typeChanged.length > 0;
+
+      if (!hasSchemaChanges) {
+        try {
+          const eqRes = await runSql(
+            `SELECT ((SELECT COUNT(*) FROM (SELECT * FROM ${item.leftRel} EXCEPT ALL SELECT * FROM ${item.rightRel})) + (SELECT COUNT(*) FROM (SELECT * FROM ${item.rightRel} EXCEPT ALL SELECT * FROM ${item.leftRel})))::BIGINT`,
+            1
+          );
+          const symDiffCount = Number(eqRes.rows[0]?.[0] ?? 0);
+          if (Number.isFinite(symDiffCount) && symDiffCount === 0) {
+            out.push({
+              ...item,
+              changeCount: 0,
+            });
+            continue;
+          }
+        } catch {
+          /* fall back to full diff plan below when EXCEPT ALL hits unsupported types */
+        }
+      }
+
+      const autoKeys = await detectDuckDbAutoKey(
+        runSql,
+        item.leftRel,
+        item.rightRel,
+        aligned.sharedColumns
+      );
+      const plan = buildDuckDbDiffPlan({
+        leftRel: item.leftRel,
+        rightRel: item.rightRel,
+        leftCols,
+        rightCols,
+        keyColumns: autoKeys,
+      });
+      const sumRes = await runSql(plan.summarySql, 1);
+      const sRow = sumRes.rows[0] ?? [0, 0, 0, 0];
+      const changeCount =
+        Number(sRow[0] ?? 0) + Number(sRow[1] ?? 0) + Number(sRow[2] ?? 0);
+      out.push({
+        ...item,
+        changeCount: Number.isFinite(changeCount) ? changeCount : 0,
+        ...(hasSchemaChanges ? { hasSchemaChanges: true } : {}),
+      });
+    } catch {
+      out.push({ ...item });
+    }
+  }
+
+  return out;
+}
+
+export function pickInitialDiffTable(
+  paired: readonly PairedDiffTable[]
+): PairedDiffTable | undefined {
+  return (
+    paired.find(
+      (t) => (t.changeCount ?? 0) > 0 || Boolean(t.hasSchemaChanges)
+    ) ??
+    paired.find((t) => t.status !== "both") ??
+    paired.find((t) => t.status === "both") ??
+    paired[0]
+  );
+}

@@ -974,6 +974,79 @@ describe("DripViewSession host behavior and single-source-of-truth", () => {
     }
   });
 
+  it("opens .tacozip and .zip containers in session and resolves archivePath deep-links", async (t) => {
+    const { DripViewSession } = env.exports.ai;
+    const samplesParquet = join(sessionDir, "session-taco-samples.parquet");
+    const tacoPath = join(sessionDir, "session-eo.tacozip");
+
+    {
+      const inst = await DuckDBInstance.create();
+      const conn = await inst.connect();
+      try {
+        await conn.run(
+          `COPY (SELECT 1 AS tile_id, 'Berlin' AS city UNION ALL SELECT 2, 'Paris') TO '${samplesParquet.replace(/'/g, "''")}' (FORMAT PARQUET)`
+        );
+      } finally {
+        conn.disconnectSync();
+        inst.closeSync();
+      }
+    }
+
+    writeStoredZip(tacoPath, [
+      ["COLLECTION.json", JSON.stringify({ id: "eo-1" })],
+      ["METADATA/samples.parquet", readFileSync(samplesParquet)],
+    ]);
+
+    const mockContext = createMockContext(env.mockVscode);
+    const { webview, postedMessages, dispatch } = createMockWebview();
+    const tacoSession = new DripViewSession(
+      mockContext,
+      webview,
+      env.mockVscode.Uri.file(tacoPath)
+    );
+
+    try {
+      await tacoSession.initialize({
+        version: 1,
+        kind: "value",
+        archivePath: ["METADATA/samples.parquet"],
+        innerFormat: "parquet",
+        row: 1,
+        column: "city",
+      });
+      await dispatch({ type: "ready" });
+
+      const errMsg = postedMessages.find((m) => m.type === "error");
+      if (
+        errMsg &&
+        String(errMsg.message).includes("Failed to load DuckDB 'zipfs' extension")
+      ) {
+        t.skip(`zipfs extension unavailable offline: ${errMsg.message}`);
+        return;
+      }
+
+      const schemaMsg = postedMessages.find((m) => m.type === "schemaLoaded");
+      assert.ok(schemaMsg, "Expected schemaLoaded for .tacozip");
+      assert.deepEqual(
+        schemaMsg.schema.tables.map((tbl) => tbl.name),
+        ["METADATA/samples", "COLLECTION"]
+      );
+      assert.equal(schemaMsg.schema.tables[0].rowCount, 2);
+
+      const queryMsg = postedMessages.find((m) => m.type === "queryResult");
+      assert.ok(queryMsg, "Expected queryResult for .tacozip deep-link");
+      assert.equal(queryMsg.table, "METADATA/samples");
+      assert.equal(queryMsg.highlightRow, 1);
+      assert.equal(queryMsg.highlightColumn, "city");
+      assert.deepEqual(queryMsg.rows, [
+        [1, "Berlin"],
+        [2, "Paris"],
+      ]);
+    } finally {
+      tacoSession.dispose();
+    }
+  });
+
   it("opens .vortex files and applies deep-link highlighting when vortex extension is available", async (t) => {
     const { DripViewSession } = env.exports.ai;
     const vortexPath = join(sessionDir, "session-sample.vortex");

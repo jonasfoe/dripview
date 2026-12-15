@@ -153,7 +153,7 @@ const EXTENSION_SPECS: Record<
   zipfs: {
     installSql: "INSTALL zipfs FROM community",
     errorPrefix:
-      "Failed to load DuckDB 'zipfs' extension for .mzpeak container files (first open requires internet access to download it)",
+      "Failed to load DuckDB 'zipfs' extension for .mzpeak, .tacozip, and .zip container files (first open requires internet access to download it)",
   },
   mysql: {
     installSql: "INSTALL mysql",

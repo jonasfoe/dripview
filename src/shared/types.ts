@@ -99,6 +99,8 @@ export const SUPPORTED_DATA_EXTENSIONS = [
   "jsonl",
   "ndjson",
   "mzpeak",
+  "tacozip",
+  "zip",
   "gz",
   "zst",
 ] as const;

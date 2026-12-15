@@ -704,6 +704,89 @@ describe("DripView format engines and DuckDBProvider", () => {
     }
   });
 
+  it("opens .tacozip and opt-in .zip Parquet containers via zipfs", async (t) => {
+    const { DuckDBProvider } = env.exports;
+    const samplesParquet = join(env.workDir, "taco-samples.parquet");
+    const zipItemsParquet = join(env.workDir, "zip-items.parquet");
+    const tacoPath = join(env.workDir, "sentinel.tacozip");
+    const zipPath = join(env.workDir, "bundle.zip");
+
+    {
+      const inst = await DuckDBInstance.create();
+      const conn = await inst.connect();
+      try {
+        await conn.run(
+          `COPY (SELECT 1 AS tile_id, 'Berlin' AS city UNION ALL SELECT 2, 'Munich') TO '${samplesParquet.replace(/'/g, "''")}' (FORMAT PARQUET)`
+        );
+        await conn.run(
+          `COPY (SELECT 10 AS id, 'alpha' AS label) TO '${zipItemsParquet.replace(/'/g, "''")}' (FORMAT PARQUET)`
+        );
+      } finally {
+        conn.disconnectSync();
+        inst.closeSync();
+      }
+    }
+
+    writeStoredZip(tacoPath, [
+      ["COLLECTION.json", JSON.stringify({ id: "eo-berlin", version: "1.0" })],
+      ["METADATA/samples.parquet", readFileSync(samplesParquet)],
+    ]);
+    writeStoredZip(zipPath, [
+      ["nested/items.parquet", readFileSync(zipItemsParquet)],
+      ["notes.csv", "id,note\n10,ok\n"],
+    ]);
+
+    const tacoProvider = new DuckDBProvider(tacoPath);
+    try {
+      try {
+        await tacoProvider.connect();
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (msg.includes("Failed to load DuckDB 'zipfs' extension")) {
+          t.skip(`zipfs extension unavailable offline: ${msg}`);
+          return;
+        }
+        throw err;
+      }
+
+      const tacoSchema = await tacoProvider.getSchema({ lazyCounts: true });
+      assert.deepEqual(
+        tacoSchema.tables.map((tbl) => tbl.name),
+        ["METADATA/samples", "COLLECTION"]
+      );
+      const samplesTbl = tacoSchema.tables.find((tbl) => tbl.name === "METADATA/samples");
+      assert.equal(samplesTbl?.rowCount, 2);
+      assert.equal(Boolean(samplesTbl?.rowCountEstimated), false);
+      const colTbl = tacoSchema.tables.find((tbl) => tbl.name === "COLLECTION");
+      assert.equal(colTbl?.rowCount, 1);
+
+      const tacoPage = await tacoProvider.getTableData("METADATA/samples", 0);
+      assert.deepEqual(tacoPage.rows, [
+        [1, "Berlin"],
+        [2, "Munich"],
+      ]);
+    } finally {
+      tacoProvider.dispose();
+    }
+
+    const zipProvider = new DuckDBProvider(zipPath);
+    try {
+      await zipProvider.connect();
+      const zipSchema = await zipProvider.getSchema({ lazyCounts: true });
+      assert.deepEqual(
+        zipSchema.tables.map((tbl) => tbl.name),
+        ["nested/items", "notes"]
+      );
+      assert.equal(zipSchema.tables[0].rowCount, 1);
+      const joined = await zipProvider.runQuery(
+        'SELECT i.id, i.label, n.note FROM "nested/items" i JOIN "notes" n USING (id)'
+      );
+      assert.deepEqual(joined.rows, [[10, "alpha", "ok"]]);
+    } finally {
+      zipProvider.dispose();
+    }
+  });
+
   it("reads and attaches Vortex (.vortex) files when vortex extension is available", async (t) => {
     const { DuckDBProvider } = env.exports;
     const vortexPath = join(env.workDir, "sample.vortex");

@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **TACO (`.tacozip`) & opt-in Parquet-in-`.zip` container viewing:** Generalized DripView's `zipfs` container adapter to open `.tacozip` containers (default editor + `COLLECTION.json`) and opt-in `.zip` archives via **Open with DripView** or DripGrep deep-links without hijacking standard `.zip` clicks.
+
 ## [0.8.0] - 2026-12-14
 
 ### Added

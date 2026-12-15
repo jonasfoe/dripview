@@ -69,7 +69,11 @@ for (const spec of SINGLE_FILE_FORMAT_SPECS) {
   }
 }
 
-export const ZIP_CONTAINER_EXTENSIONS = [".mzpeak"] as const;
+export const ZIP_CONTAINER_EXTENSIONS = [
+  ".mzpeak",
+  ".tacozip",
+  ".zip",
+] as const;
 const ZIP_CONTAINER_EXTS = new Set<string>(ZIP_CONTAINER_EXTENSIONS);
 
 const DATA_FILE_EXTS = new Set<string>([
@@ -140,6 +144,10 @@ export function isZipContainerFile(filePath: string): boolean {
 
 export function isMzPeakFile(filePath: string): boolean {
   return getLogicalExtension(filePath) === ".mzpeak";
+}
+
+export function isTacoZipFile(filePath: string): boolean {
+  return getLogicalExtension(filePath) === ".tacozip";
 }
 
 function normalizeMemberPath(memberPath: string): string {

@@ -26,6 +26,7 @@ const DATA_VIEWER_SUFFIXES = [
   ".ipc",
   ".feather",
   ".mzpeak",
+  ".tacozip",
 ] as const;
 
 const TEXT_VIEWER_SUFFIXES = [

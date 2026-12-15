@@ -232,6 +232,8 @@ describe("DripView pure unit tests", () => {
 
     const {
       isMzPeakFile,
+      isTacoZipFile,
+      isZipContainerFile,
       isZipContainerMemberSupported,
       buildZipfsMemberUri,
       assignZipContainerTableNames,
@@ -241,6 +243,15 @@ describe("DripView pure unit tests", () => {
     } = env.exports;
     assert.equal(isMzPeakFile("/data/sample.mzpeak"), true);
     assert.equal(isMzPeakFile("/data/sample.parquet"), false);
+    assert.equal(isTacoZipFile("/data/sentinel.tacozip"), true);
+    assert.equal(isTacoZipFile("/data/sample.zip"), false);
+    assert.equal(isZipContainerFile("/data/sample.mzpeak"), true);
+    assert.equal(isZipContainerFile("/data/sentinel.tacozip"), true);
+    assert.equal(isZipContainerFile("/data/archive.zip"), true);
+    assert.equal(isZipContainerFile("/data/sample.parquet"), false);
+    assert.ok(SUPPORTED_DATA_EXTENSIONS.includes("tacozip"));
+    assert.ok(SUPPORTED_DATA_EXTENSIONS.includes("zip"));
+    assert.equal(ATTACHABLE_DATA_EXTENSIONS.includes("zip"), false);
     assert.equal(isZipContainerMemberSupported("spectra_metadata.parquet"), true);
     assert.equal(isZipContainerMemberSupported("mzpeak_index.json"), true);
     assert.equal(isZipContainerMemberSupported("events.vortex"), false);
@@ -365,6 +376,19 @@ describe("DripView pure unit tests", () => {
       ),
       "spectra_metadata"
     );
+
+    const tacoAdapter = createDuckDBSourceAdapter("/tmp/eo.tacozip");
+    assert.equal(tacoAdapter.kind, "zip-container");
+    assert.equal(
+      tacoAdapter.resolveDeepLinkTable?.(
+        { archivePath: ["METADATA/samples.parquet"] },
+        ["METADATA/samples", "COLLECTION"]
+      ),
+      "METADATA/samples"
+    );
+
+    const plainZipAdapter = createDuckDBSourceAdapter("/tmp/bundle.zip");
+    assert.equal(plainZipAdapter.kind, "zip-container");
 
     const sqliteAdapter = createDuckDBSourceAdapter("/tmp/store.sqlite");
     assert.equal(sqliteAdapter.kind, "sqlite");
@@ -1933,6 +1957,14 @@ describe("DripView pure unit tests", () => {
     assert.equal(
       resolveCustomEditorViewType(Uri.file("/tmp/run.mzpeak")),
       "dripview.dataViewer"
+    );
+    assert.equal(
+      resolveCustomEditorViewType(Uri.file("/tmp/eo.tacozip")),
+      "dripview.dataViewer"
+    );
+    assert.equal(
+      resolveCustomEditorViewType(Uri.file("/tmp/bundle.zip")),
+      undefined
     );
     assert.equal(
       resolveCustomEditorViewType(Uri.file("/tmp/table.csv")),

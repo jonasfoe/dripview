@@ -12,7 +12,10 @@ import {
   DripViewEditorProvider,
   resolveCustomEditorViewType,
 } from "./customEditorProvider";
-import { isZipContainerFile } from "./duckdbFormats";
+import {
+  isZipContainerFile,
+  isZipContainerMemberSupported,
+} from "./duckdbFormats";
 import { closeSharedDuckDBInstance } from "./duckdbSharedInstance";
 import { sessionRegistry } from "./sessionRegistry";
 import {
@@ -228,7 +231,9 @@ export function activate(context: vscode.ExtensionContext): DripViewApi {
     if (target?.archivePath && target.archivePath.length > 0) {
       const targetPath = normalized.fsPath || normalized.path;
       const canOpenZipContainer =
-        isZipContainerFile(targetPath) && target.archivePath.length === 1;
+        isZipContainerFile(targetPath) &&
+        target.archivePath.length === 1 &&
+        isZipContainerMemberSupported(target.archivePath[0]);
       if (!canOpenZipContainer) {
         const archiveName = path.basename(targetPath);
         const memberLabel = target.archivePath.join("!/");

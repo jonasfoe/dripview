@@ -854,6 +854,59 @@ function buildMatchedDiffRow(
   };
 }
 
+const IN_MEMORY_EXACT_KEY_RE = /^(?:id|uuid|guid|pk|key|primary_key)$/i;
+const IN_MEMORY_SUFFIX_KEY_RE = /(?:_id|_uuid|_key|_code|Id|Key|Code)$/;
+
+export function detectInMemoryAutoKey(
+  snapCols: readonly ColumnInfo[],
+  snapRows: readonly unknown[][],
+  currCols: readonly ColumnInfo[],
+  currRows: readonly unknown[][],
+  sharedColumns?: readonly string[]
+): string[] {
+  if (snapRows.length === 0 || currRows.length === 0) return [];
+  const shared =
+    sharedColumns ?? alignDiffColumns(snapCols, currCols).sharedColumns;
+  if (shared.length === 0) return [];
+
+  const tier1: string[] = [];
+  const tier2: string[] = [];
+  for (const name of shared) {
+    if (IN_MEMORY_EXACT_KEY_RE.test(name)) tier1.push(name);
+    else if (IN_MEMORY_SUFFIX_KEY_RE.test(name)) tier2.push(name);
+  }
+  const candidates = [...tier1, ...tier2].slice(0, 3);
+  if (candidates.length === 0) return [];
+
+  const isUniqueNonNull = (
+    rows: readonly unknown[][],
+    colIdx: number
+  ): boolean => {
+    if (colIdx < 0) return false;
+    const seen = new Set<string>();
+    for (let i = 0; i < rows.length; i++) {
+      const val = rows[i]?.[colIdx];
+      if (val === null || val === undefined) return false;
+      const key = String(val);
+      if (seen.has(key)) return false;
+      seen.add(key);
+    }
+    return true;
+  };
+
+  for (const col of candidates) {
+    const leftIdx = snapCols.findIndex((c) => c.name === col);
+    const rightIdx = currCols.findIndex((c) => c.name === col);
+    if (
+      isUniqueNonNull(snapRows, leftIdx) &&
+      isUniqueNonNull(currRows, rightIdx)
+    ) {
+      return [col];
+    }
+  }
+  return [];
+}
+
 export function computeTableDiff(
   snapCols: readonly ColumnInfo[],
   snapRows: readonly unknown[][],

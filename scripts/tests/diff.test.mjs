@@ -589,4 +589,105 @@ describe("DripView Git diff views & DuckDB compare", () => {
       cmpSession.dispose();
     }
   });
+
+  it("opens directly in Diff view when webview ready fires concurrently with initialize(), and auto-detects keys on Snapshot Compare", async () => {
+    const { gitSupport, ai } = env.exports;
+    const { DripViewSession } = ai;
+
+    // 1. Concurrent ready during Unified Git Diff initialization (regression for Table-view race)
+    const mat = await gitSupport.materializeGitFile(csvPath, "HEAD");
+    const raceWv = createMockWebview();
+    const raceSession = new DripViewSession(
+      createMockContext(env.mockVscode),
+      raceWv.webview,
+      env.mockVscode.Uri.parse(
+        `dripview-diff://git/${encodeURIComponent(csvPath)}?ref=HEAD`
+      ),
+      undefined,
+      {
+        workingFilePath: csvPath,
+        baseTempPath: mat.filePath,
+        baseRef: "HEAD",
+        baseDisplayRef: "HEAD",
+        cleanupBase: mat.cleanup,
+      }
+    );
+    try {
+      const initPromise = raceSession.initialize();
+      await new Promise((r) => setTimeout(r, 1));
+      const readyPromise = raceWv.dispatch({ type: "ready" });
+      await Promise.all([initPromise, readyPromise]);
+
+      const diffMsg = raceWv.postedMessages.find((m) => m.type === "diffResult");
+      assert.ok(diffMsg, "diffResult must be posted even when ready fires mid-init");
+      assert.equal(diffMsg.engine, "duckdb");
+      assert.deepEqual(diffMsg.autoKeyColumns, ["id"]);
+      assert.equal(
+        raceWv.postedMessages.some((m) => m.type === "queryResult"),
+        false,
+        "must not fall back to loading Table view queryResult on a Git Diff tab"
+      );
+    } finally {
+      raceSession.dispose();
+    }
+
+    // 2. Manual Snapshot -> Compare auto-detects CustomerId on shifted rows and supports switching back to Positional
+    const baseCsv = join(env.workDir, "snap_auto.csv");
+    writeFileSync(
+      baseCsv,
+      "CustomerId,FirstName,City\n1,Luís,São Paulo\n2,Leonie,Stuttgart\n3,François,Montréal\n",
+      "utf8"
+    );
+    const snapWv = createMockWebview();
+    const snapSession = new DripViewSession(
+      createMockContext(env.mockVscode),
+      snapWv.webview,
+      env.mockVscode.Uri.file(baseCsv)
+    );
+    try {
+      await snapSession.initialize();
+      await snapWv.dispatch({ type: "ready" });
+      const initRes = snapWv.postedMessages.find((m) => m.type === "queryResult");
+      assert.ok(initRes);
+
+      await snapWv.dispatch({
+        type: "takeSnapshot",
+        resultId: initRes.resultId,
+      });
+
+      await snapWv.dispatch({
+        type: "runQuery",
+        sql: "SELECT 0 AS CustomerId, 'Ada' AS FirstName, 'London' AS City UNION ALL SELECT 1, 'Luís', 'São Paulo' UNION ALL SELECT 2, 'Leonie', 'Munich' UNION ALL SELECT 3, 'François', 'Montréal'",
+      });
+      const updatedRes = snapWv.postedMessages[snapWv.postedMessages.length - 1];
+      await snapWv.dispatch({
+        type: "compareSnapshot",
+        resultId: updatedRes.resultId,
+      });
+
+      const autoSnapDiff = snapWv.postedMessages[snapWv.postedMessages.length - 1];
+      assert.equal(autoSnapDiff.type, "diffResult");
+      assert.equal(autoSnapDiff.engine, "memory");
+      assert.deepEqual(autoSnapDiff.autoKeyColumns, ["CustomerId"]);
+      assert.deepEqual(autoSnapDiff.keyColumns, ["CustomerId"]);
+      assert.deepEqual(autoSnapDiff.summary, {
+        added: 1,
+        removed: 0,
+        changed: 1,
+        unchanged: 2,
+      });
+
+      await snapWv.dispatch({
+        type: "updateDiffOptions",
+        keyColumns: [],
+      });
+      const posSnapDiff = snapWv.postedMessages[snapWv.postedMessages.length - 1];
+      assert.deepEqual(posSnapDiff.keyColumns, []);
+      assert.deepEqual(posSnapDiff.autoKeyColumns, ["CustomerId"]);
+      assert.equal(posSnapDiff.summary.added, 1);
+      assert.equal(posSnapDiff.summary.changed, 3);
+    } finally {
+      snapSession.dispose();
+    }
+  });
 });

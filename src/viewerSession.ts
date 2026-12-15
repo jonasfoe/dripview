@@ -60,6 +60,7 @@ import {
   buildWhereClauseSql,
   computeColumnSummaryInMemory,
   computeTableDiff,
+  detectInMemoryAutoKey,
   extractHighlightSearch,
   filterRowsByColumnFilters,
   formatRangeAsTsv,
@@ -126,6 +127,7 @@ type ActiveDiffState =
       schemaChanges: DiffSchemaChanges;
       sharedColumns: string[];
       keyColumns: string[];
+      autoKeyColumns?: string[];
       duplicateKeys?: boolean;
       snapshotLabel: string;
       currentLabel: string;
@@ -364,13 +366,14 @@ export class DripViewSession implements vscode.Disposable {
           : await provider.attachFile(cfg.baseTempPath, "git_base");
         this.gitDiffBaseAlias = baseAlias;
         this.onLabelResolved?.(provider.sourceLabel);
-        this.cachedSchema = await provider.getSchema({ lazyCounts: true });
+        const schema = await provider.getSchema({ lazyCounts: true });
+        let initialDiff: ActiveDiffState | null = null;
         if (!this.disposed && this.navGen === initGen) {
-          const paired = pairGitDiffTables(this.cachedSchema.tables, baseAlias);
+          const paired = pairGitDiffTables(schema.tables, baseAlias);
           const firstTarget =
             paired.find((t) => t.status === "both") ?? paired[0];
           if (firstTarget) {
-            this.activeDiff = await this.computeDuckDbDiffForPair({
+            initialDiff = await this.computeDuckDbDiffForPair({
               kind: "git",
               leftRel: firstTarget.leftRel,
               rightRel: firstTarget.rightRel,
@@ -383,6 +386,9 @@ export class DripViewSession implements vscode.Disposable {
             });
           }
         }
+        if (this.disposed || this.navGen !== initGen) return;
+        this.cachedSchema = schema;
+        this.activeDiff = initialDiff;
       } else {
         this.provider = await createProviderForUri(
           this.sourceUri,
@@ -703,8 +709,8 @@ export class DripViewSession implements vscode.Disposable {
       if (this.activeDiff) {
         this.hasSentInitialTable = true;
         await this.postDiffPage(0);
-        return;
       }
+      return;
     }
     const prefetched = this.prefetchedInitial;
     const canUsePrefetch =
@@ -1359,6 +1365,7 @@ export class DripViewSession implements vscode.Disposable {
         schemaChanges: diff.schemaChanges,
         sharedColumns: diff.sharedColumns,
         keyColumns: diff.keyColumns,
+        ...(diff.autoKeyColumns ? { autoKeyColumns: diff.autoKeyColumns } : {}),
         ...(diff.duplicateKeys ? { duplicateKeys: true } : {}),
         engine: "memory",
       };
@@ -2529,15 +2536,22 @@ export class DripViewSession implements vscode.Disposable {
           if (!current || this.activeResult?.id !== resultId || !this.snapshot) {
             break;
           }
-          const keyColumns = Array.isArray(msg.keyColumns)
+          const explicitKeys = Array.isArray(msg.keyColumns)
             ? msg.keyColumns.filter((k): k is string => typeof k === "string")
             : undefined;
+          const autoKeys = detectInMemoryAutoKey(
+            this.snapshot.columns,
+            this.snapshot.rows,
+            current.columns,
+            current.rows
+          );
+          const effectiveKeys = explicitKeys ?? autoKeys;
           const diff = computeTableDiff(
             this.snapshot.columns,
             this.snapshot.rows,
             current.columns,
             current.rows,
-            keyColumns ? { keyColumns } : undefined
+            effectiveKeys.length > 0 ? { keyColumns: effectiveKeys } : undefined
           );
           this.activeDiff = {
             mode: "memory",
@@ -2552,6 +2566,7 @@ export class DripViewSession implements vscode.Disposable {
             schemaChanges: diff.schemaChanges,
             sharedColumns: diff.sharedColumns,
             keyColumns: diff.keyColumns,
+            autoKeyColumns: autoKeys,
             duplicateKeys: diff.duplicateKeys,
             snapshotLabel: this.snapshot.label,
             currentLabel: current.label,

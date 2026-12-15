@@ -2223,7 +2223,7 @@ describe("DripView pure unit tests", () => {
   });
 
   it("aligns diff schemas, computes key-matched diffs, parses git URIs, and builds DuckDB diff SQL", () => {
-    const { alignDiffColumns, computeTableDiff, gitSupport, duckdbDiff } =
+    const { alignDiffColumns, computeTableDiff, detectInMemoryAutoKey, gitSupport, duckdbDiff } =
       env.exports;
 
     // 1. alignDiffColumns: added, removed, reordered, type-changed
@@ -2427,5 +2427,48 @@ describe("DripView pure unit tests", () => {
     });
     assert.ok(planAllKeys.summarySql.includes("WHEN FALSE THEN 'changed'"));
     assert.ok(planAllKeys.summarySql.includes('PARTITION BY "id", "code"'));
+
+    // 5. detectInMemoryAutoKey
+    assert.deepEqual(
+      detectInMemoryAutoKey(
+        [
+          { name: "CustomerId", type: "BIGINT" },
+          { name: "Name", type: "VARCHAR" },
+        ],
+        [
+          [1, "Alice"],
+          [2, "Bob"],
+        ],
+        [
+          { name: "CustomerId", type: "BIGINT" },
+          { name: "Name", type: "VARCHAR" },
+        ],
+        [
+          [0, "Ada"],
+          [1, "Alice"],
+          [2, "Bob"],
+        ]
+      ),
+      ["CustomerId"]
+    );
+    // Rejects duplicate or null keys and falls back to []
+    assert.deepEqual(
+      detectInMemoryAutoKey(
+        [{ name: "id", type: "BIGINT" }],
+        [[1], [1]],
+        [{ name: "id", type: "BIGINT" }],
+        [[1], [2]]
+      ),
+      []
+    );
+    assert.deepEqual(
+      detectInMemoryAutoKey(
+        [{ name: "id", type: "BIGINT" }],
+        [[null], [2]],
+        [{ name: "id", type: "BIGINT" }],
+        [[1], [2]]
+      ),
+      []
+    );
   });
 });

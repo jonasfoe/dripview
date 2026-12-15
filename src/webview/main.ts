@@ -682,22 +682,26 @@ function renderResult(result: QueryResultMsg): void {
   syncActionTooltipsForEngine();
 
   ui.setViewControlsVisible(state.columns.length > 0);
+  els.diffViewBtn.style.display = state.diff.hasDiff ? "" : "none";
 
   if (state.activeView === "chart") {
     els.gridWrapper.style.display = "none";
     els.chartPanel.style.display = "flex";
     els.diffPanel.style.display = "none";
+    els.diffViewBtn.classList.remove("active");
     charts.populateChartControls();
     charts.ensureChartData();
   } else if (state.activeView === "diff") {
     state.activeView = "table";
     els.tableViewBtn.classList.add("active");
     els.chartViewBtn.classList.remove("active");
+    els.diffViewBtn.classList.remove("active");
     els.gridWrapper.style.display = "flex";
     els.chartPanel.style.display = "none";
     els.diffPanel.style.display = "none";
     grid.renderGrid();
   } else {
+    els.diffViewBtn.classList.remove("active");
     els.gridWrapper.style.display = "flex";
     els.chartPanel.style.display = "none";
     els.diffPanel.style.display = "none";
@@ -718,9 +722,19 @@ function renderResult(result: QueryResultMsg): void {
 }
 
 function switchView(view: "table" | "chart" | "diff"): void {
+  if (
+    view === "table" &&
+    state.source.kind === "empty" &&
+    state.schemaTables.length > 0 &&
+    !state.isLoadingResult
+  ) {
+    selectTable(state.schemaTables[0].name, undefined, { skipHistory: true });
+    return;
+  }
   state.activeView = view;
   els.tableViewBtn.classList.toggle("active", view === "table");
   els.chartViewBtn.classList.toggle("active", view === "chart");
+  els.diffViewBtn.classList.toggle("active", view === "diff");
 
   els.gridWrapper.style.display = view === "table" ? "flex" : "none";
   els.chartPanel.style.display = view === "chart" ? "flex" : "none";
@@ -935,6 +949,15 @@ bridge.onMessage((msg: WebviewIncomingMessage) => {
       break;
     case "datasetState":
       renderDatasetState(msg);
+      break;
+    case "gitContext":
+      state.gitContext = {
+        ref: msg.ref,
+        displayRef: msg.displayRef,
+        workingFilePath: msg.workingFilePath,
+      };
+      els.gitUnifiedDiffBtn.style.display = "inline-flex";
+      els.gitUnifiedDiffBtn.title = `Open unified DripView tabular diff (${msg.displayRef} ↔ Working Tree)`;
       break;
     case "settingsUpdated":
       grid.applySettings(msg.settings);
@@ -1184,6 +1207,10 @@ els.cancelQueryBtn.addEventListener("click", () => {
 
 els.tableViewBtn.addEventListener("click", () => switchView("table"));
 els.chartViewBtn.addEventListener("click", () => switchView("chart"));
+els.diffViewBtn.addEventListener("click", () => switchView("diff"));
+els.gitUnifiedDiffBtn.addEventListener("click", () => {
+  bridge.postMessage({ type: "openUnifiedGitDiff" });
+});
 els.engineModeBtn.addEventListener("click", () => {
   const target =
     state.engineState.switchTarget ??
@@ -1258,7 +1285,8 @@ document.addEventListener("keydown", (e) => {
       els.historyDropdown.style.display !== "none" ||
       els.actionsDropdown.style.display !== "none" ||
       document.querySelector(".context-menu") !== null ||
-      document.querySelector(".filter-popover") !== null;
+      document.querySelector(".filter-popover") !== null ||
+      document.querySelector(".diff-key-popover") !== null;
     cellPreview.closeCellPreview();
     filtersCtrl.closeFilterPopover();
     ui.closeTransientPopovers();

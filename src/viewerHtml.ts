@@ -4,7 +4,8 @@ import * as vscode from "vscode";
 export function getViewerHtml(
   wv: vscode.Webview,
   extensionUri: vscode.Uri,
-  filePath: string
+  filePath: string,
+  displayLabel?: string
 ): string {
   const styleUri = wv.asWebviewUri(
     vscode.Uri.joinPath(extensionUri, "src", "webview", "style.css")
@@ -16,7 +17,7 @@ export function getViewerHtml(
     vscode.Uri.joinPath(extensionUri, "dist", "editor.js")
   );
   const nonce = getNonce();
-  const fileName = path.basename(filePath);
+  const fileName = displayLabel || path.basename(filePath);
   const modKey = process.platform === "darwin" ? "Cmd" : "Ctrl";
 
   return /*html*/ `<!DOCTYPE html>
@@ -154,10 +155,12 @@ export function getViewerHtml(
         <div class="view-toggle-left" id="view-toggle-left" style="display:none">
           <button class="view-btn active" id="table-view-btn">Table</button>
           <button class="view-btn" id="chart-view-btn">Chart</button>
+          <button class="view-btn" id="diff-view-btn" style="display:none">Diff</button>
         </div>
         <div class="status-bar" id="status-bar"></div>
         <span class="dataset-badge" id="dataset-badge" style="display:none"></span>
         <select class="snapshot-select" id="snapshot-select" style="display:none" title="Switch Iceberg snapshot"></select>
+        <button type="button" class="git-diff-launch-btn" id="git-unified-diff-btn" style="display:none" title="Open unified DripView tabular diff against Working Tree">Unified Diff ⇄</button>
         <button type="button" class="engine-mode-btn" id="engine-mode-btn" style="display:none"></button>
         <div class="view-toggle-right" id="view-toggle-right" style="display:none">
           <button class="btn btn-secondary btn-sm" id="snapshot-btn" title="Save a snapshot of the current view to compare against another query or attached file/table (use + in Schema to attach files)">Snapshot</button>

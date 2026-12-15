@@ -9,12 +9,15 @@ import {
   type DuckDBExtensionName,
 } from "./duckdbExtensions";
 import {
+  assignZipContainerTableNames,
   buildSqliteImmutableUri,
+  buildZipfsMemberUri,
   escapeSqlLiteral,
   findSingleFileFormatSpec,
   isSqliteLockError,
   isUncPath,
   isXlsxFile,
+  isZipContainerMemberSupported,
   quoteIdent,
   readerFn,
 } from "./duckdbFormats";
@@ -22,6 +25,7 @@ import {
 export type AttachedSource =
   | { kind: "file"; filePath: string; alias: string; useTempView: boolean }
   | { kind: "xlsx"; filePath: string; alias: string; sheets: string[] }
+  | { kind: "zip-container"; filePath: string; alias: string }
   | { kind: "duckdb"; filePath: string; alias: string }
   | { kind: "sqlite"; filePath: string; alias: string }
   | { kind: "mysql" | "postgres"; params: RemoteConnectionParams; alias: string };
@@ -195,6 +199,58 @@ export async function applyAttachedSource(
         throw lastErr instanceof Error
           ? lastErr
           : new Error(`Failed to load sheets from '${src.filePath}'.`);
+      }
+      break;
+    }
+    case "zip-container": {
+      await ensureDuckDBExtension(conn, opts.loadedExtensions, "zipfs");
+      await conn.run("SET zipfs_split = '!/'");
+      const qAlias = quoteIdent(src.alias);
+      const escapedArchive = escapeSqlLiteral(src.filePath);
+      const contentsReader = await conn.runAndReadAll(
+        `SELECT file_name, is_directory, is_encrypted FROM zip_contents('${escapedArchive}')`
+      );
+      const memberPaths: string[] = [];
+      for (const row of contentsReader.getRows()) {
+        const fileName = typeof row[0] === "string" ? row[0] : "";
+        const isDirectory = Boolean(row[1]);
+        const isEncrypted = Boolean(row[2]);
+        if (
+          !isDirectory &&
+          !isEncrypted &&
+          isZipContainerMemberSupported(fileName)
+        ) {
+          memberPaths.push(fileName.replace(/\\/g, "/").replace(/^\/+/, ""));
+        }
+      }
+      const entries = assignZipContainerTableNames(memberPaths);
+      await conn.run(`ATTACH ':memory:' AS ${qAlias}`);
+      let createdCount = 0;
+      let lastErr: unknown;
+      for (const { memberPath, tableName } of entries) {
+        const zipUri = buildZipfsMemberUri(src.filePath, memberPath);
+        const escapedUri = escapeSqlLiteral(zipUri);
+        const qView = `${qAlias}.${quoteIdent(tableName)}`;
+        try {
+          await conn.run(
+            `CREATE OR REPLACE VIEW ${qView} AS SELECT * FROM ${readerFn(memberPath)}('${escapedUri}')`
+          );
+          createdCount++;
+        } catch (err: unknown) {
+          lastErr = err;
+        }
+      }
+      if (createdCount === 0) {
+        try {
+          await conn.run(`DETACH IF EXISTS ${qAlias}`);
+        } catch {
+          /* ignore cleanup */
+        }
+        throw lastErr instanceof Error
+          ? lastErr
+          : new Error(
+              `No readable Parquet or tabular entries found in '${src.filePath}'.`
+            );
       }
       break;
     }

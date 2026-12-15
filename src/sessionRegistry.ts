@@ -21,6 +21,7 @@ export interface SessionPanelLike {
 
 export interface SessionTargetLike {
   applyTarget(target: DeepLinkTarget): Promise<void>;
+  getSourceFilePath?(): string | undefined;
   promptAttachDatabase?(): Promise<void>;
   getAiContext?(opts?: {
     includeSampleRows?: boolean;

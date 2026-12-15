@@ -1,3 +1,4 @@
+import * as fs from "fs";
 import * as path from "path";
 import * as vscode from "vscode";
 import { ensureAiNoticeAcknowledged } from "./aiNotice";
@@ -17,6 +18,12 @@ import {
   isZipContainerMemberSupported,
 } from "./duckdbFormats";
 import { closeSharedDuckDBInstance } from "./duckdbSharedInstance";
+import {
+  extractUriFromCommandArg,
+  listGitRevisions,
+  materializeGitFile,
+  parseGitUri,
+} from "./gitSupport";
 import { sessionRegistry } from "./sessionRegistry";
 import {
   DATABASE_FILE_EXTENSIONS,
@@ -29,6 +36,8 @@ export interface DripViewApi {
   openFile(uri?: vscode.Uri | string): Promise<void>;
   openFolder(uri?: vscode.Uri | string): Promise<void>;
   openAt(uri: vscode.Uri | string, target?: DeepLinkTarget): Promise<void>;
+  diffWithGitHead(uri?: vscode.Uri | string, refOverride?: string): Promise<void>;
+  diffWithGitRevision(uri?: vscode.Uri | string): Promise<void>;
   receiveConnectionParams(
     requestId: string,
     params: RemoteConnectionParams
@@ -263,6 +272,168 @@ export function activate(context: vscode.ExtensionContext): DripViewApi {
     await openWithCustomEditorOrPanel(normalized, { preview: true, target });
   };
 
+  const resolveGitDiffTarget = async (
+    arg?: unknown
+  ): Promise<{ filePath: string; initialRef?: string } | undefined> => {
+    const fromArg = extractUriFromCommandArg(arg);
+    if (fromArg) {
+      if (fromArg.scheme === "git") {
+        const parsed = parseGitUri(fromArg);
+        if (parsed?.filePath) {
+          return { filePath: parsed.filePath, initialRef: parsed.ref };
+        }
+      }
+      if (fromArg.scheme === "file") {
+        return { filePath: fromArg.fsPath };
+      }
+    }
+
+    const activeFile = sessionRegistry
+      .getActive()
+      ?.session.getSourceFilePath?.();
+    if (activeFile) {
+      return { filePath: activeFile };
+    }
+
+    const editorUri = vscode.window.activeTextEditor?.document?.uri;
+    if (editorUri) {
+      if (editorUri.scheme === "git") {
+        const parsed = parseGitUri(editorUri);
+        if (parsed?.filePath) {
+          return { filePath: parsed.filePath, initialRef: parsed.ref };
+        }
+      }
+      if (editorUri.scheme === "file") {
+        return { filePath: editorUri.fsPath };
+      }
+    }
+
+    const tabInput = vscode.window.tabGroups?.activeTabGroup?.activeTab
+      ?.input as
+      | { uri?: vscode.Uri; modified?: vscode.Uri }
+      | undefined;
+    const tabUri = tabInput?.modified ?? tabInput?.uri;
+    if (tabUri) {
+      if (tabUri.scheme === "git") {
+        const parsed = parseGitUri(tabUri);
+        if (parsed?.filePath) {
+          return { filePath: parsed.filePath, initialRef: parsed.ref };
+        }
+      }
+      if (tabUri.scheme === "file") {
+        return { filePath: tabUri.fsPath };
+      }
+    }
+
+    const files = await vscode.window.showOpenDialog({
+      canSelectFiles: true,
+      canSelectFolders: false,
+      canSelectMany: false,
+      defaultUri: vscode.workspace.workspaceFolders?.[0]?.uri,
+      openLabel: "Diff File with Git",
+      filters: {
+        "Data Files": [...SUPPORTED_DATA_EXTENSIONS],
+      },
+    });
+    if (!files || files.length === 0) return undefined;
+    return { filePath: files[0].fsPath };
+  };
+
+  const openGitDiffForFile = async (
+    filePath: string,
+    ref: string
+  ): Promise<void> => {
+    const resolved = path.resolve(filePath);
+    if (!fs.existsSync(resolved)) {
+      void vscode.window.showErrorMessage(
+        `Working tree file not found: ${resolved}`
+      );
+      return;
+    }
+    try {
+      const mat = await materializeGitFile(resolved, ref);
+      const destFileName = path.basename(mat.filePath);
+      await DripViewPanel.openGitDiff(context, {
+        workingFilePath: resolved,
+        baseTempPath: mat.filePath,
+        baseRef: mat.gitContext.ref,
+        baseDisplayRef: mat.gitContext.displayRef,
+        cleanupBase: mat.cleanup,
+        rematerializeBase: async () => {
+          await materializeGitFile(resolved, ref, {
+            destDir: mat.tmpDir,
+            destFileName,
+          });
+        },
+      });
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      void vscode.window.showErrorMessage(`DripView Git Diff failed: ${message}`);
+    }
+  };
+
+  const diffWithGitHead = async (
+    arg?: unknown,
+    refOverride?: unknown
+  ): Promise<void> => {
+    const target = await resolveGitDiffTarget(arg);
+    if (!target) return;
+    const ref =
+      typeof refOverride === "string"
+        ? refOverride
+        : target.initialRef ?? "HEAD";
+    await openGitDiffForFile(target.filePath, ref);
+  };
+
+  const diffWithGitRevision = async (arg?: unknown): Promise<void> => {
+    const target = await resolveGitDiffTarget(arg);
+    if (!target) return;
+    let revisions;
+    try {
+      revisions = await listGitRevisions(target.filePath);
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      void vscode.window.showErrorMessage(`DripView Git Diff failed: ${message}`);
+      return;
+    }
+
+    type RevisionPickItem = vscode.QuickPickItem & {
+      ref?: string;
+      customRef?: boolean;
+    };
+    const items: RevisionPickItem[] = revisions.map((r) => ({
+      label: r.label,
+      description: r.description,
+      ref: r.ref,
+    }));
+    items.push({
+      label: "$(git-branch) Enter custom Git ref…",
+      description: "Branch, tag, commit SHA, or HEAD~N",
+      customRef: true,
+    });
+
+    const picked = await vscode.window.showQuickPick(items, {
+      title: `DripView: Diff ${path.basename(target.filePath)} with Git Revision`,
+      placeHolder: "Select a Git revision to compare against the working tree",
+    });
+    if (!picked) return;
+
+    let chosenRef = picked.ref;
+    if (picked.customRef) {
+      const entered = await vscode.window.showInputBox({
+        title: "DripView: Custom Git Revision",
+        prompt: "Enter a Git commit SHA, branch, tag, or revision (e.g. HEAD~1)",
+        placeHolder: "HEAD~1",
+        validateInput: (v) =>
+          v.trim().length === 0 ? "Git ref cannot be empty." : undefined,
+      });
+      if (!entered) return;
+      chosenRef = entered.trim();
+    }
+    if (chosenRef === undefined) return;
+    await openGitDiffForFile(target.filePath, chosenRef);
+  };
+
   const openFileCmd = vscode.commands.registerCommand(
     "dripview.openFile",
     openFile
@@ -272,6 +443,14 @@ export function activate(context: vscode.ExtensionContext): DripViewApi {
     openFolder
   );
   const openAtCmd = vscode.commands.registerCommand("dripview.openAt", openAt);
+  const diffGitHeadCmd = vscode.commands.registerCommand(
+    "dripview.diffWithGitHead",
+    diffWithGitHead
+  );
+  const diffGitRevCmd = vscode.commands.registerCommand(
+    "dripview.diffWithGitRevision",
+    diffWithGitRevision
+  );
   const openDbCmd = vscode.commands.registerCommand(
     "dripview.openDatabase",
     openDatabase
@@ -316,6 +495,8 @@ export function activate(context: vscode.ExtensionContext): DripViewApi {
     openFileCmd,
     openFolderCmd,
     openAtCmd,
+    diffGitHeadCmd,
+    diffGitRevCmd,
     openDbCmd,
     attachDbCmd,
     askAiCmd,
@@ -326,7 +507,14 @@ export function activate(context: vscode.ExtensionContext): DripViewApi {
     DripViewEditorProvider.viewType
   );
 
-  return { openFile, openFolder, openAt, receiveConnectionParams };
+  return {
+    openFile,
+    openFolder,
+    openAt,
+    diffWithGitHead,
+    diffWithGitRevision,
+    receiveConnectionParams,
+  };
 }
 
 export function deactivate(): void {

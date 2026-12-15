@@ -74,6 +74,7 @@ import {
   type ColumnInfo,
   type DatasetStateMsg,
   type DeepLinkTarget,
+  type GitRevisionContext,
   type SchemaInfo,
   type SchemaTable,
   type SchemaColumn,
@@ -165,6 +166,14 @@ export interface TableInfo {
   rowCount: number;
 }
 
+export interface DuckDBProviderOptions {
+  sourceLabel?: string;
+  sourceTooltip?: string;
+  gitContext?: GitRevisionContext;
+  onReconnect?: () => Promise<void>;
+  onDispose?: () => void;
+}
+
 export class DuckDBProvider implements IDataProvider {
   private static readonly IDLE_CLOSE_MS = 1000;
   private instance: DuckDBInstance | null = null;
@@ -175,6 +184,10 @@ export class DuckDBProvider implements IDataProvider {
   readonly sourceTooltip: string;
   readonly engineKind = "duckdb" as const;
   readonly dialect?: "mysql" | "postgres";
+  readonly gitContext?: GitRevisionContext;
+  private readonly onReconnectCallback?: () => Promise<void>;
+  private readonly onDisposeCallback?: () => void;
+  private disposeCallbackRan = false;
   private readonly isRemoteSource: boolean;
   private readonly adapter: DuckDBSourceAdapter;
   private tableCatalog = new Map<string, TableCatalogEntry>();
@@ -192,10 +205,14 @@ export class DuckDBProvider implements IDataProvider {
   constructor(
     filePath: string,
     remoteParams?: RemoteConnectionParams,
-    refreshRemoteParams?: () => Promise<RemoteConnectionParams | null>
+    refreshRemoteParams?: () => Promise<RemoteConnectionParams | null>,
+    options?: DuckDBProviderOptions
   ) {
     this.filePath = filePath;
     this.isRemoteSource = Boolean(remoteParams);
+    this.gitContext = options?.gitContext;
+    this.onReconnectCallback = options?.onReconnect;
+    this.onDisposeCallback = options?.onDispose;
     this.adapter = createDuckDBSourceAdapter(
       filePath,
       remoteParams,
@@ -203,11 +220,13 @@ export class DuckDBProvider implements IDataProvider {
     );
     if (remoteParams) {
       this.dialect = remoteParams.dialect;
-      this.sourceLabel = remoteParams.name;
-      this.sourceTooltip = `${remoteParams.user}@${remoteParams.host}:${remoteParams.port}/${remoteParams.database} (DuckDB ATTACH)`;
+      this.sourceLabel = options?.sourceLabel ?? remoteParams.name;
+      this.sourceTooltip =
+        options?.sourceTooltip ??
+        `${remoteParams.user}@${remoteParams.host}:${remoteParams.port}/${remoteParams.database} (DuckDB ATTACH)`;
     } else {
-      this.sourceLabel = path.basename(filePath);
-      this.sourceTooltip = filePath;
+      this.sourceLabel = options?.sourceLabel ?? path.basename(filePath);
+      this.sourceTooltip = options?.sourceTooltip ?? filePath;
     }
   }
 
@@ -239,6 +258,9 @@ export class DuckDBProvider implements IDataProvider {
     this.adapter.onReconnect?.();
     this.tableRowCountCache.clear();
     await this.closeHandlesAsync();
+    if (this.onReconnectCallback) {
+      await this.onReconnectCallback();
+    }
     await this.connect();
   }
 
@@ -665,6 +687,16 @@ export class DuckDBProvider implements IDataProvider {
     }
   }
 
+  private runOnDispose(): void {
+    if (this.disposeCallbackRan) return;
+    this.disposeCallbackRan = true;
+    try {
+      this.onDisposeCallback?.();
+    } catch {
+      /* ignore cleanup errors */
+    }
+  }
+
   dispose(): void {
     this.disposed = true;
     this.interrupt();
@@ -674,6 +706,7 @@ export class DuckDBProvider implements IDataProvider {
     this.tableRowCountCache.clear();
     void this.closeHandlesAsync(drain).finally(() => {
       this.adapter.dispose?.();
+      this.runOnDispose();
     });
   }
 
@@ -737,17 +770,24 @@ export class DuckDBProvider implements IDataProvider {
 
   async attachFile(filePath: string, alias: string): Promise<string> {
     return this.withConnection(async (conn) => {
-      const xlsxSheets = isXlsxFile(filePath)
-        ? readXlsxSheetNames(filePath)
-        : [];
+      const isZipContainer = isZipContainerFile(filePath);
+      const xlsxSheets =
+        !isZipContainer && isXlsxFile(filePath)
+          ? readXlsxSheetNames(filePath)
+          : [];
       const activeConn =
-        xlsxSheets.length > 0
+        isZipContainer || xlsxSheets.length > 0
           ? await this.ensureDedicatedConnection(conn)
           : conn;
       const existingDbs = await this.listExistingDatabaseNames(activeConn);
       const safeAlias = this.allocateSafeAlias(alias, existingDbs);
-      const src: AttachedSource =
-        xlsxSheets.length > 0
+      const src: AttachedSource = isZipContainer
+        ? {
+            kind: "zip-container",
+            filePath,
+            alias: safeAlias,
+          }
+        : xlsxSheets.length > 0
           ? {
               kind: "xlsx",
               filePath,

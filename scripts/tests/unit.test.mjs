@@ -2221,4 +2221,211 @@ describe("DripView pure unit tests", () => {
       undefined
     );
   });
+
+  it("aligns diff schemas, computes key-matched diffs, parses git URIs, and builds DuckDB diff SQL", () => {
+    const { alignDiffColumns, computeTableDiff, gitSupport, duckdbDiff } =
+      env.exports;
+
+    // 1. alignDiffColumns: added, removed, reordered, type-changed
+    const aligned = alignDiffColumns(
+      [
+        { name: "id", type: "INTEGER" },
+        { name: "legacy", type: "VARCHAR" },
+        { name: "score", type: "INTEGER" },
+      ],
+      [
+        { name: "score", type: "DOUBLE" },
+        { name: "id", type: "integer" },
+        { name: "tag", type: "VARCHAR" },
+      ]
+    );
+    assert.deepEqual(aligned.schemaChanges, {
+      added: ["tag"],
+      removed: ["legacy"],
+      typeChanged: [{ name: "score", oldType: "INTEGER", newType: "DOUBLE" }],
+    });
+    assert.deepEqual(aligned.sharedColumns, ["score", "id"]);
+    assert.deepEqual(
+      aligned.columns.map((c) => [c.name, c.status, c.leftIdx, c.rightIdx]),
+      [
+        ["score", "type_changed", 2, 0],
+        ["id", "unchanged", 0, 1],
+        ["tag", "added", -1, 2],
+        ["legacy", "removed", 1, -1],
+      ]
+    );
+
+    // 2. Key-column matching: row inserted at index 0, NULL keys, composite keys, duplicate keys
+    const leftCols = [
+      { name: "id", type: "INTEGER" },
+      { name: "group", type: "VARCHAR" },
+      { name: "val", type: "VARCHAR" },
+      { name: "old_only", type: "VARCHAR" },
+    ];
+    const rightCols = [
+      { name: "id", type: "INTEGER" },
+      { name: "group", type: "VARCHAR" },
+      { name: "val", type: "VARCHAR" },
+      { name: "new_only", type: "VARCHAR" },
+    ];
+    const keyDiff = computeTableDiff(
+      leftCols,
+      [
+        [1, "A", "one", "x"],
+        [2, "B", "two", "y"],
+        [null, "N", "null-key", "z"],
+      ],
+      rightCols,
+      [
+        [0, "Z", "inserted-first", "n0"],
+        [1, "A", "one", "n1"],
+        [2, "B", "two-edited", "n2"],
+        [null, "N", "null-key", "n3"],
+      ],
+      { keyColumns: ["id", "group"] }
+    );
+    assert.deepEqual(keyDiff.summary, {
+      added: 1,
+      removed: 0,
+      changed: 1,
+      unchanged: 2,
+    });
+    assert.deepEqual(keyDiff.keyColumns, ["id", "group"]);
+    assert.equal(keyDiff.duplicateKeys, undefined);
+    assert.deepEqual(keyDiff.schemaChanges, {
+      added: ["new_only"],
+      removed: ["old_only"],
+      typeChanged: [],
+    });
+    assert.equal(keyDiff.rows[0].status, "added");
+    assert.equal(keyDiff.rows[1].status, "unchanged");
+    assert.equal(keyDiff.rows[2].status, "changed");
+    assert.deepEqual(keyDiff.rows[2].changedCells, [
+      { col: 2, oldVal: "two", newVal: "two-edited" },
+    ]);
+    assert.equal(keyDiff.rows[3].status, "unchanged");
+
+    // Duplicate key disambiguation by occurrence rank
+    const dupDiff = computeTableDiff(
+      [
+        { name: "k", type: "VARCHAR" },
+        { name: "v", type: "INTEGER" },
+      ],
+      [
+        ["dup", 10],
+        ["dup", 20],
+      ],
+      [
+        { name: "k", type: "VARCHAR" },
+        { name: "v", type: "INTEGER" },
+      ],
+      [
+        ["dup", 10],
+        ["dup", 99],
+        ["dup", 30],
+      ],
+      { keyColumns: ["k"] }
+    );
+    assert.equal(dupDiff.duplicateKeys, true);
+    assert.deepEqual(dupDiff.summary, {
+      added: 1,
+      removed: 0,
+      changed: 1,
+      unchanged: 1,
+    });
+
+    // 3. parseGitUri & formatVirtualDisplayLabel
+    const sha40 = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
+    const parsedHead = gitSupport.parseGitUri({
+      scheme: "git",
+      fsPath: "/repo/sales.parquet",
+      query: JSON.stringify({ path: "/repo/sales.parquet", ref: "HEAD" }),
+    });
+    assert.deepEqual(parsedHead, {
+      filePath: "/repo/sales.parquet",
+      ref: "HEAD",
+      gitShowRef: "HEAD",
+      displayRef: "HEAD",
+    });
+
+    const parsedIndex = gitSupport.parseGitUri({
+      scheme: "git",
+      fsPath: "/repo/sales.parquet",
+      query: JSON.stringify({ path: "/repo/sales.parquet", ref: "" }),
+    });
+    assert.equal(parsedIndex?.gitShowRef, "");
+    assert.equal(parsedIndex?.displayRef, "index");
+
+    const parsedSha = gitSupport.parseGitUri({
+      scheme: "git",
+      fsPath: "/repo/sales.parquet",
+      query: JSON.stringify({ path: "/repo/sales.parquet", ref: sha40 }),
+    });
+    assert.equal(parsedSha?.displayRef, "a1b2c3d");
+
+    const parsedMalformed = gitSupport.parseGitUri({
+      scheme: "git",
+      fsPath: "/repo/fallback.csv",
+      query: "{bad-json",
+    });
+    assert.equal(parsedMalformed?.filePath, "/repo/fallback.csv");
+    assert.equal(parsedMalformed?.ref, "HEAD");
+
+    assert.equal(
+      gitSupport.parseGitUri({ scheme: "file", fsPath: "/tmp/a.csv" }),
+      null
+    );
+    assert.equal(
+      gitSupport.formatVirtualDisplayLabel({
+        scheme: "memfs",
+        path: "/folder/metrics.csv",
+      }),
+      "metrics.csv (memfs)"
+    );
+    assert.equal(
+      gitSupport.formatVirtualDisplayLabel({
+        scheme: "git",
+        fsPath: "/repo/sales.parquet",
+        query: JSON.stringify({ path: "/repo/sales.parquet", ref: "~" }),
+      }),
+      "sales.parquet (index)"
+    );
+
+    // 4. buildDuckDbDiffPlan SQL generation & collision avoidance
+    const planPos = duckdbDiff.buildDuckDbDiffPlan({
+      leftRel: '"git_base"',
+      rightRel: '"data"',
+      leftCols: [
+        { name: "__dv_lpos", type: "INTEGER" },
+        { name: "val", type: "INTEGER" },
+      ],
+      rightCols: [
+        { name: "__dv_lpos", type: "INTEGER" },
+        { name: "val", type: "VARCHAR" },
+      ],
+    });
+    assert.ok(planPos.summarySql.includes('FULL OUTER JOIN _r ON _l."__dv_lpos_1" = _r."__dv_rpos"'));
+    assert.ok(planPos.summarySql.includes('CAST(_l."val" AS VARCHAR) IS DISTINCT FROM CAST(_r."val" AS VARCHAR)'));
+    assert.ok(
+      planPos
+        .buildPageSql({ onlyChanges: true, page: 2, pageSize: 50 })
+        .includes("LIMIT 50 OFFSET 100")
+    );
+
+    const planAllKeys = duckdbDiff.buildDuckDbDiffPlan({
+      leftRel: '"a"',
+      rightRel: '"b"',
+      leftCols: [
+        { name: "id", type: "INTEGER" },
+        { name: "code", type: "VARCHAR" },
+      ],
+      rightCols: [
+        { name: "id", type: "INTEGER" },
+        { name: "code", type: "VARCHAR" },
+      ],
+      keyColumns: ["id", "code"],
+    });
+    assert.ok(planAllKeys.summarySql.includes("WHEN FALSE THEN 'changed'"));
+    assert.ok(planAllKeys.summarySql.includes('PARTITION BY "id", "code"'));
+  });
 });

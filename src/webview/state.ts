@@ -75,6 +75,8 @@ export interface DiffPageState {
   page: number;
   pageSize: number;
   onlyChanges: boolean;
+  keyColumns: string[];
+  activeTable?: string;
 }
 
 export interface ChartState {
@@ -144,6 +146,11 @@ export interface ViewerState {
   sidebarExpandedWhileNarrow: boolean;
   editorDirty: boolean;
   hasDripGrep: boolean;
+  gitContext: {
+    ref: string;
+    displayRef: string;
+    workingFilePath: string;
+  } | null;
   engineState: EngineUiState;
   settings: ViewerSettings;
   highlight: HighlightTarget | null;
@@ -154,6 +161,7 @@ export interface ViewerState {
   chart: ChartState;
   diff: {
     hasSnapshot: boolean;
+    hasDiff: boolean;
     pageState: DiffPageState | null;
   };
 }
@@ -182,6 +190,7 @@ export function createInitialState(): ViewerState {
     sidebarExpandedWhileNarrow: false,
     editorDirty: false,
     hasDripGrep: false,
+    gitContext: null,
     engineState: {
       engineKind: "duckdb",
       sqlDialect: "duckdb",
@@ -229,6 +238,7 @@ export function createInitialState(): ViewerState {
     },
     diff: {
       hasSnapshot: false,
+      hasDiff: false,
       pageState: null,
     },
   };

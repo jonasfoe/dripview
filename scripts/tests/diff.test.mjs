@@ -1,0 +1,592 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { after, before, describe, it } from "node:test";
+import { DuckDBInstance } from "@duckdb/node-api";
+import {
+  createMockContext,
+  createMockWebview,
+  loadTestEnv,
+  writeStoredZip,
+} from "./harness.mjs";
+
+let env;
+let repoDir;
+let csvPath;
+let parquetPath;
+let xlsxPath;
+let sqlitePath;
+
+function runGit(args, cwd = repoDir) {
+  return execFileSync("git", args, { cwd, encoding: "utf8" });
+}
+
+function writeCustomXlsx(outPath, sheets) {
+  const colLetter = (idx) => String.fromCharCode(65 + idx);
+  const buildSheetXml = (headers, rows) => {
+    const totalRows = rows.length + 1;
+    const dimRef = `A1:${colLetter(headers.length - 1)}${totalRows}`;
+    const makeCell = (ref, val) =>
+      typeof val === "number"
+        ? `<c r="${ref}"><v>${val}</v></c>`
+        : `<c r="${ref}" t="inlineStr"><is><t>${val}</t></is></c>`;
+    const headerCells = headers
+      .map((h, i) => makeCell(`${colLetter(i)}1`, h))
+      .join("");
+    const dataRows = rows
+      .map((row, rIdx) => {
+        const rNum = rIdx + 2;
+        const cells = row
+          .map((v, cIdx) => makeCell(`${colLetter(cIdx)}${rNum}`, v))
+          .join("");
+        return `<row r="${rNum}">${cells}</row>`;
+      })
+      .join("");
+    return (
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+      `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">` +
+      `<dimension ref="${dimRef}"/>` +
+      `<sheetData><row r="1">${headerCells}</row>${dataRows}</sheetData></worksheet>`
+    );
+  };
+
+  const overrides = sheets
+    .map(
+      (_, i) =>
+        `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`
+    )
+    .join("");
+  const sheetTags = sheets
+    .map(
+      (s, i) =>
+        `<sheet name="${s.name}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`
+    )
+    .join("");
+  const relTags = sheets
+    .map(
+      (_, i) =>
+        `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`
+    )
+    .join("");
+
+  const files = [
+    [
+      "[Content_Types].xml",
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-officedocument.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>${overrides}</Types>`,
+    ],
+    [
+      "_rels/.rels",
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>',
+    ],
+    [
+      "xl/workbook.xml",
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>${sheetTags}</sheets></workbook>`,
+    ],
+    [
+      "xl/_rels/workbook.xml.rels",
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${relTags}</Relationships>`,
+    ],
+    ...sheets.map((s, i) => [
+      `xl/worksheets/sheet${i + 1}.xml`,
+      buildSheetXml(s.headers, s.rows),
+    ]),
+  ];
+  writeStoredZip(outPath, files);
+}
+
+async function waitForMessage(postedMessages, predicate, timeoutMs = 4000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const found = postedMessages.find(predicate);
+    if (found) return found;
+    await new Promise((r) => setTimeout(r, 15));
+  }
+  throw new Error("Timed out waiting for webview message");
+}
+
+before(async () => {
+  env = await loadTestEnv();
+  repoDir = join(env.workDir, "git-diff-repo");
+  mkdirSync(repoDir, { recursive: true });
+
+  runGit(["init"]);
+  runGit(["config", "user.email", "test@dripview.local"]);
+  runGit(["config", "user.name", "DripView Test"]);
+
+  // 1. Seed initial committed files
+  csvPath = join(repoDir, "orders.csv");
+  writeFileSync(
+    csvPath,
+    [
+      "id,region,amount,legacy_note",
+      "1,US,100,old1",
+      "2,EU,200,old2",
+      "3,APAC,300,old3",
+    ].join("\n") + "\n",
+    "utf8"
+  );
+
+  parquetPath = join(repoDir, "metrics.parquet");
+  const inst = await DuckDBInstance.create();
+  const conn = await inst.connect();
+  await conn.run(
+    `COPY (SELECT 1 AS id, 'alpha' AS label, 10 AS val UNION ALL SELECT 2, 'beta', 20) TO '${parquetPath.replace(/'/g, "''")}' (FORMAT PARQUET)`
+  );
+
+  xlsxPath = join(repoDir, "workbook.xlsx");
+  writeCustomXlsx(xlsxPath, [
+    {
+      name: "Users",
+      headers: ["id", "name"],
+      rows: [
+        [1, "Alice"],
+        [2, "Bob"],
+      ],
+    },
+    {
+      name: "Legacy",
+      headers: ["code"],
+      rows: [["X1"]],
+    },
+  ]);
+
+  sqlitePath = join(repoDir, "store.sqlite");
+  {
+    const db = new DatabaseSync(sqlitePath);
+    db.exec(
+      "CREATE TABLE items (id INTEGER PRIMARY KEY, title TEXT, qty INTEGER);"
+    );
+    db.exec(
+      "INSERT INTO items VALUES (1, 'Pen', 10), (2, 'Pad', 20);"
+    );
+    db.close();
+  }
+
+  runGit(["add", "."]);
+  runGit(["commit", "-m", "initial datasets"]);
+
+  // 2. Stage an index change to orders.csv, then make a further working-tree edit
+  writeFileSync(
+    csvPath,
+    [
+      "id,region,amount,legacy_note",
+      "1,US,100,staged",
+      "2,EU,200,old2",
+      "3,APAC,300,old3",
+    ].join("\n") + "\n",
+    "utf8"
+  );
+  runGit(["add", "orders.csv"]);
+
+  // Working tree: row 0 inserted at top, row 1 unchanged (except removed col), row 2 modified, row 3 removed, type changed + column added/removed
+  writeFileSync(
+    csvPath,
+    [
+      "id,region,amount,status",
+      "0,US,50.5,new_top",
+      "1,US,100,ok",
+      "2,EU,250,updated",
+    ].join("\n") + "\n",
+    "utf8"
+  );
+
+  await conn.run(
+    `COPY (SELECT 0 AS id, 'zero' AS label, 5 AS val UNION ALL SELECT 1, 'alpha', 10 UNION ALL SELECT 2, 'beta_v2', 20) TO '${parquetPath.replace(/'/g, "''")}' (FORMAT PARQUET)`
+  );
+  conn.disconnectSync();
+  inst.closeSync();
+
+  writeCustomXlsx(xlsxPath, [
+    {
+      name: "Users",
+      headers: ["id", "name"],
+      rows: [
+        [0, "Zed"],
+        [1, "Alice"],
+        [2, "Bobby"],
+      ],
+    },
+    {
+      name: "Audit",
+      headers: ["event"],
+      rows: [["init"]],
+    },
+  ]);
+
+  {
+    const db = new DatabaseSync(sqlitePath);
+    db.exec("UPDATE items SET qty = 99 WHERE id = 2;");
+    db.exec("INSERT INTO items VALUES (3, 'Ink', 5);");
+    db.close();
+  }
+});
+
+after(() => {
+  env?.dispose();
+});
+
+describe("DripView Git diff views & DuckDB compare", () => {
+  it("materializes git: HEAD, git: index, and virtual-FS URIs in DripViewSession and cleans up temp files", async () => {
+    const { ai } = env.exports;
+    const { DripViewSession } = ai;
+
+    // 1. git: HEAD URI for binary Parquet
+    const headUri = env.mockVscode.Uri.parse(
+      `git://${parquetPath}?${encodeURIComponent(
+        JSON.stringify({ path: parquetPath, ref: "HEAD" })
+      )}`
+    );
+    const headCtx = createMockContext(env.mockVscode);
+    const headWv = createMockWebview();
+    const headSession = new DripViewSession(headCtx, headWv.webview, headUri);
+    let headTempPath;
+    try {
+      await headSession.initialize();
+      headTempPath = headSession.provider?.filePath;
+      assert.ok(headTempPath && existsSync(headTempPath));
+      await headWv.dispatch({ type: "ready" });
+      const gitMsg = await waitForMessage(
+        headWv.postedMessages,
+        (m) => m.type === "gitContext"
+      );
+      assert.equal(gitMsg.displayRef, "HEAD");
+      assert.equal(gitMsg.workingFilePath, parquetPath);
+      const resMsg = await waitForMessage(
+        headWv.postedMessages,
+        (m) => m.type === "queryResult"
+      );
+      assert.equal(resMsg.rows.length, 2);
+      assert.equal(resMsg.rows[1][1], "beta");
+    } finally {
+      headSession.dispose();
+    }
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(existsSync(dirname(headTempPath)), false);
+
+    // 2. git: staged index URI (ref: "")
+    const indexUri = env.mockVscode.Uri.parse(
+      `git://${csvPath}?${JSON.stringify({ path: csvPath, ref: "" })}`
+    );
+    const idxCtx = createMockContext(env.mockVscode);
+    const idxWv = createMockWebview();
+    const idxSession = new DripViewSession(idxCtx, idxWv.webview, indexUri);
+    try {
+      await idxSession.initialize();
+      await idxWv.dispatch({ type: "ready" });
+      const gitMsg = await waitForMessage(
+        idxWv.postedMessages,
+        (m) => m.type === "gitContext"
+      );
+      assert.equal(gitMsg.displayRef, "index");
+      const resMsg = await waitForMessage(
+        idxWv.postedMessages,
+        (m) => m.type === "queryResult"
+      );
+      assert.equal(resMsg.rows[0][3], "staged");
+    } finally {
+      idxSession.dispose();
+    }
+
+    // 3. Generic virtual-FS URI (memfs:)
+    const memUriStr = "memfs:///virtual/sample.csv";
+    env.mockState.virtualFiles.set(
+      memUriStr,
+      Buffer.from("k,v\n10,hello\n20,world\n", "utf8")
+    );
+    const memUri = env.mockVscode.Uri.parse(memUriStr);
+    const memCtx = createMockContext(env.mockVscode);
+    const memWv = createMockWebview();
+    const memSession = new DripViewSession(memCtx, memWv.webview, memUri);
+    let memTempPath;
+    try {
+      await memSession.initialize();
+      memTempPath = memSession.provider?.filePath;
+      assert.ok(memTempPath && existsSync(memTempPath));
+      await memWv.dispatch({ type: "ready" });
+      const resMsg = await waitForMessage(
+        memWv.postedMessages,
+        (m) => m.type === "queryResult"
+      );
+      assert.deepEqual(resMsg.rows, [
+        [10, "hello"],
+        [20, "world"],
+      ]);
+    } finally {
+      memSession.dispose();
+    }
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(existsSync(dirname(memTempPath)), false);
+  });
+
+  it("runs Unified Git Diff via DuckDB on CSV with auto-key detection, positional fallback, schema badges, and refresh", async () => {
+    const { gitSupport, ai } = env.exports;
+    const { DripViewSession } = ai;
+    const mat = await gitSupport.materializeGitFile(csvPath, "HEAD");
+    const mockCtx = createMockContext(env.mockVscode);
+    const { webview, postedMessages, dispatch } = createMockWebview();
+    const diffUri = env.mockVscode.Uri.parse(
+      `dripview-diff://git/${encodeURIComponent(csvPath)}?ref=HEAD`
+    );
+
+    const session = new DripViewSession(
+      mockCtx,
+      webview,
+      diffUri,
+      undefined,
+      {
+        workingFilePath: csvPath,
+        baseTempPath: mat.filePath,
+        baseRef: mat.gitContext.ref,
+        baseDisplayRef: mat.gitContext.displayRef,
+        cleanupBase: mat.cleanup,
+        rematerializeBase: async () => {
+          await gitSupport.materializeGitFile(csvPath, "HEAD", {
+            destDir: mat.tmpDir,
+            destFileName: "orders.csv",
+          });
+        },
+      }
+    );
+
+    try {
+      await session.initialize();
+      await dispatch({ type: "ready" });
+
+      const initialDiff = postedMessages.find((m) => m.type === "diffResult");
+      assert.ok(initialDiff);
+      assert.equal(initialDiff.engine, "duckdb");
+      assert.deepEqual(initialDiff.autoKeyColumns, ["id"]);
+      assert.deepEqual(initialDiff.keyColumns, ["id"]);
+      assert.equal(initialDiff.onlyChanges, true);
+      assert.deepEqual(initialDiff.schemaChanges, {
+        added: ["status"],
+        removed: ["legacy_note"],
+        typeChanged: [{ name: "amount", oldType: "BIGINT", newType: "DOUBLE" }],
+      });
+      // Row 1 is unchanged across shared columns! Row 0 added, row 2 changed (amount 200->250), row 3 removed.
+      assert.deepEqual(initialDiff.summary, {
+        added: 1,
+        removed: 1,
+        changed: 1,
+        unchanged: 1,
+      });
+      assert.equal(initialDiff.rows.length, 3);
+
+      // Toggle Only changes -> false to see unchanged row too
+      const beforeAll = postedMessages.length;
+      await dispatch({ type: "updateDiffOptions", onlyChanges: false });
+      const allDiff = postedMessages
+        .slice(beforeAll)
+        .find((m) => m.type === "diffResult");
+      assert.equal(allDiff.rows.length, 4);
+
+      // Switch to Positional matching (keyColumns: [])
+      const beforePos = postedMessages.length;
+      await dispatch({
+        type: "updateDiffOptions",
+        keyColumns: [],
+        onlyChanges: false,
+      });
+      const posDiff = postedMessages
+        .slice(beforePos)
+        .find((m) => m.type === "diffResult");
+      assert.deepEqual(posDiff.keyColumns, []);
+      assert.equal(posDiff.summary.removed, 0);
+      assert.equal(posDiff.summary.changed, 3);
+
+      // Switch to composite key ["id", "region"]
+      const beforeComp = postedMessages.length;
+      await dispatch({
+        type: "updateDiffOptions",
+        keyColumns: ["id", "region"],
+        onlyChanges: true,
+      });
+      const compDiff = postedMessages
+        .slice(beforeComp)
+        .find((m) => m.type === "diffResult");
+      assert.deepEqual(compDiff.keyColumns, ["id", "region"]);
+      assert.deepEqual(compDiff.summary, {
+        added: 1,
+        removed: 1,
+        changed: 1,
+        unchanged: 1,
+      });
+
+      // Refresh re-reads disk and preserves selected table/keys
+      const beforeRefresh = postedMessages.length;
+      await dispatch({ type: "refresh" });
+      const refreshedDiff = postedMessages
+        .slice(beforeRefresh)
+        .find((m) => m.type === "diffResult");
+      assert.ok(refreshedDiff);
+      assert.deepEqual(refreshedDiff.keyColumns, ["id", "region"]);
+    } finally {
+      session.dispose();
+    }
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(existsSync(mat.tmpDir), false);
+  });
+
+  it("runs Unified Git Diff on Parquet, multi-sheet XLSX, and SQLite, plus table-to-table compareTables", async () => {
+    const { gitSupport, ai } = env.exports;
+    const { DripViewSession } = ai;
+
+    // 1. Parquet Git Diff
+    const pqMat = await gitSupport.materializeGitFile(parquetPath, "HEAD");
+    const pqWv = createMockWebview();
+    const pqSession = new DripViewSession(
+      createMockContext(env.mockVscode),
+      pqWv.webview,
+      env.mockVscode.Uri.parse(
+        `dripview-diff://git/${encodeURIComponent(parquetPath)}?ref=HEAD`
+      ),
+      undefined,
+      {
+        workingFilePath: parquetPath,
+        baseTempPath: pqMat.filePath,
+        baseRef: "HEAD",
+        baseDisplayRef: "HEAD",
+        cleanupBase: pqMat.cleanup,
+      }
+    );
+    try {
+      await pqSession.initialize();
+      await pqWv.dispatch({ type: "ready" });
+      const msg = pqWv.postedMessages.find((m) => m.type === "diffResult");
+      assert.deepEqual(msg.keyColumns, ["id"]);
+      assert.deepEqual(msg.summary, {
+        added: 1,
+        removed: 0,
+        changed: 1,
+        unchanged: 1,
+      });
+    } finally {
+      pqSession.dispose();
+    }
+
+    // 2. Multi-sheet XLSX Git Diff (added sheet Audit, removed sheet Legacy, modified Users)
+    const xlsxMat = await gitSupport.materializeGitFile(xlsxPath, "HEAD");
+    const xlsxWv = createMockWebview();
+    const xlsxSession = new DripViewSession(
+      createMockContext(env.mockVscode),
+      xlsxWv.webview,
+      env.mockVscode.Uri.parse(
+        `dripview-diff://git/${encodeURIComponent(xlsxPath)}?ref=HEAD`
+      ),
+      undefined,
+      {
+        workingFilePath: xlsxPath,
+        baseTempPath: xlsxMat.filePath,
+        baseRef: "HEAD",
+        baseDisplayRef: "HEAD",
+        cleanupBase: xlsxMat.cleanup,
+      }
+    );
+    try {
+      await xlsxSession.initialize();
+      await xlsxWv.dispatch({ type: "ready" });
+      const msg = xlsxWv.postedMessages.find((m) => m.type === "diffResult");
+      assert.equal(msg.activeTable, "Users");
+      assert.deepEqual(msg.tables, [
+        { name: "Users", status: "both" },
+        { name: "Audit", status: "added" },
+        { name: "Legacy", status: "removed" },
+      ]);
+      assert.deepEqual(msg.summary, {
+        added: 1,
+        removed: 0,
+        changed: 1,
+        unchanged: 1,
+      });
+
+      const beforeAudit = xlsxWv.postedMessages.length;
+      await xlsxWv.dispatch({ type: "updateDiffOptions", table: "Audit" });
+      const auditDiff = xlsxWv.postedMessages
+        .slice(beforeAudit)
+        .find((m) => m.type === "diffResult");
+      assert.equal(auditDiff.activeTable, "Audit");
+      assert.equal(auditDiff.summary.added, 1);
+
+      const beforeLegacy = xlsxWv.postedMessages.length;
+      await xlsxWv.dispatch({ type: "updateDiffOptions", table: "Legacy" });
+      const legacyDiff = xlsxWv.postedMessages
+        .slice(beforeLegacy)
+        .find((m) => m.type === "diffResult");
+      assert.equal(legacyDiff.activeTable, "Legacy");
+      assert.equal(legacyDiff.summary.removed, 1);
+    } finally {
+      xlsxSession.dispose();
+    }
+
+    // 3. SQLite Git Diff
+    const sqMat = await gitSupport.materializeGitFile(sqlitePath, "HEAD");
+    const sqWv = createMockWebview();
+    const sqSession = new DripViewSession(
+      createMockContext(env.mockVscode),
+      sqWv.webview,
+      env.mockVscode.Uri.parse(
+        `dripview-diff://git/${encodeURIComponent(sqlitePath)}?ref=HEAD`
+      ),
+      undefined,
+      {
+        workingFilePath: sqlitePath,
+        baseTempPath: sqMat.filePath,
+        baseRef: "HEAD",
+        baseDisplayRef: "HEAD",
+        cleanupBase: sqMat.cleanup,
+      }
+    );
+    try {
+      await sqSession.initialize();
+      await sqWv.dispatch({ type: "ready" });
+      const msg = sqWv.postedMessages.find((m) => m.type === "diffResult");
+      assert.equal(msg.activeTable, "items");
+      assert.deepEqual(msg.summary, {
+        added: 1,
+        removed: 0,
+        changed: 1,
+        unchanged: 1,
+      });
+    } finally {
+      sqSession.dispose();
+    }
+
+    // 4. Table-to-table compareTables inside a standard DripViewSession
+    const leftCsv = join(env.workDir, "left_cmp.csv");
+    const rightCsv = join(env.workDir, "right_cmp.csv");
+    writeFileSync(leftCsv, "id,name\n1,A\n2,B\n", "utf8");
+    writeFileSync(rightCsv, "id,name\n1,A\n2,B2\n3,C\n", "utf8");
+    const cmpWv = createMockWebview();
+    const cmpSession = new DripViewSession(
+      createMockContext(env.mockVscode),
+      cmpWv.webview,
+      env.mockVscode.Uri.file(leftCsv)
+    );
+    try {
+      await cmpSession.initialize();
+      await cmpWv.dispatch({ type: "ready" });
+      await cmpSession.aiAttachSource({ kind: "dataFile", path: rightCsv });
+      const beforeCmp = cmpWv.postedMessages.length;
+      await cmpWv.dispatch({
+        type: "compareTables",
+        leftTable: "data",
+        rightTable: "right_cmp",
+      });
+      const cmpMsg = cmpWv.postedMessages
+        .slice(beforeCmp)
+        .find((m) => m.type === "diffResult");
+      assert.equal(cmpMsg.engine, "duckdb");
+      assert.deepEqual(cmpMsg.keyColumns, ["id"]);
+      assert.deepEqual(cmpMsg.summary, {
+        added: 1,
+        removed: 0,
+        changed: 1,
+        unchanged: 1,
+      });
+    } finally {
+      cmpSession.dispose();
+    }
+  });
+});

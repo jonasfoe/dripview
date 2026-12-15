@@ -284,6 +284,9 @@ export function createDefaultMockState() {
     saveDialogUri: undefined,
     lastClipboardText: "",
     dripViewExports: null,
+    virtualFiles: new Map(),
+    quickPickHandler: null,
+    inputBoxValue: undefined,
   };
 }
 
@@ -471,15 +474,21 @@ export function createMockVscode(state = createDefaultMockState()) {
         };
       },
       parse(raw) {
-        const idx = raw.indexOf(":");
-        const scheme = idx === -1 ? "" : raw.slice(0, idx);
-        const rest = idx === -1 ? "" : raw.slice(idx + 1);
-        const authMatch = rest.startsWith("//") ? /^\/\/([^/]*)(.*)$/.exec(rest) : null;
+        const qIdx = raw.indexOf("?");
+        const rawNoQuery = qIdx === -1 ? raw : raw.slice(0, qIdx);
+        const query = qIdx === -1 ? "" : raw.slice(qIdx + 1);
+        const idx = rawNoQuery.indexOf(":");
+        const scheme = idx === -1 ? "" : rawNoQuery.slice(0, idx);
+        const rest = idx === -1 ? "" : rawNoQuery.slice(idx + 1);
+        const authMatch = rest.startsWith("//")
+          ? /^\/\/([^/]*)(.*)$/.exec(rest)
+          : null;
         return {
           scheme,
           authority: authMatch ? authMatch[1] : "",
           path: authMatch ? authMatch[2] : rest,
-          fsPath: raw,
+          query,
+          fsPath: rawNoQuery,
           toString: () => raw,
         };
       },
@@ -511,6 +520,15 @@ export function createMockVscode(state = createDefaultMockState()) {
       showErrorMessage() {},
       async showSaveDialog() {
         return state.saveDialogUri;
+      },
+      async showQuickPick(items, options) {
+        if (state.quickPickHandler) {
+          return state.quickPickHandler(items, options);
+        }
+        return items[0];
+      },
+      async showInputBox() {
+        return state.inputBoxValue;
       },
     },
     env: {
@@ -581,6 +599,16 @@ export function createMockVscode(state = createDefaultMockState()) {
       },
       async findFiles() {
         return state.workspaceFiles;
+      },
+      fs: {
+        async readFile(uri) {
+          const key = uri.toString();
+          const val = state.virtualFiles.get(key);
+          if (!val) {
+            throw new Error(`FileNotFound: ${key}`);
+          }
+          return val instanceof Uint8Array ? val : Buffer.from(val);
+        },
       },
       getConfiguration() {
         return {
@@ -706,6 +734,8 @@ export async function loadTestEnv() {
     resultState: join(bundleDir, "result-state.cjs"),
     webviewState: join(bundleDir, "webview-state.cjs"),
     sessionExport: join(bundleDir, "session-export.cjs"),
+    gitSupport: join(bundleDir, "git-support.cjs"),
+    duckdbDiff: join(bundleDir, "duckdb-diff.cjs"),
     ai: join(bundleDir, "ai.cjs"),
   };
 
@@ -804,11 +834,29 @@ export async function loadTestEnv() {
         external: ["vscode"],
       }),
       esbuild.build({
+        entryPoints: [join(REPO_ROOT, "src", "gitSupport.ts")],
+        bundle: true,
+        outfile: paths.gitSupport,
+        platform: "node",
+        format: "cjs",
+        target: "node20",
+        external: ["vscode"],
+      }),
+      esbuild.build({
+        entryPoints: [join(REPO_ROOT, "src", "duckdbDiff.ts")],
+        bundle: true,
+        outfile: paths.duckdbDiff,
+        platform: "node",
+        format: "cjs",
+        target: "node20",
+      }),
+      esbuild.build({
         stdin: {
           contents: `
             export { validateReadOnlySql } from "./src/aiSqlGuard";
             export { ensureAiNoticeAcknowledged, AI_PRIVACY_NOTICE_KEY } from "./src/aiNotice";
             export { DripViewSession, computeTableColumnSummary } from "./src/viewerSession";
+            export { DripViewPanel } from "./src/webviewPanel";
             export {
               DripViewEditorProvider,
               resolveCustomEditorViewType,
@@ -842,10 +890,12 @@ export async function loadTestEnv() {
     };
     let resolverExports;
     let sessionExportExports;
+    let gitSupportExports;
     let aiExports;
     try {
       resolverExports = require(paths.resolver);
       sessionExportExports = require(paths.sessionExport);
+      gitSupportExports = require(paths.gitSupport);
       aiExports = require(paths.ai);
     } finally {
       Module._load = origLoad;
@@ -869,6 +919,8 @@ export async function loadTestEnv() {
       resultState: require(paths.resultState),
       webviewState: require(paths.webviewState),
       sessionExport: sessionExportExports,
+      gitSupport: gitSupportExports,
+      duckdbDiff: require(paths.duckdbDiff),
       ai: aiExports,
     };
 

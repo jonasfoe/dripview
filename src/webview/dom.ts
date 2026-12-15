@@ -54,6 +54,8 @@ export interface WebviewElements {
   viewToggleRight: HTMLElement;
   tableViewBtn: HTMLElement;
   chartViewBtn: HTMLElement;
+  diffViewBtn: HTMLElement;
+  gitUnifiedDiffBtn: HTMLButtonElement;
   snapshotBtn: HTMLElement;
   compareBtn: HTMLElement;
   chartPanel: HTMLElement;
@@ -129,6 +131,8 @@ export function getElements(): WebviewElements {
     viewToggleRight: $("view-toggle-right"),
     tableViewBtn: $("table-view-btn"),
     chartViewBtn: $("chart-view-btn"),
+    diffViewBtn: $("diff-view-btn"),
+    gitUnifiedDiffBtn: $("git-unified-diff-btn") as HTMLButtonElement,
     snapshotBtn: $("snapshot-btn"),
     compareBtn: $("compare-btn"),
     chartPanel: $("chart-panel"),
@@ -295,6 +299,7 @@ export function createUiChrome(
   function closeTransientPopovers(): void {
     closeContextMenu();
     document.querySelectorAll(".filter-popover").forEach((el) => el.remove());
+    document.querySelectorAll(".diff-key-popover").forEach((el) => el.remove());
     els.historyDropdown.style.display = "none";
     els.actionsDropdown.style.display = "none";
   }

@@ -2,6 +2,7 @@ import type {
   ColumnFilter,
   DatasetStateMsg,
   DeepLinkTarget,
+  GitRevisionContext,
   SchemaInfo,
   SortDir,
 } from "./shared/types";
@@ -104,6 +105,7 @@ export interface IDataProvider {
   readonly dialect?: "mysql" | "postgres";
   readonly canAttachFiles: boolean;
   readonly fallbackReason?: string;
+  readonly gitContext?: GitRevisionContext;
   connect(): Promise<void>;
   reconnect(): Promise<void>;
   getSchema(opts?: { lazyCounts?: boolean }): Promise<SchemaInfo>;

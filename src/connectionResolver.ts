@@ -14,6 +14,7 @@ import type {
 } from "./dataProvider";
 import { resolveDuckDBRemoteTlsConfig } from "./duckdbExtensions";
 import { DuckDBProvider } from "./duckdbProvider";
+import { materializeVirtualUri } from "./gitSupport";
 import { RemoteDbProvider } from "./remoteDbProvider";
 import type { ColumnFilter, SchemaInfo, SortDir, SqlDialect } from "./shared/types";
 
@@ -464,12 +465,33 @@ export async function createProviderForUri(
     return new DuckDBProvider(uri.fsPath);
   }
 
+  if (uri.scheme.toLowerCase() === "git") {
+    const mat = await materializeVirtualUri(uri);
+    return new DuckDBProvider(mat.filePath, undefined, undefined, {
+      sourceLabel: mat.label,
+      sourceTooltip: mat.tooltip,
+      gitContext: mat.gitContext,
+      onReconnect: mat.onReconnect,
+      onDispose: mat.cleanup,
+    });
+  }
+
   const uriStr = uri.toString();
   const api = await findConnectionProviderApi(uriStr);
   if (!api) {
-    throw new Error(
-      `No connection provider extension installed for '${uri.scheme}://' URIs. Install DripDB (dripgrep.dripdb).`
-    );
+    if (uri.scheme.toLowerCase() === "dripdb") {
+      throw new Error(
+        `No connection provider extension installed for '${uri.scheme}://' URIs. Install DripDB (dripgrep.dripdb).`
+      );
+    }
+    const mat = await materializeVirtualUri(uri);
+    return new DuckDBProvider(mat.filePath, undefined, undefined, {
+      sourceLabel: mat.label,
+      sourceTooltip: mat.tooltip,
+      gitContext: mat.gitContext,
+      onReconnect: mat.onReconnect,
+      onDispose: mat.cleanup,
+    });
   }
 
   const list = (await api.listConnections?.()) ?? [];

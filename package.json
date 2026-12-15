@@ -208,6 +208,15 @@
         "title": "DripView: Attach Database"
       },
       {
+        "command": "dripview.diffWithGitHead",
+        "title": "DripView: Diff with Git (HEAD)",
+        "icon": "$(git-compare)"
+      },
+      {
+        "command": "dripview.diffWithGitRevision",
+        "title": "DripView: Diff with Git Revision…"
+      },
+      {
         "command": "dripview.askAi",
         "title": "DripView: Ask AI in Chat"
       }
@@ -334,9 +343,50 @@
           "group": "navigation"
         },
         {
+          "command": "dripview.diffWithGitHead",
+          "when": "resourceExtname == .db || resourceExtname == .duckdb || resourceExtname == .ddb || resourceExtname == .sqlite || resourceExtname == .sqlite3 || resourceExtname == .xlsx || resourceExtname == .csv || resourceExtname == .tsv || resourceExtname == .parquet || resourceExtname == .vortex || resourceExtname == .arrow || resourceExtname == .arrows || resourceExtname == .ipc || resourceExtname == .feather || resourceExtname == .json || resourceExtname == .jsonl || resourceExtname == .ndjson || resourceExtname == .mzpeak || resourceExtname == .tacozip || resourceExtname == .zip || resourceFilename =~ /\\.(csv|tsv|json|jsonl|ndjson)\\.(gz|zst)$/i",
+          "group": "navigation@2"
+        },
+        {
+          "command": "dripview.diffWithGitRevision",
+          "when": "resourceExtname == .db || resourceExtname == .duckdb || resourceExtname == .ddb || resourceExtname == .sqlite || resourceExtname == .sqlite3 || resourceExtname == .xlsx || resourceExtname == .csv || resourceExtname == .tsv || resourceExtname == .parquet || resourceExtname == .vortex || resourceExtname == .arrow || resourceExtname == .arrows || resourceExtname == .ipc || resourceExtname == .feather || resourceExtname == .json || resourceExtname == .jsonl || resourceExtname == .ndjson || resourceExtname == .mzpeak || resourceExtname == .tacozip || resourceExtname == .zip || resourceFilename =~ /\\.(csv|tsv|json|jsonl|ndjson)\\.(gz|zst)$/i",
+          "group": "navigation@3"
+        },
+        {
           "command": "dripview.openFolder",
           "when": "explorerResourceIsFolder",
           "group": "navigation"
+        }
+      ],
+      "scm/resourceState/context": [
+        {
+          "command": "dripview.diffWithGitHead",
+          "when": "scmProvider == git && (resourceExtname == .db || resourceExtname == .duckdb || resourceExtname == .ddb || resourceExtname == .sqlite || resourceExtname == .sqlite3 || resourceExtname == .xlsx || resourceExtname == .csv || resourceExtname == .tsv || resourceExtname == .parquet || resourceExtname == .vortex || resourceExtname == .arrow || resourceExtname == .arrows || resourceExtname == .ipc || resourceExtname == .feather || resourceExtname == .json || resourceExtname == .jsonl || resourceExtname == .ndjson || resourceExtname == .mzpeak || resourceExtname == .tacozip || resourceExtname == .zip || resourceFilename =~ /\\.(csv|tsv|json|jsonl|ndjson)\\.(gz|zst)$/i)",
+          "group": "navigation"
+        },
+        {
+          "command": "dripview.diffWithGitRevision",
+          "when": "scmProvider == git && (resourceExtname == .db || resourceExtname == .duckdb || resourceExtname == .ddb || resourceExtname == .sqlite || resourceExtname == .sqlite3 || resourceExtname == .xlsx || resourceExtname == .csv || resourceExtname == .tsv || resourceExtname == .parquet || resourceExtname == .vortex || resourceExtname == .arrow || resourceExtname == .arrows || resourceExtname == .ipc || resourceExtname == .feather || resourceExtname == .json || resourceExtname == .jsonl || resourceExtname == .ndjson || resourceExtname == .mzpeak || resourceExtname == .tacozip || resourceExtname == .zip || resourceFilename =~ /\\.(csv|tsv|json|jsonl|ndjson)\\.(gz|zst)$/i)",
+          "group": "navigation@2"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "dripview.diffWithGitHead",
+          "when": "activeCustomEditorId == dripview.dataViewer || activeCustomEditorId == dripview.textDataViewer",
+          "group": "navigation"
+        }
+      ],
+      "editor/title/context": [
+        {
+          "command": "dripview.diffWithGitHead",
+          "when": "activeCustomEditorId == dripview.dataViewer || activeCustomEditorId == dripview.textDataViewer",
+          "group": "navigation"
+        },
+        {
+          "command": "dripview.diffWithGitRevision",
+          "when": "activeCustomEditorId == dripview.dataViewer || activeCustomEditorId == dripview.textDataViewer",
+          "group": "navigation@2"
         }
       ]
     },
@@ -395,12 +445,13 @@
     "build": "node esbuild.config.js",
     "watch": "node esbuild.config.js --watch",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.webview.json --noEmit",
-    "smoke-test": "node --test scripts/tests/unit.test.mjs scripts/tests/formats.test.mjs scripts/tests/ai.test.mjs scripts/tests/session.test.mjs scripts/tests/tls.test.mjs",
+    "smoke-test": "node --test scripts/tests/unit.test.mjs scripts/tests/formats.test.mjs scripts/tests/ai.test.mjs scripts/tests/session.test.mjs scripts/tests/tls.test.mjs scripts/tests/diff.test.mjs",
     "test:unit": "node --test scripts/tests/unit.test.mjs",
     "test:formats": "node --test scripts/tests/formats.test.mjs",
     "test:ai": "node --test scripts/tests/ai.test.mjs",
     "test:session": "node --test scripts/tests/session.test.mjs",
     "test:tls": "node --test scripts/tests/tls.test.mjs",
+    "test:diff": "node --test scripts/tests/diff.test.mjs",
     "test:integration": "node scripts/run-db-integration.mjs all",
     "test:integration:mysql": "node scripts/run-db-integration.mjs mysql",
     "test:integration:mariadb": "node scripts/run-db-integration.mjs mariadb",

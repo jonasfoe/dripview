@@ -100,6 +100,41 @@ export function createSidebarController(deps: {
       bridge.postMessage({ type: "summarize", table: tableName });
     });
 
+    if (
+      state.engineState.engineKind === "duckdb" &&
+      state.schemaTables.length > 1
+    ) {
+      ui.addContextMenuSeparator(menu);
+      const activeTable = getActiveTable(state.source);
+      if (activeTable && activeTable !== tableName) {
+        ui.addContextMenuItem(
+          menu,
+          `Compare with ${activeTable}`,
+          () => {
+            ui.showLoading();
+            ui.clearError();
+            bridge.postMessage({
+              type: "compareTables",
+              leftTable: tableName,
+              rightTable: activeTable,
+            });
+          },
+          `Compare "${tableName}" against "${activeTable}" with DuckDB`
+        );
+      }
+      ui.addContextMenuItem(
+        menu,
+        "Compare with table…",
+        () => {
+          bridge.postMessage({
+            type: "promptCompareTable",
+            table: tableName,
+          });
+        },
+        `Choose another table or attached file to compare against "${tableName}"`
+      );
+    }
+
     ui.mountContextMenu(menu, { x: e.clientX, y: e.clientY }, false);
   }
 

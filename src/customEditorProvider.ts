@@ -107,7 +107,10 @@ export class DripViewEditorProvider
     _openContext: vscode.CustomDocumentOpenContext,
     _token: vscode.CancellationToken
   ): DripViewDocument {
-    console.log("[DripView] openCustomDocument:", uri.fsPath);
+    console.log(
+      "[DripView] openCustomDocument:",
+      uri.scheme === "file" ? uri.fsPath : uri.toString()
+    );
     return new DripViewDocument(uri);
   }
 
@@ -116,7 +119,12 @@ export class DripViewEditorProvider
     webviewPanel: vscode.WebviewPanel,
     _token: vscode.CancellationToken
   ): Promise<void> {
-    console.log("[DripView] resolveCustomEditor:", document.uri.fsPath);
+    console.log(
+      "[DripView] resolveCustomEditor:",
+      document.uri.scheme === "file"
+        ? document.uri.fsPath
+        : document.uri.toString()
+    );
 
     webviewPanel.webview.options = {
       enableScripts: true,

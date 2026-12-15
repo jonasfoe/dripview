@@ -162,12 +162,36 @@ export function formatVirtualDisplayLabel(uri: {
   return `${base} (${scheme})`;
 }
 
+function normalizeNativeRealpath(p: string): string {
+  return p.replace(/^\\\\\?\\([A-Za-z]:\\)/, "$1");
+}
+
+function tryRealpathNative(p: string): string {
+  const raw =
+    typeof fs.realpathSync.native === "function"
+      ? fs.realpathSync.native(p)
+      : fs.realpathSync(p);
+  return normalizeNativeRealpath(raw);
+}
+
 function realpathOrResolve(targetPath: string): string {
   const resolved = path.resolve(targetPath);
   try {
-    return fs.realpathSync(resolved);
+    return tryRealpathNative(resolved);
   } catch {
-    return resolved;
+    const tail: string[] = [];
+    let cur = resolved;
+    for (;;) {
+      const parent = path.dirname(cur);
+      if (parent === cur) return resolved;
+      tail.unshift(path.basename(cur));
+      cur = parent;
+      try {
+        return path.join(tryRealpathNative(cur), ...tail);
+      } catch {
+        /* keep walking up to nearest existing ancestor */
+      }
+    }
   }
 }
 

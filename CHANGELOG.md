@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-16
+
 ### Added
 - **Git diff views & key-column / DuckDB compare:** Materializes `git:` and virtual-FS URIs in VS Code's side-by-side SCM diff (with a one-click **Unified Diff ⇄** button), adds **DripView: Diff with Git (HEAD)** and **DripView: Diff with Git Revision…** commands across Explorer, SCM, and editor title menus, and upgrades Diff mode with schema-change badges, auto-detected/multi-key row matching, multi-sheet/table switching that auto-opens the first changed table with clickable per-table diff count badges in the Schema sidebar, **Compare with…** on Schema tables, and full-dataset DuckDB `FULL OUTER JOIN` diffing.
 - **Open Folder as Dataset (`DripView: Open Folder as Dataset`):** Right-click any folder in Explorer (or run **DripView: Open Folder as Dataset**) to browse Delta Lake (`_delta_log/`), Apache Iceberg (`metadata/`, including an interactive snapshot switcher), Lance datasets/catalogs, Hive-partitioned Parquet, sharded Parquet (`part-*.parquet`), and QPX / multi-file folders as unified DuckDB views.

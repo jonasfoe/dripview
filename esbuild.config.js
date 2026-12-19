@@ -29,18 +29,16 @@ const webExtensionBuild = {
   format: "cjs",
   target: "es2022",
   external: ["vscode"],
-  sourcemap: !production,
-  minify: production,
-};
-
-/** @type {import('esbuild').BuildOptions} */
-const webRuntimeBuild = {
-  entryPoints: ["src/web/runtime.ts"],
-  bundle: true,
-  outfile: "dist/web/runtime.js",
-  platform: "browser",
-  format: "iife",
-  target: "es2022",
+  alias: {
+    "@duckdb/duckdb-wasm/browser-blocking": path.join(
+      __dirname,
+      "node_modules",
+      "@duckdb",
+      "duckdb-wasm",
+      "dist",
+      "duckdb-browser-blocking.mjs"
+    ),
+  },
   sourcemap: !production,
   minify: production,
 };
@@ -72,22 +70,14 @@ const editorBuild = {
 function copyWebWasmAssets() {
   const srcDir = path.join(__dirname, "node_modules", "@duckdb", "duckdb-wasm", "dist");
   const dstDir = path.join(__dirname, "dist", "web", "wasm");
+  fs.rmSync(dstDir, { recursive: true, force: true });
   fs.mkdirSync(dstDir, { recursive: true });
-  for (const file of ["duckdb-eh.wasm", "duckdb-browser-eh.worker.js"]) {
-    const src = path.join(srcDir, file);
-    const dst = path.join(dstDir, file);
-    if (!fs.existsSync(src)) {
-      throw new Error(`Missing DuckDB-Wasm asset: ${src}`);
-    }
-    if (file.endsWith(".js")) {
-      const code = fs
-        .readFileSync(src, "utf8")
-        .replace(/\r?\n?\/\/# sourceMappingURL=[^\r\n]+\s*$/, "");
-      fs.writeFileSync(dst, code, "utf8");
-    } else {
-      fs.copyFileSync(src, dst);
-    }
+  const src = path.join(srcDir, "duckdb-eh.wasm");
+  const dst = path.join(dstDir, "duckdb-eh.wasm");
+  if (!fs.existsSync(src)) {
+    throw new Error(`Missing DuckDB-Wasm asset: ${src}`);
   }
+  fs.copyFileSync(src, dst);
 }
 
 async function main() {
@@ -95,28 +85,21 @@ async function main() {
     if (!watch) {
       fs.rmSync(path.join(__dirname, "dist", "extension.js"), { force: true });
       fs.rmSync(path.join(__dirname, "dist", "extension.js.map"), { force: true });
-      copyWebWasmAssets();
-    } else {
-      copyWebWasmAssets();
+      fs.rmSync(path.join(__dirname, "dist", "web", "runtime.js"), { force: true });
+      fs.rmSync(path.join(__dirname, "dist", "web", "runtime.js.map"), { force: true });
     }
+    copyWebWasmAssets();
     if (watch) {
-      const [extCtx, rtCtx, webCtx, editorCtx] = await Promise.all([
+      const [extCtx, webCtx, editorCtx] = await Promise.all([
         esbuild.context(webExtensionBuild),
-        esbuild.context(webRuntimeBuild),
         esbuild.context(webviewBuild),
         esbuild.context(editorBuild),
       ]);
-      await Promise.all([
-        extCtx.watch(),
-        rtCtx.watch(),
-        webCtx.watch(),
-        editorCtx.watch(),
-      ]);
+      await Promise.all([extCtx.watch(), webCtx.watch(), editorCtx.watch()]);
       console.log("Watching web build for changes...");
     } else {
       await Promise.all([
         esbuild.build(webExtensionBuild),
-        esbuild.build(webRuntimeBuild),
         esbuild.build(webviewBuild),
         esbuild.build(editorBuild),
       ]);

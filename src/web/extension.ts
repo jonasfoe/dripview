@@ -5,18 +5,20 @@ import {
   PAGE_SIZE,
   normalizeMaxAutoColWidth,
   normalizePageSize,
+  type ExtensionMessage,
   type ViewerSettings,
 } from "../shared/types";
 import { getNonce, renderViewerDocumentHtml } from "../viewerMarkup";
 import {
-  WEB_HOST_CHANNEL,
+  DuckDBWasmProvider,
   WEB_MAX_FILE_BYTES,
   WEB_SUPPORTED_EXTENSIONS,
-  base64ToBytes,
-  bytesToBase64,
-  type WebHostToRuntimeMsg,
-  type WebRuntimeToHostMsg,
-} from "./protocol";
+} from "./duckdbWasmProvider";
+import {
+  getSharedWasmDuckDB,
+  resetSharedWasmDuckDB,
+} from "./sharedWasmInstance";
+import { WebSessionController } from "./webSession";
 
 const HISTORY_KEY = "dripview.queryHistory";
 const DATA_VIEWER_VIEW_TYPE = "dripview.dataViewer";
@@ -90,26 +92,11 @@ class DripViewWebEditorProvider
     const styleUri = wv.asWebviewUri(
       vscode.Uri.joinPath(extUri, "src", "webview", "style.css")
     );
-    const runtimeUri = wv.asWebviewUri(
-      vscode.Uri.joinPath(extUri, "dist", "web", "runtime.js")
-    );
     const scriptUri = wv.asWebviewUri(
       vscode.Uri.joinPath(extUri, "dist", "webview.js")
     );
     const editorUri = wv.asWebviewUri(
       vscode.Uri.joinPath(extUri, "dist", "editor.js")
-    );
-    const wasmUri = wv.asWebviewUri(
-      vscode.Uri.joinPath(extUri, "dist", "web", "wasm", "duckdb-eh.wasm")
-    );
-    const workerUri = wv.asWebviewUri(
-      vscode.Uri.joinPath(
-        extUri,
-        "dist",
-        "web",
-        "wasm",
-        "duckdb-browser-eh.worker.js"
-      )
     );
 
     const fileName = getUriBaseName(document.uri);
@@ -119,215 +106,170 @@ class DripViewWebEditorProvider
         ? "Cmd"
         : "Ctrl";
 
-    const csp = [
-      "default-src 'none'",
-      `style-src ${wv.cspSource} 'unsafe-inline'`,
-      `script-src 'nonce-${nonce}' 'wasm-unsafe-eval'`,
-      `connect-src ${wv.cspSource} blob: https://extensions.duckdb.org`,
-      "worker-src blob:",
-    ].join("; ");
-
-    const post = (msg: WebHostToRuntimeMsg): void => {
-      void wv.postMessage(msg);
-    };
-
-    const readBytesWithGuard = async (uri: vscode.Uri): Promise<Uint8Array | null> => {
+    const readBytesWithGuard = async (
+      uri: vscode.Uri
+    ): Promise<Uint8Array | null> => {
       const stat = await vscode.workspace.fs.stat(uri);
       if (stat.size > WEB_MAX_FILE_BYTES) {
         const mb = Math.round(stat.size / (1024 * 1024));
         const limitMb = Math.round(WEB_MAX_FILE_BYTES / (1024 * 1024));
-        post({
-          channel: WEB_HOST_CHANNEL,
-          type: "hostError",
-          message: `This file is ${mb} MiB, which exceeds DripView Web's ${limitMb} MiB in-browser memory limit. Open it in DripView Desktop for streaming access.`,
-        });
+        session.handleHostError(
+          `This file is ${mb} MiB, which exceeds DripView Web's ${limitMb} MiB in-browser memory limit. Open it in DripView Desktop for streaming access.`
+        );
         return null;
       }
       return vscode.workspace.fs.readFile(uri);
     };
 
-    let initStarted = false;
-    const msgSub = wv.onDidReceiveMessage(async (raw: unknown) => {
-      if (
-        typeof raw !== "object" ||
-        raw === null ||
-        (raw as { channel?: unknown }).channel !== WEB_HOST_CHANNEL
-      ) {
-        return;
-      }
-      const msg = raw as WebRuntimeToHostMsg;
-      switch (msg.type) {
-        case "webHostReady": {
-          if (initStarted) return;
-          initStarted = true;
-          try {
-            const bytes = await readBytesWithGuard(document.uri);
-            if (!bytes) return;
-            const cfg = readViewerSettings();
-            const history = this.context.globalState.get<string[]>(
-              HISTORY_KEY,
-              []
-            );
-            post({
-              channel: WEB_HOST_CHANNEL,
-              type: "initFile",
-              fileName,
-              filePath: document.uri.toString(true),
-              bytesBase64: bytesToBase64(bytes),
-              settings: cfg.settings,
-              history,
-              defaultPageSize: cfg.defaultPageSize,
-              maxQueryRows: cfg.maxQueryRows,
+    const session = new WebSessionController({
+      postToUi: (msg) => {
+        void wv.postMessage(msg);
+      },
+      hostActions: {
+        requestReload: () => {
+          void (async () => {
+            try {
+              const bytes = await readBytesWithGuard(document.uri);
+              if (!bytes) return;
+              await session.reloadFile(fileName, bytes);
+            } catch (err) {
+              session.handleHostError(
+                err instanceof Error ? err.message : String(err)
+              );
+            }
+          })();
+        },
+        requestAttachFile: () => {
+          void (async () => {
+            const picked = await vscode.window.showOpenDialog({
+              canSelectFiles: true,
+              canSelectFolders: false,
+              canSelectMany: false,
+              defaultUri: vscode.workspace.workspaceFolders?.[0]?.uri,
+              filters: {
+                "Web-Supported Data Files": [...WEB_SUPPORTED_EXTENSIONS],
+              },
             });
-          } catch (err) {
-            post({
-              channel: WEB_HOST_CHANNEL,
-              type: "hostError",
-              message: err instanceof Error ? err.message : String(err),
+            if (!picked || picked.length === 0) return;
+            try {
+              const target = picked[0];
+              const bytes = await readBytesWithGuard(target);
+              if (!bytes) return;
+              await session.attachFileData(getUriBaseName(target), bytes);
+            } catch (err) {
+              session.handleHostError(
+                err instanceof Error ? err.message : String(err)
+              );
+            }
+          })();
+        },
+        saveExport: (format, defaultFileName, bytes) => {
+          void (async () => {
+            const filterLabel =
+              format === "csv"
+                ? "CSV Files"
+                : format === "parquet"
+                  ? "Parquet Files"
+                  : "JSON Files";
+            const parentDir = vscode.Uri.joinPath(document.uri, "..");
+            const saveUri = await vscode.window.showSaveDialog({
+              defaultUri: vscode.Uri.joinPath(parentDir, defaultFileName),
+              filters: { [filterLabel]: [format] },
             });
-          }
-          break;
-        }
-        case "requestReload": {
-          try {
-            const bytes = await readBytesWithGuard(document.uri);
-            if (!bytes) return;
-            post({
-              channel: WEB_HOST_CHANNEL,
-              type: "reloadFile",
-              fileName,
-              bytesBase64: bytesToBase64(bytes),
-            });
-          } catch (err) {
-            post({
-              channel: WEB_HOST_CHANNEL,
-              type: "hostError",
-              message: err instanceof Error ? err.message : String(err),
-            });
-          }
-          break;
-        }
-        case "requestAttachFile": {
-          const picked = await vscode.window.showOpenDialog({
-            canSelectFiles: true,
-            canSelectFolders: false,
-            canSelectMany: false,
-            defaultUri: vscode.workspace.workspaceFolders?.[0]?.uri,
-            filters: {
-              "Web-Supported Data Files": [...WEB_SUPPORTED_EXTENSIONS],
-            },
-          });
-          if (!picked || picked.length === 0) return;
-          try {
-            const target = picked[0];
-            const bytes = await readBytesWithGuard(target);
-            if (!bytes) return;
-            post({
-              channel: WEB_HOST_CHANNEL,
-              type: "attachFileData",
-              fileName: getUriBaseName(target),
-              bytesBase64: bytesToBase64(bytes),
-            });
-          } catch (err) {
-            post({
-              channel: WEB_HOST_CHANNEL,
-              type: "hostError",
-              message: err instanceof Error ? err.message : String(err),
-            });
-          }
-          break;
-        }
-        case "saveExport": {
-          const filterLabel =
-            msg.format === "csv"
-              ? "CSV Files"
-              : msg.format === "parquet"
-                ? "Parquet Files"
-                : "JSON Files";
-          const parentDir = vscode.Uri.joinPath(document.uri, "..");
-          const saveUri = await vscode.window.showSaveDialog({
-            defaultUri: vscode.Uri.joinPath(parentDir, msg.defaultFileName),
-            filters: { [filterLabel]: [msg.format] },
-          });
-          if (!saveUri) {
-            post({
-              channel: WEB_HOST_CHANNEL,
-              type: "exportResult",
-              ok: false,
-              cancelled: true,
-            });
-            return;
-          }
-          try {
-            const bytes = base64ToBytes(msg.bytesBase64);
-            await vscode.workspace.fs.writeFile(saveUri, bytes);
-            post({
-              channel: WEB_HOST_CHANNEL,
-              type: "exportResult",
-              ok: true,
-              path: saveUri.toString(true),
-            });
-          } catch (err) {
-            post({
-              channel: WEB_HOST_CHANNEL,
-              type: "exportResult",
-              ok: false,
-              error: err instanceof Error ? err.message : String(err),
-            });
-          }
-          break;
-        }
-        case "writeClipboard":
-          await vscode.env.clipboard.writeText(msg.text);
-          break;
-        case "saveHistory":
-          await this.context.globalState.update(HISTORY_KEY, msg.history);
-          break;
-        case "notify":
-          if (msg.level === "error") {
-            void vscode.window.showErrorMessage(msg.message);
-          } else if (msg.level === "warn") {
-            void vscode.window.showWarningMessage(msg.message);
+            if (!saveUri) {
+              session.handleExportResult({ ok: false, cancelled: true });
+              return;
+            }
+            try {
+              await vscode.workspace.fs.writeFile(saveUri, bytes);
+              session.handleExportResult({
+                ok: true,
+                path: saveUri.toString(true),
+              });
+            } catch (err) {
+              session.handleExportResult({
+                ok: false,
+                error: err instanceof Error ? err.message : String(err),
+              });
+            }
+          })();
+        },
+        writeClipboard: (text) => {
+          void vscode.env.clipboard.writeText(text);
+        },
+        saveHistory: (history) => {
+          void this.context.globalState.update(HISTORY_KEY, history);
+        },
+        notify: (level, message) => {
+          if (level === "error") {
+            void vscode.window.showErrorMessage(message);
+          } else if (level === "warn") {
+            void vscode.window.showWarningMessage(message);
           } else {
-            void vscode.window.showInformationMessage(msg.message);
+            void vscode.window.showInformationMessage(message);
           }
-          break;
-      }
+        },
+      },
+      createProvider: (init) =>
+        new DuckDBWasmProvider({
+          fileName: init.fileName,
+          filePath: init.filePath,
+          bytes: init.bytes,
+          getSharedDb: () => getSharedWasmDuckDB(this.context.extensionUri),
+        }),
+    });
+
+    const msgSub = wv.onDidReceiveMessage((msg: ExtensionMessage) => {
+      void session.handleUiMessage(msg);
     });
 
     const cfgSub = vscode.workspace.onDidChangeConfiguration((e) => {
       if (!e.affectsConfiguration("dripview")) return;
       const cfg = readViewerSettings();
-      post({
-        channel: WEB_HOST_CHANNEL,
-        type: "settingsUpdated",
-        settings: cfg.settings,
-        defaultPageSize: cfg.defaultPageSize,
-        maxQueryRows: cfg.maxQueryRows,
-      });
+      session.handleSettingsUpdated(
+        cfg.settings,
+        cfg.defaultPageSize,
+        cfg.maxQueryRows
+      );
     });
 
     webviewPanel.onDidDispose(() => {
       msgSub.dispose();
       cfgSub.dispose();
+      session.dispose();
     });
 
-    // Assign HTML only after message/config listeners are attached so webHostReady is never dropped.
+    // Assign HTML only after message/config listeners are attached so "ready" is never dropped.
     wv.html = renderViewerDocumentHtml({
       filePath: document.uri.toString(true),
       displayLabel: fileName,
       styleHref: String(styleUri),
       scriptHref: String(scriptUri),
       editorHref: String(editorUri),
-      preScripts: [String(runtimeUri)],
-      bodyDataAttrs: {
-        "wasm-url": String(wasmUri),
-        "worker-url": String(workerUri),
-      },
       nonce,
-      csp: `${csp};`,
+      csp: `default-src 'none'; style-src ${wv.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}';`,
       modKey,
+      initialLoading: true,
     });
+
+    // Prefetch file bytes & initialize shared DuckDB-Wasm concurrently with webview boot.
+    try {
+      const bytes = await readBytesWithGuard(document.uri);
+      if (!bytes) return;
+      const cfg = readViewerSettings();
+      const history = this.context.globalState.get<string[]>(HISTORY_KEY, []);
+      await session.initFile({
+        fileName,
+        filePath: document.uri.toString(true),
+        bytes,
+        settings: cfg.settings,
+        history,
+        defaultPageSize: cfg.defaultPageSize,
+        maxQueryRows: cfg.maxQueryRows,
+      });
+    } catch (err) {
+      session.handleHostError(err instanceof Error ? err.message : String(err));
+    }
   }
 }
 
@@ -342,9 +284,7 @@ function resolveWebViewType(uri: vscode.Uri): string | undefined {
   ) {
     return TEXT_VIEWER_VIEW_TYPE;
   }
-  if (
-    WEB_SUPPORTED_EXTENSIONS.some((ext) => lower.endsWith(`.${ext}`))
-  ) {
+  if (WEB_SUPPORTED_EXTENSIONS.some((ext) => lower.endsWith(`.${ext}`))) {
     return DATA_VIEWER_VIEW_TYPE;
   }
   return undefined;
@@ -383,4 +323,6 @@ export function activate(context: vscode.ExtensionContext): void {
   );
 }
 
-export function deactivate(): void {}
+export function deactivate(): void {
+  resetSharedWasmDuckDB();
+}

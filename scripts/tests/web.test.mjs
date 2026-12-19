@@ -1,10 +1,14 @@
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import esbuild from "esbuild";
 import { Window } from "happy-dom";
 import { REPO_ROOT } from "./harness.mjs";
+
+const require = createRequire(import.meta.url);
 
 let webMods;
 let webviewBundleCode;
@@ -22,6 +26,12 @@ async function bundleCjs(entryCode) {
     format: "cjs",
     target: "node20",
     external: ["vscode"],
+    alias: {
+      "@duckdb/duckdb-wasm/browser-blocking": join(
+        REPO_ROOT,
+        "node_modules/@duckdb/duckdb-wasm/dist/duckdb-node-blocking.cjs"
+      ),
+    },
   });
   const mod = { exports: {} };
   const fn = new Function("require", "module", "exports", result.outputFiles[0].text);
@@ -71,7 +81,7 @@ function createMockWebProvider(opts = {}) {
     async getSchema() {
       return schema;
     },
-    async getTableData(table, page, sortCol, sortDir, _where, pageSize = 500, _isStale, filters) {
+    async getTableData(_table, page, sortCol, sortDir, _where, pageSize = 500, _isStale, filters) {
       let data = [...rows];
       if (filters && filters.length > 0) {
         for (const f of filters) {
@@ -164,9 +174,12 @@ describe("web extension foundation", () => {
       export { renderViewerDocumentHtml, getNonce } from "./src/viewerMarkup";
       export { formatBlob, quoteTableRef, safeJsonStringify, sanitizeValue } from "./src/duckdbFormatSpecs";
       export { formatPageAsCsv, formatPageAsJson, clampCopyRange } from "./src/shared/exportFormat";
-      export { classifyWebFileFormat } from "./src/web/duckdbWasmProvider";
+      export {
+        DuckDBWasmProvider,
+        WEB_SUPPORTED_EXTENSIONS,
+        classifyWebFileFormat,
+      } from "./src/web/duckdbWasmProvider";
       export { WebSessionController } from "./src/web/webSession";
-      export { WEB_SUPPORTED_EXTENSIONS, isWebHostToRuntimeMsg, bytesToBase64, base64ToBytes } from "./src/web/protocol";
     `);
 
     const built = await esbuild.build({
@@ -180,43 +193,37 @@ describe("web extension foundation", () => {
     webviewBundleCode = built.outputFiles[0].text;
   });
 
-  it("round-trips binary payloads with bytesToBase64/base64ToBytes across all byte values and >64 KiB buffers", () => {
-    const allBytes = new Uint8Array(256);
-    for (let i = 0; i < 256; i++) allBytes[i] = i;
-    const rtSmall = webMods.base64ToBytes(webMods.bytesToBase64(allBytes));
-    assert.deepEqual(rtSmall, allBytes);
-
-    const large = new Uint8Array(80 * 1024);
-    for (let i = 0; i < large.length; i++) large[i] = (i * 31 + 7) & 0xff;
-    const rtLarge = webMods.base64ToBytes(webMods.bytesToBase64(large));
-    assert.equal(rtLarge.byteLength, large.byteLength);
-    assert.deepEqual(rtLarge, large);
-  });
-
-  it("renders web viewer HTML with preScripts, body data attrs, and WASM CSP", () => {
-    const html = webMods.renderViewerDocumentHtml({
-      filePath: "gitlab://org/repo/data.parquet",
+  it("renders web viewer HTML with initialLoading toggle and strict CSP support", () => {
+    const htmlDefault = webMods.renderViewerDocumentHtml({
+      filePath: "vfs://data.parquet",
       displayLabel: "data.parquet",
       styleHref: "https://webview/style.css",
       scriptHref: "https://webview/webview.js",
       editorHref: "https://webview/editor.js",
-      preScripts: ["https://webview/runtime.js"],
-      bodyDataAttrs: {
-        "wasm-url": "https://webview/duckdb-eh.wasm",
-        "worker-url": "https://webview/duckdb-browser-eh.worker.js",
-      },
       nonce: "abc123",
-      csp: "default-src 'none'; script-src 'nonce-abc123' 'wasm-unsafe-eval'; worker-src blob:;",
+      csp: "default-src 'none'; script-src 'nonce-abc123';",
       modKey: "Ctrl",
     });
+    assert.match(htmlDefault, /id="loading" style="display:none"/);
 
-    assert.match(html, /data-wasm-url="https:\/\/webview\/duckdb-eh\.wasm"/);
-    assert.match(html, /data-worker-url="https:\/\/webview\/duckdb-browser-eh\.worker\.js"/);
-    assert.match(html, /'wasm-unsafe-eval'/);
-    assert.match(html, /worker-src blob:/);
-    const runtimeIdx = html.indexOf("https://webview/runtime.js");
-    const webviewIdx = html.indexOf("https://webview/webview.js");
-    assert.ok(runtimeIdx > 0 && webviewIdx > runtimeIdx, "runtime.js must load before webview.js");
+    const htmlLoading = webMods.renderViewerDocumentHtml({
+      filePath: "vfs://data.parquet",
+      displayLabel: "data.parquet",
+      styleHref: "https://webview/style.css",
+      scriptHref: "https://webview/webview.js",
+      editorHref: "https://webview/editor.js",
+      preScripts: ["https://webview/pre.js"],
+      bodyDataAttrs: { mode: "web" },
+      nonce: "abc123",
+      csp: "default-src 'none'; script-src 'nonce-abc123';",
+      modKey: "Ctrl",
+      initialLoading: true,
+    });
+    assert.match(htmlLoading, /id="loading" style="display:flex"/);
+    assert.match(htmlLoading, /data-mode="web"/);
+    const preIdx = htmlLoading.indexOf("https://webview/pre.js");
+    const webviewIdx = htmlLoading.indexOf("https://webview/webview.js");
+    assert.ok(preIdx > 0 && webviewIdx > preIdx, "preScripts must load before webview.js");
   });
 
   it("formats blobs without Node Buffer and keeps quoteTableRef pure", () => {
@@ -286,6 +293,97 @@ describe("web extension foundation", () => {
     const dbDuck = webMods.classifyWebFileFormat("analytics.db", new Uint8Array(32));
     assert.equal(dbDuck.supported, true);
     assert.equal(dbDuck.kind, "duckdb");
+  });
+
+  it("isolates concurrent DuckDBWasmProvider tabs on one shared blocking DuckDB-Wasm instance", async () => {
+    const duckdb = require("@duckdb/duckdb-wasm/dist/duckdb-node-blocking.cjs");
+    const distDir = join(REPO_ROOT, "node_modules/@duckdb/duckdb-wasm/dist");
+    const bundles = {
+      mvp: {
+        mainModule: join(distDir, "duckdb-mvp.wasm"),
+        mainWorker: join(distDir, "duckdb-node-mvp.worker.cjs"),
+      },
+      eh: {
+        mainModule: join(distDir, "duckdb-eh.wasm"),
+        mainWorker: join(distDir, "duckdb-node-eh.worker.cjs"),
+      },
+    };
+    const sharedDb = await duckdb.createDuckDB(
+      bundles,
+      new duckdb.VoidLogger(),
+      duckdb.NODE_RUNTIME
+    );
+    await sharedDb.instantiate();
+    sharedDb.open({});
+
+    let getCalls = 0;
+    const getSharedDb = async () => {
+      getCalls += 1;
+      return sharedDb;
+    };
+
+    const csv1 = new TextEncoder().encode("id,name\n1,Alice\n2,Bob\n");
+    const csv2 = new TextEncoder().encode("id,city\n10,Berlin\n");
+    const extra = new TextEncoder().encode("id,role\n1,admin\n");
+
+    const origCwd = process.cwd();
+    const tmpDir = mkdtempSync(join(tmpdir(), "dripview-web-test-"));
+    process.chdir(tmpDir);
+    let p1;
+    let p2;
+    try {
+      p1 = new webMods.DuckDBWasmProvider({
+        fileName: "data.csv",
+        filePath: "vfs://one/data.csv",
+        bytes: csv1,
+        getSharedDb,
+      });
+      p2 = new webMods.DuckDBWasmProvider({
+        fileName: "data.csv",
+        filePath: "vfs://two/data.csv",
+        bytes: csv2,
+        getSharedDb,
+      });
+
+      await p1.connect();
+      await p2.connect();
+      assert.equal(getCalls, 2);
+
+      const s1 = await p1.getSchema();
+      const s2 = await p2.getSchema();
+      assert.equal(s1.tables[0].name, "data");
+      assert.deepEqual(s1.tables[0].columns.map((c) => c.name), ["id", "name"]);
+      assert.equal(s1.tables[0].rowCount, 2);
+      assert.equal(s2.tables[0].name, "data");
+      assert.deepEqual(s2.tables[0].columns.map((c) => c.name), ["id", "city"]);
+      assert.equal(s2.tables[0].rowCount, 1);
+
+      const d1 = await p1.getTableData("data", 0, "id", "DESC");
+      assert.equal(d1.rows[0][1], "Bob");
+      const d2 = await p2.getTableData("data", 0);
+      assert.equal(d2.rows[0][1], "Berlin");
+
+      // Attach & export on tab 1
+      const alias = await p1.attachFileBuffer("roles.csv", "roles", extra);
+      assert.equal(alias, "roles");
+      const joined = await p1.runQuery(
+        'SELECT d.name, r.role FROM "data" d JOIN "roles" r ON d.id = r.id'
+      );
+      assert.deepEqual(joined.rows, [["Alice", "admin"]]);
+
+      const csvOut = await p1.exportQueryToBytes('SELECT id, name FROM "data" ORDER BY id', "csv");
+      assert.match(new TextDecoder().decode(csvOut), /Alice/);
+
+      // Disposing tab 1 must leave tab 2 healthy on the shared instance.
+      p1.dispose();
+      const stillAlive = await p2.runQuery('SELECT city FROM "data"');
+      assert.deepEqual(stillAlive.rows, [["Berlin"]]);
+    } finally {
+      p1?.dispose();
+      p2?.dispose();
+      process.chdir(origCwd);
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 
   it("WebSessionController drives schema, queries, filters, sort, snapshot diff, summary, attach, and export", async () => {
@@ -413,6 +511,7 @@ describe("web extension foundation", () => {
       nonce: "testnonce",
       csp: "default-src 'none';",
       modKey: "Ctrl",
+      initialLoading: true,
     });
 
     const win = new Window({
@@ -472,6 +571,7 @@ describe("web extension foundation", () => {
     );
 
     assert.equal(win.document.getElementById("ask-ai-btn").style.display, "none");
+    assert.equal(win.document.getElementById("loading").style.display, "none");
     assert.match(win.document.getElementById("table-list").textContent, /users/);
     assert.match(win.document.getElementById("data-grid").textContent, /Alice/);
 
@@ -486,14 +586,22 @@ describe("web extension foundation", () => {
     }
     for (const rel of [
       "dist/web/extension.js",
-      "dist/web/runtime.js",
       "dist/web/wasm/duckdb-eh.wasm",
-      "dist/web/wasm/duckdb-browser-eh.worker.js",
       "dist/webview.js",
       "dist/editor.js",
     ]) {
       assert.equal(existsSync(join(REPO_ROOT, rel)), true, `missing ${rel}`);
     }
+    assert.equal(
+      existsSync(join(REPO_ROOT, "dist/web/runtime.js")),
+      false,
+      "shared-host architecture must not emit dist/web/runtime.js"
+    );
+    assert.equal(
+      existsSync(join(REPO_ROOT, "dist/web/wasm/duckdb-browser-eh.worker.js")),
+      false,
+      "shared-host architecture must not bundle duckdb-browser-eh.worker.js"
+    );
     assert.equal(
       existsSync(join(REPO_ROOT, "dist/extension.js")),
       false,

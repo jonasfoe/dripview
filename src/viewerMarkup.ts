@@ -9,6 +9,7 @@ export interface ViewerHtmlOptions {
   modKey: "Cmd" | "Ctrl";
   preScripts?: readonly string[];
   bodyDataAttrs?: Readonly<Record<string, string>>;
+  initialLoading?: boolean;
 }
 
 export function renderViewerDocumentHtml(opts: ViewerHtmlOptions): string {
@@ -255,7 +256,7 @@ export function renderViewerDocumentHtml(opts: ViewerHtmlOptions): string {
     </main>
   </div>
 
-  <div class="loading-overlay" id="loading" style="display:none">
+  <div class="loading-overlay" id="loading" style="display:${opts.initialLoading ? "flex" : "none"}">
     <div class="loading-card">
       <div class="spinner"></div>
       <button type="button" class="btn btn-secondary btn-sm" id="cancel-query-btn" style="display:none">Cancel</button>

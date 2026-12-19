@@ -175,9 +175,7 @@ jobs:
           names = set(z.namelist())
           required = [
               "extension/dist/web/extension.js",
-              "extension/dist/web/runtime.js",
               "extension/dist/web/wasm/duckdb-eh.wasm",
-              "extension/dist/web/wasm/duckdb-browser-eh.worker.js",
               "extension/dist/webview.js",
               "extension/dist/editor.js",
               "extension/src/webview/style.css",

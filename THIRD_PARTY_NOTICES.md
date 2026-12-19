@@ -40,7 +40,7 @@ Bundled into the webview SQL editor (`@codemirror/autocomplete`, `@codemirror/co
 
 ### `@duckdb/duckdb-wasm`
 
-Bundled into the `--target web` VSIX (`dist/web/runtime.js`, `dist/web/wasm/duckdb-eh.wasm`, `dist/web/wasm/duckdb-browser-eh.worker.js`).
+Bundled into the `--target web` VSIX (`dist/web/extension.js`, `dist/web/wasm/duckdb-eh.wasm`).
 
 * **License:** MIT License
 * **Copyright:** Copyright (c) 2018-2026 Stichting DuckDB Foundation / DuckDB Contributors

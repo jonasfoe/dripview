@@ -4,6 +4,11 @@
     "module": "ES2022",
     "moduleResolution": "bundler",
     "lib": ["ES2022", "DOM", "WebWorker"],
+    "paths": {
+      "@duckdb/duckdb-wasm/browser-blocking": [
+        "./node_modules/@duckdb/duckdb-wasm/dist/duckdb-browser-blocking.d.ts"
+      ]
+    },
     "strict": true,
     "esModuleInterop": true,
     "skipLibCheck": true,

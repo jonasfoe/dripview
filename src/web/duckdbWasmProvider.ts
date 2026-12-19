@@ -1,4 +1,4 @@
-import * as duckdb from "@duckdb/duckdb-wasm";
+import type * as duckdb from "@duckdb/duckdb-wasm/browser-blocking";
 import type {
   IDataProvider,
   IQueryResult,
@@ -26,6 +26,25 @@ import {
   type SortDir,
 } from "../shared/types";
 import { formatWkbAsWkt } from "../wkb";
+import { allocateWebInternalId } from "./sharedWasmInstance";
+
+export const WEB_MAX_FILE_BYTES = 512 * 1024 * 1024; // 512 MiB soft ceiling for 32-bit WASM linear memory
+
+export const WEB_SUPPORTED_EXTENSIONS = [
+  "parquet",
+  "geoparquet",
+  "csv",
+  "tsv",
+  "json",
+  "jsonl",
+  "ndjson",
+  "duckdb",
+  "ddb",
+  "arrow",
+  "arrows",
+  "ipc",
+  "feather",
+] as const;
 
 export type WebFileKind =
   | "parquet"
@@ -121,8 +140,7 @@ export function classifyWebFileFormat(
       return {
         supported: false,
         ext,
-        reason:
-          "Vortex (.vortex) files require DripView Desktop.",
+        reason: "Vortex (.vortex) files require DripView Desktop.",
       };
     case ".mzpeak":
     case ".tacozip":
@@ -149,9 +167,7 @@ export function classifyWebFileFormat(
 }
 
 function sanitizeIdentifierBase(raw: string): string {
-  return (
-    raw.replace(/[^a-zA-Z0-9_]+/g, "_").replace(/^_+|_+$/g, "") || "data"
-  );
+  return raw.replace(/[^a-zA-Z0-9_]+/g, "_").replace(/^_+|_+$/g, "") || "data";
 }
 
 function baseName(filePath: string): string {
@@ -198,7 +214,9 @@ function arrowDecimalToString(raw: Uint32Array, scale: number): string {
   return `${neg ? "-" : ""}${intPart}.${fracPart}`;
 }
 
-function arrowTypeToDuckDbString(type: { toString(): string } & Record<string, unknown>): string {
+function arrowTypeToDuckDbString(
+  type: { toString(): string } & Record<string, unknown>
+): string {
   const raw = type.toString();
   const upper = raw.toUpperCase();
   if (upper.startsWith("INT8")) return "TINYINT";
@@ -213,9 +231,15 @@ function arrowTypeToDuckDbString(type: { toString(): string } & Record<string, u
   if (upper.startsWith("FLOAT64")) return "DOUBLE";
   if (upper === "BOOL") return "BOOLEAN";
   if (upper === "UTF8" || upper === "LARGEUTF8") return "VARCHAR";
-  if (upper === "BINARY" || upper === "LARGEBINARY" || upper.startsWith("FIXEDSIZEBINARY")) return "BLOB";
+  if (
+    upper === "BINARY" ||
+    upper === "LARGEBINARY" ||
+    upper.startsWith("FIXEDSIZEBINARY")
+  )
+    return "BLOB";
   if (upper.startsWith("DATE32") || upper === "DATE<DAY>") return "DATE";
-  if (upper.startsWith("DATE64") || upper.startsWith("TIMESTAMP")) return "TIMESTAMP";
+  if (upper.startsWith("DATE64") || upper.startsWith("TIMESTAMP"))
+    return "TIMESTAMP";
   if (upper.startsWith("DECIMAL")) return raw.toUpperCase();
   if (upper === "NULL") return "SQLNULL";
   return raw;
@@ -223,7 +247,12 @@ function arrowTypeToDuckDbString(type: { toString(): string } & Record<string, u
 
 function normalizeArrowCell(
   val: unknown,
-  fieldType: { toString(): string; typeId?: number; unit?: number; scale?: number },
+  fieldType: {
+    toString(): string;
+    typeId?: number;
+    unit?: number;
+    scale?: number;
+  },
   declaredType: string
 ): unknown {
   if (val === null || val === undefined) return null;
@@ -255,7 +284,6 @@ function normalizeArrowCell(
       return formatIsoDateUtc(val);
     }
     if (arrowStr.startsWith("TIMESTAMP")) {
-      // Arrow JS converts Timestamp vectors to ms when calling vector.get(i).
       return formatIsoTimestampUtc(val);
     }
     return val;
@@ -293,16 +321,11 @@ function normalizeArrowCell(
   return val;
 }
 
-export interface DuckDBWasmAssets {
-  wasmUrl: string;
-  workerUrl: string;
-}
-
 export interface DuckDBWasmInitOptions {
   fileName: string;
   filePath: string;
   bytes: Uint8Array;
-  assets: DuckDBWasmAssets;
+  getSharedDb: () => Promise<duckdb.DuckDBBindings>;
 }
 
 interface PrimaryTableEntry {
@@ -314,34 +337,9 @@ interface PrimaryTableEntry {
   vfsPath?: string;
 }
 
-async function createBlobWorker(workerUrl: string): Promise<Worker> {
-  // Fetch worker source and boot from a same-origin Blob URL (required inside VS Code Webviews).
-  try {
-    const res = await fetch(workerUrl);
-    if (!res.ok) {
-      throw new Error(`HTTP ${res.status} fetching DuckDB worker`);
-    }
-    const code = await res.text();
-    const blob = new Blob([code], { type: "text/javascript" });
-    const url = URL.createObjectURL(blob);
-    const worker = new Worker(url);
-    // Revoking is safe after the worker starts loading, though deferring slightly avoids races.
-    setTimeout(() => URL.revokeObjectURL(url), 10_000);
-    return worker;
-  } catch (fetchErr) {
-    // Fallback to importScripts shim in case fetch is blocked but worker importScripts is allowed.
-    const shim = `importScripts(${JSON.stringify(workerUrl)});`;
-    const blob = new Blob([shim], { type: "text/javascript" });
-    const url = URL.createObjectURL(blob);
-    try {
-      const worker = new Worker(url);
-      setTimeout(() => URL.revokeObjectURL(url), 10_000);
-      return worker;
-    } catch {
-      URL.revokeObjectURL(url);
-      throw fetchErr;
-    }
-  }
+interface AttachedCatalogEntry {
+  internalCatalog: string;
+  displayAlias: string;
 }
 
 export class DuckDBWasmProvider implements IDataProvider {
@@ -350,37 +348,38 @@ export class DuckDBWasmProvider implements IDataProvider {
   public readonly engineKind = "duckdb" as const;
   public readonly canAttachFiles = true;
 
-  private db: duckdb.AsyncDuckDB | null = null;
-  private conn: duckdb.AsyncDuckDBConnection | null = null;
+  private db: duckdb.DuckDBBindings | null = null;
+  private conn: duckdb.DuckDBConnection | null = null;
   private cachedSchema: SchemaInfo | null = null;
   private readonly primaryEntries = new Map<string, PrimaryTableEntry>();
-  private readonly rowCountCache = new Map<string, { count: number; estimated: boolean }>();
+  private readonly rowCountCache = new Map<
+    string,
+    { count: number; estimated: boolean }
+  >();
   private readonly attachedAliases = new Set<string>();
-  private readonly attachedCatalogs = new Set<string>();
+  private readonly attachedCatalogs: AttachedCatalogEntry[] = [];
+  private readonly ownedCatalogs = new Set<string>();
+  private readonly ownedBackingTables = new Set<string>();
   private readonly registeredVfsFiles = new Set<string>();
   private currentBytes: Uint8Array;
   private readonly fileName: string;
   private readonly filePath: string;
-  private readonly assets: DuckDBWasmAssets;
+  private readonly getSharedDb: () => Promise<duckdb.DuckDBBindings>;
   private primaryCatalog: string | null = null;
   private primaryFileKind: WebFileKind | null = null;
-  private nextVfsId = 1;
   private disposed = false;
 
   constructor(opts: DuckDBWasmInitOptions) {
     this.fileName = opts.fileName;
     this.filePath = opts.filePath;
     this.currentBytes = opts.bytes;
-    this.assets = opts.assets;
+    this.getSharedDb = opts.getSharedDb;
     this.sourceLabel = baseName(opts.fileName || opts.filePath);
     this.sourceTooltip = `${opts.filePath} (DuckDB-Wasm)`;
   }
 
-  public updateBytes(fileName: string, bytes: Uint8Array): void {
+  public updateBytes(_fileName: string, bytes: Uint8Array): void {
     this.currentBytes = bytes;
-    if (fileName && fileName !== this.fileName) {
-      // Keep original sourceLabel; reload uses latest bytes.
-    }
   }
 
   async connect(): Promise<void> {
@@ -391,17 +390,16 @@ export class DuckDBWasmProvider implements IDataProvider {
       throw new Error(classified.reason);
     }
 
-    const worker = await createBlobWorker(this.assets.workerUrl);
-    const db = new duckdb.AsyncDuckDB(new duckdb.VoidLogger(), worker);
+    const db = await this.getSharedDb();
+    if (this.disposed) return;
+
+    const conn = db.connect();
+    this.db = db;
+    this.conn = conn;
     try {
-      await db.instantiate(this.assets.wasmUrl);
-      await db.open({});
-      const conn = await db.connect();
-      this.db = db;
-      this.conn = conn;
-      await this.mountPrimaryFile(classified.kind, this.fileName, this.currentBytes);
+      this.mountPrimaryFile(classified.kind, this.fileName, this.currentBytes);
     } catch (err) {
-      await db.terminate().catch(() => {});
+      this.cleanupTabResources();
       throw err;
     }
   }
@@ -411,24 +409,24 @@ export class DuckDBWasmProvider implements IDataProvider {
     this.primaryEntries.clear();
     this.rowCountCache.clear();
     this.attachedAliases.clear();
-    this.attachedCatalogs.clear();
+    this.attachedCatalogs.length = 0;
     this.primaryCatalog = null;
     this.primaryFileKind = null;
-    await this.disposeAsync();
+    this.cleanupTabResources();
     this.disposed = false;
     await this.connect();
   }
 
   private allocVfsPath(fileName: string): string {
     const clean = baseName(fileName).replace(/[^a-zA-Z0-9._-]/g, "_");
-    return `/dripview_${this.nextVfsId++}_${clean}`;
+    return `/${allocateWebInternalId("vfs")}_${clean}`;
   }
 
-  private async mountPrimaryFile(
+  private mountPrimaryFile(
     kind: WebFileKind,
     fileName: string,
     bytes: Uint8Array
-  ): Promise<void> {
+  ): void {
     if (!this.db || !this.conn) {
       throw new Error("DuckDB-Wasm is not initialized.");
     }
@@ -440,26 +438,31 @@ export class DuckDBWasmProvider implements IDataProvider {
 
     if (kind === "duckdb") {
       const vfsPath = this.allocVfsPath(fileName);
-      await this.db.registerFileBuffer(vfsPath, bytes.slice());
+      this.db.registerFileBuffer(vfsPath, bytes.slice());
       this.registeredVfsFiles.add(vfsPath);
-      const catalog = sanitizeIdentifierBase(baseTable);
-      const safeCatalog = RESERVED_ALIASES.has(catalog.toLowerCase())
-        ? `${catalog}_db`
-        : catalog;
-      await this.conn.query(
-        `ATTACH '${escapeSqlLiteral(vfsPath)}' AS ${quoteIdent(safeCatalog)} (READ_ONLY)`
+      const internalCatalog = allocateWebInternalId("db");
+      this.conn.query(
+        `ATTACH '${escapeSqlLiteral(vfsPath)}' AS ${quoteIdent(internalCatalog)} (READ_ONLY)`
       );
-      this.primaryCatalog = safeCatalog;
+      this.ownedCatalogs.add(internalCatalog);
+      this.primaryCatalog = internalCatalog;
       return;
     }
 
     if (kind === "arrow") {
-      await this.conn.insertArrowFromIPCStream(bytes, {
-        name: baseTable,
+      const backingTable = allocateWebInternalId("arrow");
+      this.conn.insertArrowFromIPCStream(bytes, {
+        name: backingTable,
         create: true,
       });
+      this.ownedBackingTables.add(backingTable);
+      this.conn.query(
+        `CREATE OR REPLACE TEMP VIEW ${quoteIdent(baseTable)} AS SELECT * FROM ${quoteIdent("memory")}.${quoteIdent("main")}.${quoteIdent(backingTable)}`
+      );
       this.primaryEntries.set(baseTable, {
         name: baseTable,
+        catalog: "temp",
+        schema: "main",
         tableName: baseTable,
         kind,
       });
@@ -467,11 +470,11 @@ export class DuckDBWasmProvider implements IDataProvider {
     }
 
     const vfsPath = this.allocVfsPath(fileName);
-    await this.db.registerFileBuffer(vfsPath, bytes.slice());
+    this.db.registerFileBuffer(vfsPath, bytes.slice());
     this.registeredVfsFiles.add(vfsPath);
 
     const readerExpr = this.buildReaderExpr(kind, vfsPath);
-    await this.conn.query(
+    this.conn.query(
       `CREATE OR REPLACE TEMP VIEW ${quoteIdent(baseTable)} AS SELECT * FROM ${readerExpr}`
     );
     this.primaryEntries.set(baseTable, {
@@ -484,7 +487,10 @@ export class DuckDBWasmProvider implements IDataProvider {
     });
   }
 
-  private buildReaderExpr(kind: Exclude<WebFileKind, "duckdb" | "arrow">, vfsPath: string): string {
+  private buildReaderExpr(
+    kind: Exclude<WebFileKind, "duckdb" | "arrow">,
+    vfsPath: string
+  ): string {
     const escaped = escapeSqlLiteral(vfsPath);
     switch (kind) {
       case "parquet":
@@ -498,19 +504,19 @@ export class DuckDBWasmProvider implements IDataProvider {
     }
   }
 
-  private async runArrowQuery(
+  private runArrowQuerySync(
     sql: string,
     declaredTypes?: readonly string[]
-  ): Promise<{
+  ): {
     columns: ColumnInfo[];
     rows: unknown[][];
     timeMs: number;
-  }> {
+  } {
     if (!this.conn) {
       throw new Error("DuckDB-Wasm is not connected.");
     }
     const start = performance.now();
-    const table = await this.conn.query(sql);
+    const table = this.conn.query(sql);
     const timeMs = Math.round(performance.now() - start);
     const fields = table.schema.fields;
     const columns: ColumnInfo[] = fields.map((f, ci) => ({
@@ -531,7 +537,12 @@ export class DuckDBWasmProvider implements IDataProvider {
         const raw = vec ? vec.get(r) : null;
         row[c] = normalizeArrowCell(
           raw,
-          fields[c].type as unknown as { toString(): string; typeId?: number; unit?: number; scale?: number },
+          fields[c].type as unknown as {
+            toString(): string;
+            typeId?: number;
+            unit?: number;
+            scale?: number;
+          },
           columns[c].type
         );
       }
@@ -541,9 +552,9 @@ export class DuckDBWasmProvider implements IDataProvider {
     return { columns, rows, timeMs };
   }
 
-  private async fetchExactTypesForRelation(relSql: string): Promise<ColumnInfo[]> {
+  private fetchExactTypesForRelation(relSql: string): ColumnInfo[] {
     try {
-      const res = await this.runArrowQuery(`DESCRIBE SELECT * FROM ${relSql}`);
+      const res = this.runArrowQuerySync(`DESCRIBE SELECT * FROM ${relSql}`);
       return res.rows.map((r) => ({
         name: String(r[0] ?? ""),
         type: String(r[1] ?? "VARCHAR"),
@@ -562,7 +573,7 @@ export class DuckDBWasmProvider implements IDataProvider {
 
     if (this.primaryFileKind === "duckdb" && this.primaryCatalog) {
       const catalogEsc = escapeSqlLiteral(this.primaryCatalog);
-      const colRes = await this.runArrowQuery(`
+      const colRes = this.runArrowQuerySync(`
         SELECT table_schema, table_name, column_name, data_type
         FROM information_schema.columns
         WHERE table_catalog = '${catalogEsc}'
@@ -575,7 +586,7 @@ export class DuckDBWasmProvider implements IDataProvider {
 
       const estMap = new Map<string, number>();
       try {
-        const estRes = await this.runArrowQuery(`
+        const estRes = this.runArrowQuerySync(`
           SELECT schema_name, table_name, estimated_size
           FROM duckdb_tables()
           WHERE database_name = '${catalogEsc}'
@@ -630,14 +641,14 @@ export class DuckDBWasmProvider implements IDataProvider {
             entry.rowCount = -1;
           }
         } else {
-          entry.rowCount = await this.countTableRowsInternal(entry);
+          entry.rowCount = this.countTableRowsInternal(entry);
         }
         tables.push(entry);
       }
     } else {
       for (const meta of this.primaryEntries.values()) {
         const relSql = this.quotePrimaryEntry(meta);
-        const cols = await this.fetchExactTypesForRelation(relSql);
+        const cols = this.fetchExactTypesForRelation(relSql);
         let rowCount = -1;
         let rowCountEstimated = false;
         const cached = this.rowCountCache.get(meta.name);
@@ -646,7 +657,7 @@ export class DuckDBWasmProvider implements IDataProvider {
           rowCountEstimated = cached.estimated;
         } else if (meta.kind === "parquet" && meta.vfsPath) {
           try {
-            const cntRes = await this.runArrowQuery(
+            const cntRes = this.runArrowQuerySync(
               `SELECT COALESCE(SUM(num_rows), 0)::BIGINT FROM parquet_file_metadata('${escapeSqlLiteral(meta.vfsPath)}')`
             );
             const n = Number(cntRes.rows[0]?.[0] ?? 0);
@@ -658,7 +669,7 @@ export class DuckDBWasmProvider implements IDataProvider {
             // Fall through to lazy/exact
           }
         } else if (!lazyCounts) {
-          rowCount = await this.countTableRowsInternal({
+          rowCount = this.countTableRowsInternal({
             name: meta.name,
             catalog: meta.catalog,
             schema: meta.schema,
@@ -675,15 +686,17 @@ export class DuckDBWasmProvider implements IDataProvider {
           tableName: meta.tableName,
           rowCount,
           ...(rowCountEstimated ? { rowCountEstimated: true } : {}),
-          columns: cols.map((c) => ({ name: c.name, type: c.type }) satisfies SchemaColumn),
+          columns: cols.map(
+            (c) => ({ name: c.name, type: c.type }) satisfies SchemaColumn
+          ),
         });
       }
     }
 
     // Include any attached DuckDB catalogs from attachFileBuffer
-    for (const catalog of this.attachedCatalogs) {
-      const catalogEsc = escapeSqlLiteral(catalog);
-      const colRes = await this.runArrowQuery(`
+    for (const attached of this.attachedCatalogs) {
+      const catalogEsc = escapeSqlLiteral(attached.internalCatalog);
+      const colRes = this.runArrowQuerySync(`
         SELECT table_schema, table_name, column_name, data_type
         FROM information_schema.columns
         WHERE table_catalog = '${catalogEsc}'
@@ -702,13 +715,13 @@ export class DuckDBWasmProvider implements IDataProvider {
         const colType = String(row[3] ?? "VARCHAR");
         const displayName =
           schema === "main"
-            ? `${catalog}.${tableName}`
-            : `${catalog}.${schema}.${tableName}`;
+            ? `${attached.displayAlias}.${tableName}`
+            : `${attached.displayAlias}.${schema}.${tableName}`;
         let entry = grouped.get(displayName);
         if (!entry) {
           entry = {
             name: displayName,
-            catalog,
+            catalog: attached.internalCatalog,
             schema,
             tableName,
             rowCount: -1,
@@ -724,21 +737,21 @@ export class DuckDBWasmProvider implements IDataProvider {
           entry.rowCount = cached.count;
           if (cached.estimated) entry.rowCountEstimated = true;
         } else if (!lazyCounts) {
-          entry.rowCount = await this.countTableRowsInternal(entry);
+          entry.rowCount = this.countTableRowsInternal(entry);
         }
         tables.push(entry);
       }
     }
 
-    // Include any attached temp views/tables from attachFileBuffer
+    // Include any attached temp views from attachFileBuffer
     for (const alias of this.attachedAliases) {
       if (tables.some((t) => t.name === alias)) continue;
       const relSql = `${quoteIdent("temp")}.${quoteIdent("main")}.${quoteIdent(alias)}`;
-      const cols = await this.fetchExactTypesForRelation(relSql);
+      const cols = this.fetchExactTypesForRelation(relSql);
       const cached = this.rowCountCache.get(alias);
       let rowCount = cached?.count ?? -1;
       if (!cached && !lazyCounts) {
-        rowCount = await this.countTableRowsInternal({
+        rowCount = this.countTableRowsInternal({
           name: alias,
           catalog: "temp",
           schema: "main",
@@ -775,10 +788,10 @@ export class DuckDBWasmProvider implements IDataProvider {
     return quoteIdent(meta.tableName ?? meta.name);
   }
 
-  private async countTableRowsInternal(entry: SchemaTable): Promise<number> {
+  private countTableRowsInternal(entry: SchemaTable): number {
     try {
       const ref = quoteTableRef(entry.name, [entry]);
-      const res = await this.runArrowQuery(`SELECT COUNT(*)::BIGINT FROM ${ref}`);
+      const res = this.runArrowQuerySync(`SELECT COUNT(*)::BIGINT FROM ${ref}`);
       const n = Number(res.rows[0]?.[0] ?? 0);
       if (Number.isFinite(n) && n >= 0) {
         this.rowCountCache.set(entry.name, { count: n, estimated: false });
@@ -796,7 +809,7 @@ export class DuckDBWasmProvider implements IDataProvider {
     }
     const entry = this.cachedSchema?.tables.find((t) => t.name === table);
     const ref = quoteTableRef(table, this.cachedSchema?.tables);
-    const res = await this.runArrowQuery(`SELECT COUNT(*)::BIGINT FROM ${ref}`);
+    const res = this.runArrowQuerySync(`SELECT COUNT(*)::BIGINT FROM ${ref}`);
     const n = Number(res.rows[0]?.[0] ?? 0);
     if (Number.isFinite(n) && n >= 0) {
       this.rowCountCache.set(table, { count: n, estimated: false });
@@ -841,7 +854,8 @@ export class DuckDBWasmProvider implements IDataProvider {
           : `LOWER(CAST(${qCol} AS VARCHAR)) = LOWER('${valEsc}')`
       );
     }
-    const whereSql = whereClauses.length > 0 ? ` WHERE ${whereClauses.join(" AND ")}` : "";
+    const whereSql =
+      whereClauses.length > 0 ? ` WHERE ${whereClauses.join(" AND ")}` : "";
     const dir: SortDir = sortDirection === "DESC" ? "DESC" : "ASC";
     const orderSql = sortCol ? ` ORDER BY ${quoteIdent(sortCol)} ${dir}` : "";
     const offset = Math.max(0, page) * pageSize;
@@ -849,7 +863,7 @@ export class DuckDBWasmProvider implements IDataProvider {
     const start = performance.now();
     const schemaEntry = this.cachedSchema?.tables.find((t) => t.name === table);
     const declaredTypes = schemaEntry?.columns.map((c) => c.type);
-    const dataRes = await this.runArrowQuery(
+    const dataRes = this.runArrowQuerySync(
       `SELECT * FROM ${ref}${whereSql}${orderSql} LIMIT ${pageSize} OFFSET ${offset}`,
       declaredTypes
     );
@@ -862,12 +876,9 @@ export class DuckDBWasmProvider implements IDataProvider {
       };
     }
 
-    // Prefer DuckDB DESCRIBE types for accurate display (e.g. GEOMETRY, DECIMAL, DATE).
-    const descCols = await this.fetchExactTypesForRelation(ref);
+    const descCols = this.fetchExactTypesForRelation(ref);
     const columns =
-      descCols.length === dataRes.columns.length
-        ? descCols
-        : dataRes.columns;
+      descCols.length === dataRes.columns.length ? descCols : dataRes.columns;
 
     let totalRows = -1;
     let totalRowsEstimated = false;
@@ -876,26 +887,20 @@ export class DuckDBWasmProvider implements IDataProvider {
       if (cached) {
         totalRows = cached.count;
         totalRowsEstimated = cached.estimated;
-      } else {
-        const schemaEntry = this.cachedSchema?.tables.find((t) => t.name === table);
-        if (schemaEntry && schemaEntry.rowCount >= 0) {
-          totalRows = schemaEntry.rowCount;
-          totalRowsEstimated = Boolean(schemaEntry.rowCountEstimated);
-        }
+      } else if (schemaEntry && schemaEntry.rowCount >= 0) {
+        totalRows = schemaEntry.rowCount;
+        totalRowsEstimated = Boolean(schemaEntry.rowCountEstimated);
       }
     } else {
-      const cntRes = await this.runArrowQuery(
+      const cntRes = this.runArrowQuerySync(
         `SELECT COUNT(*)::BIGINT FROM ${ref}${whereSql}`
       );
       totalRows = Number(cntRes.rows[0]?.[0] ?? 0);
     }
 
-    // If WKB geometry column wasn't decoded because Arrow field didn't carry GEOMETRY metadata, re-run with exact types.
-    const rows = dataRes.rows;
-
     return {
       columns,
-      rows,
+      rows: dataRes.rows,
       totalRows,
       ...(totalRowsEstimated ? { totalRowsEstimated: true } : {}),
       hasMore: totalRows < 0 ? dataRes.rows.length === pageSize : undefined,
@@ -906,7 +911,7 @@ export class DuckDBWasmProvider implements IDataProvider {
   async describeTable(table: string): Promise<IQueryResult> {
     if (!this.conn) await this.connect();
     const ref = quoteTableRef(table, this.cachedSchema?.tables);
-    const res = await this.runArrowQuery(`DESCRIBE ${ref}`);
+    const res = this.runArrowQuerySync(`DESCRIBE ${ref}`);
     return {
       columns: res.columns,
       rows: res.rows,
@@ -919,15 +924,16 @@ export class DuckDBWasmProvider implements IDataProvider {
     if (!this.conn) await this.connect();
     const start = performance.now();
     const trimmed = sql.trim().replace(/;+\s*$/, "");
-    const isSelectLike = /^(?:SELECT|WITH|FROM|VALUES|TABLE|DESCRIBE|SHOW|SUMMARIZE|PRAGMA)\b/i.test(
-      trimmed.replace(/^(?:\s|--[^\n]*\n|\/\*[\s\S]*?\*\/)*/g, "")
-    );
+    const isSelectLike =
+      /^(?:SELECT|WITH|FROM|VALUES|TABLE|DESCRIBE|SHOW|SUMMARIZE|PRAGMA)\b/i.test(
+        trimmed.replace(/^(?:\s|--[^\n]*\n|\/\*[\s\S]*?\*\/)*/g, "")
+      );
     const effectiveLimit = Math.max(1, maxRows);
 
     if (isSelectLike) {
       const wrapped = `SELECT * FROM (\n${trimmed}\n) AS _dv_q LIMIT ${effectiveLimit + 1}`;
       try {
-        const res = await this.runArrowQuery(wrapped);
+        const res = this.runArrowQuerySync(wrapped);
         const truncated = res.rows.length > effectiveLimit;
         const rows = truncated ? res.rows.slice(0, effectiveLimit) : res.rows;
         return {
@@ -942,7 +948,7 @@ export class DuckDBWasmProvider implements IDataProvider {
       }
     }
 
-    const res = await this.runArrowQuery(trimmed);
+    const res = this.runArrowQuerySync(trimmed);
     const truncated = res.rows.length > effectiveLimit;
     const rows = truncated ? res.rows.slice(0, effectiveLimit) : res.rows;
     return {
@@ -955,7 +961,7 @@ export class DuckDBWasmProvider implements IDataProvider {
   }
 
   interrupt(): void {
-    void this.conn?.cancelSent().catch(() => {});
+    // Blocking bindings run synchronously in the Web Extension Host worker.
   }
 
   async attachFileBuffer(
@@ -976,52 +982,58 @@ export class DuckDBWasmProvider implements IDataProvider {
 
     const existing = new Set<string>([
       ...RESERVED_ALIASES,
-      ...this.primaryEntries.keys(),
-      ...this.attachedAliases,
-      ...this.attachedCatalogs,
+      ...Array.from(this.primaryEntries.keys(), (k) => k.toLowerCase()),
+      ...Array.from(this.attachedAliases, (k) => k.toLowerCase()),
+      ...this.attachedCatalogs.map((c) => c.displayAlias.toLowerCase()),
     ]);
-    if (this.primaryCatalog) {
-      existing.add(this.primaryCatalog.toLowerCase());
-    }
-    const base = sanitizeIdentifierBase(rawAlias || stripDataExtension(baseName(fileName)));
-    let alias = base;
+    const base = sanitizeIdentifierBase(
+      rawAlias || stripDataExtension(baseName(fileName))
+    );
+    let displayAlias = base;
     let suffix = 2;
-    while (existing.has(alias.toLowerCase())) {
-      alias = `${base}_${suffix++}`;
+    while (existing.has(displayAlias.toLowerCase())) {
+      displayAlias = `${base}_${suffix++}`;
     }
 
     if (classified.kind === "duckdb") {
       const vfsPath = this.allocVfsPath(fileName);
-      await this.db.registerFileBuffer(vfsPath, bytes.slice());
+      this.db.registerFileBuffer(vfsPath, bytes.slice());
       this.registeredVfsFiles.add(vfsPath);
-      await this.conn.query(
-        `ATTACH '${escapeSqlLiteral(vfsPath)}' AS ${quoteIdent(alias)} (READ_ONLY)`
+      const internalCatalog = allocateWebInternalId("db");
+      this.conn.query(
+        `ATTACH '${escapeSqlLiteral(vfsPath)}' AS ${quoteIdent(internalCatalog)} (READ_ONLY)`
       );
-      this.attachedCatalogs.add(alias);
+      this.ownedCatalogs.add(internalCatalog);
+      this.attachedCatalogs.push({ internalCatalog, displayAlias });
       this.cachedSchema = null;
-      return alias;
+      return displayAlias;
     }
 
     if (classified.kind === "arrow") {
-      await this.conn.insertArrowFromIPCStream(bytes, {
-        name: alias,
+      const backingTable = allocateWebInternalId("arrow");
+      this.conn.insertArrowFromIPCStream(bytes, {
+        name: backingTable,
         create: true,
       });
-      this.attachedAliases.add(alias);
+      this.ownedBackingTables.add(backingTable);
+      this.conn.query(
+        `CREATE OR REPLACE TEMP VIEW ${quoteIdent(displayAlias)} AS SELECT * FROM ${quoteIdent("memory")}.${quoteIdent("main")}.${quoteIdent(backingTable)}`
+      );
+      this.attachedAliases.add(displayAlias);
       this.cachedSchema = null;
-      return alias;
+      return displayAlias;
     }
 
     const vfsPath = this.allocVfsPath(fileName);
-    await this.db.registerFileBuffer(vfsPath, bytes.slice());
+    this.db.registerFileBuffer(vfsPath, bytes.slice());
     this.registeredVfsFiles.add(vfsPath);
     const readerExpr = this.buildReaderExpr(classified.kind, vfsPath);
-    await this.conn.query(
-      `CREATE OR REPLACE TEMP VIEW ${quoteIdent(alias)} AS SELECT * FROM ${readerExpr}`
+    this.conn.query(
+      `CREATE OR REPLACE TEMP VIEW ${quoteIdent(displayAlias)} AS SELECT * FROM ${readerExpr}`
     );
-    this.attachedAliases.add(alias);
+    this.attachedAliases.add(displayAlias);
     this.cachedSchema = null;
-    return alias;
+    return displayAlias;
   }
 
   async exportQueryToBytes(
@@ -1035,15 +1047,18 @@ export class DuckDBWasmProvider implements IDataProvider {
     if (!cleanSql) {
       throw new Error("No exportable query is currently active.");
     }
-    const vfsOut = `/dripview_export_${Date.now()}.${format}`;
+    const vfsOut = `${allocateWebInternalId("export")}.${format}`;
     try {
-      await this.conn.query(
+      this.conn.query(
         `COPY (\n${cleanSql}\n) TO '${escapeSqlLiteral(vfsOut)}' (FORMAT '${format}')`
       );
-      const bytes = await this.db.copyFileToBuffer(vfsOut);
-      return bytes;
+      return this.db.copyFileToBuffer(vfsOut);
     } finally {
-      await this.db.dropFile(vfsOut).catch(() => {});
+      try {
+        this.db.dropFile(vfsOut);
+      } catch {
+        // Ignore cleanup failure
+      }
     }
   }
 
@@ -1062,26 +1077,58 @@ export class DuckDBWasmProvider implements IDataProvider {
     throw new Error("Remote database connections require DripView Desktop.");
   }
 
-  private async disposeAsync(): Promise<void> {
+  private cleanupTabResources(): void {
     const conn = this.conn;
     const db = this.db;
     this.conn = null;
     this.db = null;
+
     if (conn) {
-      await conn.close().catch(() => {});
+      for (const table of this.ownedBackingTables) {
+        try {
+          conn.query(
+            `DROP TABLE IF EXISTS ${quoteIdent("memory")}.${quoteIdent("main")}.${quoteIdent(table)}`
+          );
+        } catch {
+          // Ignore cleanup errors
+        }
+      }
+      this.ownedBackingTables.clear();
+
+      for (const catalog of this.ownedCatalogs) {
+        try {
+          conn.query(`DETACH IF EXISTS ${quoteIdent(catalog)}`);
+        } catch {
+          // Ignore cleanup errors
+        }
+      }
+      this.ownedCatalogs.clear();
+
+      try {
+        conn.close();
+      } catch {
+        // Ignore close errors
+      }
+    } else {
+      this.ownedBackingTables.clear();
+      this.ownedCatalogs.clear();
     }
+
     if (db) {
       for (const vfs of this.registeredVfsFiles) {
-        await db.dropFile(vfs).catch(() => {});
+        try {
+          db.dropFile(vfs);
+        } catch {
+          // Ignore cleanup errors
+        }
       }
-      this.registeredVfsFiles.clear();
-      await db.terminate().catch(() => {});
     }
+    this.registeredVfsFiles.clear();
   }
 
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
-    void this.disposeAsync();
+    this.cleanupTabResources();
   }
 }

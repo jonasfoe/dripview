@@ -20,12 +20,31 @@ export const WEB_SUPPORTED_EXTENSIONS = [
   "feather",
 ] as const;
 
+export function bytesToBase64(bytes: Uint8Array): string {
+  const CHUNK_SIZE = 0x8000;
+  let binary = "";
+  for (let i = 0; i < bytes.byteLength; i += CHUNK_SIZE) {
+    const slice = bytes.subarray(i, Math.min(i + CHUNK_SIZE, bytes.byteLength));
+    binary += String.fromCharCode(...slice);
+  }
+  return btoa(binary);
+}
+
+export function base64ToBytes(b64: string): Uint8Array {
+  const binary = atob(b64);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    out[i] = binary.charCodeAt(i);
+  }
+  return out;
+}
+
 export interface WebHostInitFileMsg {
   channel: typeof WEB_HOST_CHANNEL;
   type: "initFile";
   fileName: string;
   filePath: string;
-  bytes: Uint8Array;
+  bytesBase64: string;
   settings: ViewerSettings;
   history: string[];
   defaultPageSize: number;
@@ -36,14 +55,14 @@ export interface WebHostReloadFileMsg {
   channel: typeof WEB_HOST_CHANNEL;
   type: "reloadFile";
   fileName: string;
-  bytes: Uint8Array;
+  bytesBase64: string;
 }
 
 export interface WebHostAttachFileDataMsg {
   channel: typeof WEB_HOST_CHANNEL;
   type: "attachFileData";
   fileName: string;
-  bytes: Uint8Array;
+  bytesBase64: string;
 }
 
 export interface WebHostExportResultMsg {
@@ -86,7 +105,7 @@ export type WebRuntimeToHostMsg =
       type: "saveExport";
       format: "csv" | "parquet" | "json";
       defaultFileName: string;
-      bytes: Uint8Array;
+      bytesBase64: string;
     }
   | {
       channel: typeof WEB_HOST_CHANNEL;

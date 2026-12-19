@@ -6,6 +6,8 @@ import type { HostBridge } from "../webview/bridge";
 import { DuckDBWasmProvider } from "./duckdbWasmProvider";
 import {
   WEB_HOST_CHANNEL,
+  base64ToBytes,
+  bytesToBase64,
   isWebHostToRuntimeMsg,
   type WebRuntimeToHostMsg,
 } from "./protocol";
@@ -58,7 +60,7 @@ declare global {
           type: "saveExport",
           format,
           defaultFileName,
-          bytes,
+          bytesBase64: bytesToBase64(bytes),
         }),
       writeClipboard: (text) =>
         postToHost({
@@ -113,10 +115,7 @@ declare global {
         void session.initFile({
           fileName: data.fileName,
           filePath: data.filePath,
-          bytes:
-            data.bytes instanceof Uint8Array
-              ? data.bytes
-              : new Uint8Array(data.bytes),
+          bytes: base64ToBytes(data.bytesBase64),
           settings: data.settings,
           history: data.history,
           defaultPageSize: data.defaultPageSize,
@@ -126,17 +125,13 @@ declare global {
       case "reloadFile":
         void session.reloadFile(
           data.fileName,
-          data.bytes instanceof Uint8Array
-            ? data.bytes
-            : new Uint8Array(data.bytes)
+          base64ToBytes(data.bytesBase64)
         );
         break;
       case "attachFileData":
         void session.attachFileData(
           data.fileName,
-          data.bytes instanceof Uint8Array
-            ? data.bytes
-            : new Uint8Array(data.bytes)
+          base64ToBytes(data.bytesBase64)
         );
         break;
       case "exportResult":

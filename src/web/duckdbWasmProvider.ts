@@ -395,6 +395,7 @@ export class DuckDBWasmProvider implements IDataProvider {
     const db = new duckdb.AsyncDuckDB(new duckdb.VoidLogger(), worker);
     try {
       await db.instantiate(this.assets.wasmUrl);
+      await db.open({});
       const conn = await db.connect();
       this.db = db;
       this.conn = conn;
@@ -430,6 +431,9 @@ export class DuckDBWasmProvider implements IDataProvider {
   ): Promise<void> {
     if (!this.db || !this.conn) {
       throw new Error("DuckDB-Wasm is not initialized.");
+    }
+    if (bytes.byteLength === 0) {
+      throw new Error("File is empty (0 bytes).");
     }
     this.primaryFileKind = kind;
     const baseTable = stripDataExtension(baseName(fileName)) || "data";

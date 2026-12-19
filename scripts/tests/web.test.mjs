@@ -166,7 +166,7 @@ describe("web extension foundation", () => {
       export { formatPageAsCsv, formatPageAsJson, clampCopyRange } from "./src/shared/exportFormat";
       export { classifyWebFileFormat } from "./src/web/duckdbWasmProvider";
       export { WebSessionController } from "./src/web/webSession";
-      export { WEB_SUPPORTED_EXTENSIONS, isWebHostToRuntimeMsg } from "./src/web/protocol";
+      export { WEB_SUPPORTED_EXTENSIONS, isWebHostToRuntimeMsg, bytesToBase64, base64ToBytes } from "./src/web/protocol";
     `);
 
     const built = await esbuild.build({
@@ -178,6 +178,19 @@ describe("web extension foundation", () => {
       target: "es2022",
     });
     webviewBundleCode = built.outputFiles[0].text;
+  });
+
+  it("round-trips binary payloads with bytesToBase64/base64ToBytes across all byte values and >64 KiB buffers", () => {
+    const allBytes = new Uint8Array(256);
+    for (let i = 0; i < 256; i++) allBytes[i] = i;
+    const rtSmall = webMods.base64ToBytes(webMods.bytesToBase64(allBytes));
+    assert.deepEqual(rtSmall, allBytes);
+
+    const large = new Uint8Array(80 * 1024);
+    for (let i = 0; i < large.length; i++) large[i] = (i * 31 + 7) & 0xff;
+    const rtLarge = webMods.base64ToBytes(webMods.bytesToBase64(large));
+    assert.equal(rtLarge.byteLength, large.byteLength);
+    assert.deepEqual(rtLarge, large);
   });
 
   it("renders web viewer HTML with preScripts, body data attrs, and WASM CSP", () => {

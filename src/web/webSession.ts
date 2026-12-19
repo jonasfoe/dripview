@@ -1338,6 +1338,7 @@ export class WebSessionController {
   }
 
   private postError(err: unknown): void {
+    console.error("[DripView Web]", err);
     const message = err instanceof Error ? err.message : String(err);
     this.postToUi({ type: "error", message });
   }

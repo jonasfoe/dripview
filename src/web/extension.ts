@@ -12,6 +12,8 @@ import {
   WEB_HOST_CHANNEL,
   WEB_MAX_FILE_BYTES,
   WEB_SUPPORTED_EXTENSIONS,
+  base64ToBytes,
+  bytesToBase64,
   type WebHostToRuntimeMsg,
   type WebRuntimeToHostMsg,
 } from "./protocol";
@@ -121,7 +123,7 @@ class DripViewWebEditorProvider
       "default-src 'none'",
       `style-src ${wv.cspSource} 'unsafe-inline'`,
       `script-src 'nonce-${nonce}' 'wasm-unsafe-eval'`,
-      `connect-src ${wv.cspSource} blob:`,
+      `connect-src ${wv.cspSource} blob: https://extensions.duckdb.org`,
       "worker-src blob:",
     ].join("; ");
 
@@ -187,7 +189,7 @@ class DripViewWebEditorProvider
               type: "initFile",
               fileName,
               filePath: document.uri.toString(true),
-              bytes,
+              bytesBase64: bytesToBase64(bytes),
               settings: cfg.settings,
               history,
               defaultPageSize: cfg.defaultPageSize,
@@ -210,7 +212,7 @@ class DripViewWebEditorProvider
               channel: WEB_HOST_CHANNEL,
               type: "reloadFile",
               fileName,
-              bytes,
+              bytesBase64: bytesToBase64(bytes),
             });
           } catch (err) {
             post({
@@ -240,7 +242,7 @@ class DripViewWebEditorProvider
               channel: WEB_HOST_CHANNEL,
               type: "attachFileData",
               fileName: getUriBaseName(target),
-              bytes,
+              bytesBase64: bytesToBase64(bytes),
             });
           } catch (err) {
             post({
@@ -273,10 +275,7 @@ class DripViewWebEditorProvider
             return;
           }
           try {
-            const bytes =
-              msg.bytes instanceof Uint8Array
-                ? msg.bytes
-                : new Uint8Array(msg.bytes);
+            const bytes = base64ToBytes(msg.bytesBase64);
             await vscode.workspace.fs.writeFile(saveUri, bytes);
             post({
               channel: WEB_HOST_CHANNEL,

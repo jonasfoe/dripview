@@ -248,19 +248,6 @@ async function build() {
   const csp =
     "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; connect-src 'self' data: blob: https:; img-src 'self' data: blob:;";
 
-  let html = renderViewerDocumentHtml({
-    filePath: PLAYGROUND_SAMPLES[0].fileName,
-    displayLabel: PLAYGROUND_SAMPLES[0].fileName,
-    styleHref: "./style.css",
-    scriptHref: "./webview.js",
-    editorHref: "./editor.js",
-    nonce: "playground",
-    csp,
-    modKey: "Ctrl",
-    preScripts: ["./playground.js"],
-    initialLoading: true,
-  });
-
   const headExtra = [
     `  <link rel="icon" type="image/png" href="./icon.png">`,
     `  <link href="./playground.css" rel="stylesheet">`,
@@ -271,14 +258,25 @@ async function build() {
     `  <meta property="og:image" content="./og-preview.png">`,
   ].join("\n");
 
-  html = html.replace(
-    `<title>DripView: ${escapeHtml(PLAYGROUND_SAMPLES[0].fileName)}</title>`,
-    `${headExtra}\n  <title>DripView Playground — DuckDB-Wasm Data Viewer</title>`
-  );
-  html = html.replace(
-    `  <div class="app">`,
-    `${renderPlaygroundHeader(PLAYGROUND_SAMPLES, PUBLIC_REMOTE_DATASETS, PLAYGROUND_ACCEPTED_EXTENSIONS)}\n  <div class="app">`
-  );
+  const html = renderViewerDocumentHtml({
+    filePath: PLAYGROUND_SAMPLES[0].fileName,
+    displayLabel: PLAYGROUND_SAMPLES[0].fileName,
+    styleHref: "./style.css",
+    scriptHref: "./webview.js",
+    editorHref: "./editor.js",
+    nonce: "playground",
+    csp,
+    modKey: "Ctrl",
+    preScripts: ["./playground.js"],
+    initialLoading: true,
+    title: "DripView Playground — DuckDB-Wasm Data Viewer",
+    headExtra,
+    bodyPrefix: renderPlaygroundHeader(
+      PLAYGROUND_SAMPLES,
+      PUBLIC_REMOTE_DATASETS,
+      PLAYGROUND_ACCEPTED_EXTENSIONS
+    ),
+  });
 
   fs.writeFileSync(path.join(OUT_DIR, "index.html"), html, "utf8");
   fs.writeFileSync(path.join(OUT_DIR, ".nojekyll"), "", "utf8");

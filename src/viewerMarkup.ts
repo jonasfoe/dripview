@@ -10,10 +10,16 @@ export interface ViewerHtmlOptions {
   preScripts?: readonly string[];
   bodyDataAttrs?: Readonly<Record<string, string>>;
   initialLoading?: boolean;
+  title?: string;
+  headExtra?: string;
+  bodyPrefix?: string;
 }
 
 export function renderViewerDocumentHtml(opts: ViewerHtmlOptions): string {
   const fileName = opts.displayLabel || baseNameFromPath(opts.filePath);
+  const titleText = opts.title ?? `DripView: ${fileName}`;
+  const headExtraBlock = opts.headExtra ? `${opts.headExtra}\n` : "";
+  const bodyPrefixBlock = opts.bodyPrefix ? `${opts.bodyPrefix}\n` : "";
   const bodyAttrs = opts.bodyDataAttrs
     ? Object.entries(opts.bodyDataAttrs)
         .map(([k, v]) => ` data-${esc(k)}="${esc(v)}"`)
@@ -32,10 +38,10 @@ export function renderViewerDocumentHtml(opts: ViewerHtmlOptions): string {
     content="${opts.csp}">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <link href="${opts.styleHref}" rel="stylesheet">
-  <title>DripView: ${esc(fileName)}</title>
+${headExtraBlock}  <title>${esc(titleText)}</title>
 </head>
 <body${bodyAttrs}>
-  <div class="app">
+${bodyPrefixBlock}  <div class="app">
     <aside class="sidebar" id="sidebar">
       <div class="sidebar-header">
         <span class="sidebar-title">Schema</span>

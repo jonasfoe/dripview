@@ -3,7 +3,7 @@
     "target": "ES2022",
     "module": "ES2022",
     "moduleResolution": "bundler",
-    "lib": ["ES2022", "DOM", "WebWorker"],
+    "lib": ["ES2022", "DOM", "DOM.Iterable", "WebWorker"],
     "paths": {
       "@duckdb/duckdb-wasm/browser-blocking": [
         "./node_modules/@duckdb/duckdb-wasm/dist/duckdb-browser-blocking.d.ts"
@@ -16,18 +16,6 @@
     "declaration": false,
     "sourceMap": true
   },
-  "include": [
-    "src/web/**/*.ts",
-    "src/shared/**/*.ts",
-    "src/resultState.ts",
-    "src/wkb.ts",
-    "src/columnSummary.ts",
-    "src/duckdbDiff.ts",
-    "src/duckdbFormatSpecs.ts",
-    "src/viewerMarkup.ts",
-    "src/dataProvider.ts",
-    "src/remoteDatasetUri.ts",
-    "src/remoteDbProvider.ts"
-  ],
+  "include": ["src/web/**/*.ts"],
   "exclude": ["node_modules", "dist"]
 }

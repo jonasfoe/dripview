@@ -224,6 +224,34 @@ describe("web extension foundation", () => {
     const preIdx = htmlLoading.indexOf("https://webview/pre.js");
     const webviewIdx = htmlLoading.indexOf("https://webview/webview.js");
     assert.ok(preIdx > 0 && webviewIdx > preIdx, "preScripts must load before webview.js");
+
+    const htmlCustom = webMods.renderViewerDocumentHtml({
+      filePath: "vfs://data.parquet",
+      displayLabel: "data.parquet",
+      styleHref: "./style.css",
+      scriptHref: "./webview.js",
+      editorHref: "./editor.js",
+      nonce: "abc123",
+      csp: "default-src 'self';",
+      modKey: "Ctrl",
+      title: `DripView <Playground> & "Demo"`,
+      headExtra: `  <meta name="x-test" content="ok">`,
+      bodyPrefix: `  <header id="pg-hdr">Header</header>`,
+    });
+    assert.ok(
+      htmlCustom.includes(`<title>DripView &lt;Playground&gt; &amp; &quot;Demo&quot;</title>`),
+      "custom title must be HTML-escaped"
+    );
+    assert.ok(
+      htmlCustom.indexOf(`<meta name="x-test" content="ok">`) > htmlCustom.indexOf(`./style.css`) &&
+        htmlCustom.indexOf(`<meta name="x-test" content="ok">`) < htmlCustom.indexOf(`</head>`),
+      "headExtra must render between style link and </head>"
+    );
+    assert.ok(
+      htmlCustom.indexOf(`<header id="pg-hdr">Header</header>`) > htmlCustom.indexOf(`<body>`) &&
+        htmlCustom.indexOf(`<header id="pg-hdr">Header</header>`) < htmlCustom.indexOf(`<div class="app">`),
+      "bodyPrefix must render between <body> and .app"
+    );
   });
 
   it("formats blobs without Node Buffer and keeps quoteTableRef pure", () => {

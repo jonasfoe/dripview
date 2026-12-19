@@ -186,6 +186,7 @@ export interface DuckDBProviderOptions {
   sourceLabel?: string;
   sourceTooltip?: string;
   gitContext?: GitRevisionContext;
+  motherDuckToken?: string;
   onReconnect?: () => Promise<void>;
   onDispose?: () => void;
 }
@@ -232,7 +233,8 @@ export class DuckDBProvider implements IDataProvider {
     this.adapter = createDuckDBSourceAdapter(
       filePath,
       remoteParams,
-      refreshRemoteParams
+      refreshRemoteParams,
+      options?.motherDuckToken
     );
     if (remoteParams) {
       this.dialect = remoteParams.dialect;

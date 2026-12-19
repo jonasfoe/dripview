@@ -15,6 +15,7 @@ async function loadMarkupAndSamples() {
       contents: `
         export { renderViewerDocumentHtml } from "./src/viewerMarkup";
         export { PLAYGROUND_SAMPLES, PLAYGROUND_ACCEPTED_EXTENSIONS } from "./src/playground/protocol";
+        export { PUBLIC_REMOTE_DATASETS } from "./src/remoteDatasetUri";
       `,
       resolveDir: REPO_ROOT,
       loader: "ts",
@@ -39,13 +40,32 @@ function escapeHtml(text) {
     .replace(/"/g, "&quot;");
 }
 
-function renderPlaygroundHeader(samples, acceptedExts) {
-  const optionsHtml = samples
+function renderPlaygroundHeader(samples, remotePresets, acceptedExts) {
+  const browserPresets = remotePresets.filter((p) => p.browserCors);
+  const sampleOptionsHtml = samples
     .map(
       (s) =>
-        `<option value="${escapeHtml(s.id)}">${escapeHtml(s.label)}</option>`
+        `<option value="sample:${escapeHtml(s.id)}">${escapeHtml(s.label)}</option>`
     )
     .join("");
+  const remoteOptionsHtml = browserPresets
+    .map(
+      (p) =>
+        `<option value="remote:${escapeHtml(p.id)}">${escapeHtml(p.label)} (${escapeHtml(p.format)})</option>`
+    )
+    .join("");
+  const presetButtonsHtml = browserPresets
+    .map(
+      (p) => `        <button type="button" class="pg-preset-item" data-remote-uri="${escapeHtml(p.uri)}">
+          <div class="pg-preset-top">
+            <span>${escapeHtml(p.label)}</span>
+            <span class="pg-preset-badge">${escapeHtml(p.format)}</span>
+          </div>
+          <span class="pg-preset-desc">${escapeHtml(p.description)}</span>
+          <span class="pg-preset-uri">${escapeHtml(p.uri)}</span>
+        </button>`
+    )
+    .join("\n");
 
   return `  <header class="playground-bar" role="banner">
     <div class="pg-group">
@@ -62,9 +82,20 @@ function renderPlaygroundHeader(samples, acceptedExts) {
     </div>
 
     <div class="pg-group">
-      <select id="playground-sample-select" class="pg-select" aria-label="Choose a sample dataset">
-        ${optionsHtml}
+      <select id="playground-sample-select" class="pg-select" aria-label="Choose a sample or public remote dataset">
+        <optgroup label="Built-in (Offline)">
+          ${sampleOptionsHtml}
+        </optgroup>
+        <optgroup label="Public Remote (HTTP)">
+          ${remoteOptionsHtml}
+        </optgroup>
       </select>
+      <button type="button" id="playground-url-btn" class="pg-btn" title="Open a remote hf://, s3://, gs://, or https:// dataset">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>
+        </svg>
+        Open URL…
+      </button>
       <button type="button" id="playground-open-btn" class="pg-btn" title="Open a local Parquet, DuckDB, Arrow, CSV, TSV, or JSON/JSONL file (Shift+Drop to attach)">
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>
@@ -89,6 +120,25 @@ function renderPlaygroundHeader(samples, acceptedExts) {
       <a class="pg-btn pg-btn-cta" href="https://marketplace.visualstudio.com/items?itemName=dripgrep.dripview" target="_blank" rel="noopener noreferrer">Install in VS Code</a>
     </div>
   </header>
+  <div id="playground-url-modal" class="pg-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="playground-url-modal-title" aria-hidden="true">
+    <div class="pg-modal">
+      <div class="pg-modal-header">
+        <h2 id="playground-url-modal-title">Open Remote Dataset</h2>
+        <button type="button" id="playground-url-close-btn" class="pg-btn pg-btn-icon" aria-label="Close">×</button>
+      </div>
+      <form id="playground-url-form" class="pg-url-form">
+        <input id="playground-url-input" class="pg-url-input" type="text" placeholder="hf://datasets/..., https://..., s3://..., or gs://..." autocomplete="off" spellcheck="false" />
+        <button type="submit" class="pg-btn pg-btn-cta">Open</button>
+      </form>
+      <div class="pg-preset-heading">Suggested public datasets (browser CORS-ready)</div>
+      <div class="pg-preset-list">
+${presetButtonsHtml}
+      </div>
+      <p class="pg-modal-note">
+        Parquet range requests run directly from your browser without downloading the full file. Need private S3/R2 buckets, wildcard globs, or MotherDuck (<code>md:</code>)? Use <strong>DripView: Open Remote Dataset / URL</strong> in VS Code Desktop.
+      </p>
+    </div>
+  </div>
   <div id="playground-drop-overlay" class="playground-drop-overlay" aria-hidden="true">
     <div class="playground-drop-card">
       <h2>Drop a data file to inspect locally</h2>
@@ -192,10 +242,11 @@ async function build() {
     renderViewerDocumentHtml,
     PLAYGROUND_SAMPLES,
     PLAYGROUND_ACCEPTED_EXTENSIONS,
+    PUBLIC_REMOTE_DATASETS,
   } = await loadMarkupAndSamples();
 
   const csp =
-    "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; connect-src 'self' data: blob: https://extensions.duckdb.org; img-src 'self' data: blob:;";
+    "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; connect-src 'self' data: blob: https:; img-src 'self' data: blob:;";
 
   let html = renderViewerDocumentHtml({
     filePath: PLAYGROUND_SAMPLES[0].fileName,
@@ -226,7 +277,7 @@ async function build() {
   );
   html = html.replace(
     `  <div class="app">`,
-    `${renderPlaygroundHeader(PLAYGROUND_SAMPLES, PLAYGROUND_ACCEPTED_EXTENSIONS)}\n  <div class="app">`
+    `${renderPlaygroundHeader(PLAYGROUND_SAMPLES, PUBLIC_REMOTE_DATASETS, PLAYGROUND_ACCEPTED_EXTENSIONS)}\n  <div class="app">`
   );
 
   fs.writeFileSync(path.join(OUT_DIR, "index.html"), html, "utf8");

@@ -75,7 +75,9 @@ describe("DripView Web Playground build & isolation", () => {
     assert.ok(wvIdx > pgIdx, "./playground.js must load before ./webview.js");
     assert.match(html, /'wasm-unsafe-eval'/);
     assert.match(html, /worker-src 'self'/);
-    assert.match(html, /https:\/\/extensions\.duckdb\.org/);
+    assert.match(html, /connect-src 'self' data: blob: https:/);
+    assert.match(html, /Public Remote \(HTTP\)/);
+    assert.match(html, /playground-url-modal/);
     assert.match(html, /playground-sample-select/);
     assert.match(html, /playground-drop-overlay/);
 
@@ -338,6 +340,70 @@ describe("DripView Web Playground DOM & bridge", () => {
       }
       globalThis.Blob = prevGlobals.Blob;
       globalThis.URL = prevGlobals.URL;
+      await win.happyDOM.close();
+    }
+  });
+
+  it("boots directly into a remote dataset when ?url= is provided", async () => {
+    const mainMod = await bundleNodeCjs(`
+      export { initPlayground } from "./src/playground/main";
+    `);
+
+    const remoteUri = "hf://datasets/nyu-mll/glue/sst2/validation-00000-of-00001.parquet";
+    const win = new Window({
+      url: `https://jonasfoe.github.io/dripview/?url=${encodeURIComponent(remoteUri)}`,
+    });
+    win.document.write(`<!DOCTYPE html><html><head><title>DripView</title></head><body>
+      <select id="playground-sample-select">
+        <optgroup label="Built-in (Offline)">
+          <option value="sample:sales">Sales</option>
+        </optgroup>
+        <optgroup label="Public Remote (HTTP)">
+          <option value="remote:hf-sst2">GLUE SST-2</option>
+        </optgroup>
+      </select>
+      <div id="playground-toast"></div>
+      <div class="sidebar-footer"><span class="db-name"></span></div>
+    </body></html>`);
+
+    const prevGlobals = {
+      window: globalThis.window,
+      document: globalThis.document,
+      navigatorDesc: Object.getOwnPropertyDescriptor(globalThis, "navigator"),
+    };
+    globalThis.window = win;
+    globalThis.document = win.document;
+    Object.defineProperty(globalThis, "navigator", {
+      value: win.navigator,
+      configurable: true,
+    });
+
+    const sent = [];
+    const fakeWorker = {
+      postMessage(msg) {
+        sent.push(msg);
+      },
+      addEventListener() {},
+    };
+
+    try {
+      mainMod.initPlayground({
+        worker: fakeWorker,
+        wasmUrl: "https://jonasfoe.github.io/dripview/wasm/duckdb-eh.wasm",
+      });
+      assert.equal(sent[0].kind, "initWasm");
+      assert.equal(sent[1].kind, "openRemoteUrl");
+      assert.equal(sent[1].rawUri, remoteUri);
+      assert.equal(
+        win.document.getElementById("playground-sample-select").value,
+        "remote:hf-sst2"
+      );
+    } finally {
+      globalThis.window = prevGlobals.window;
+      globalThis.document = prevGlobals.document;
+      if (prevGlobals.navigatorDesc) {
+        Object.defineProperty(globalThis, "navigator", prevGlobals.navigatorDesc);
+      }
       await win.happyDOM.close();
     }
   });

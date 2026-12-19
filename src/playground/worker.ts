@@ -5,6 +5,10 @@ import {
   MAX_QUERY_ROWS,
 } from "../shared/types";
 import {
+  parseRemoteDatasetUri,
+  resolveBrowserRemoteUrl,
+} from "../remoteDatasetUri";
+import {
   DuckDBWasmProvider,
   WEB_MAX_FILE_BYTES,
 } from "../web/duckdbWasmProvider";
@@ -93,6 +97,7 @@ const session = new WebSessionController({
       fileName: init.fileName,
       filePath: init.filePath,
       bytes: init.bytes,
+      remoteUrl: init.remoteUrl,
       getSharedDb,
     });
   },
@@ -126,6 +131,33 @@ ctx.addEventListener(
           maxQueryRows: MAX_QUERY_ROWS,
         });
         break;
+      case "openRemoteUrl": {
+        let parsed;
+        try {
+          parsed = parseRemoteDatasetUri(data.rawUri);
+        } catch (err) {
+          session.handleHostError(
+            err instanceof Error ? err.message : String(err)
+          );
+          return;
+        }
+        const resolved = resolveBrowserRemoteUrl(parsed);
+        if (!resolved.ok) {
+          session.handleHostError(resolved.reason);
+          return;
+        }
+        post({ kind: "fileOpened", fileName: parsed.displayLabel });
+        void session.initFile({
+          fileName: resolved.fileName,
+          filePath: parsed.normalizedUri,
+          remoteUrl: resolved.url,
+          settings: DEFAULT_VIEWER_SETTINGS,
+          history: data.history,
+          defaultPageSize: PAGE_SIZE,
+          maxQueryRows: MAX_QUERY_ROWS,
+        });
+        break;
+      }
       case "attachFile":
         if (exceedsByteLimit(data.bytes)) return;
         void session.attachFileData(data.fileName, data.bytes);

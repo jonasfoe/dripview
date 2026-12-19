@@ -26,6 +26,7 @@
     "src/duckdbFormatSpecs.ts",
     "src/viewerMarkup.ts",
     "src/dataProvider.ts",
+    "src/remoteDatasetUri.ts",
     "src/remoteDbProvider.ts"
   ],
   "exclude": ["node_modules", "dist"]

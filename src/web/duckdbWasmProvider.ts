@@ -1,4 +1,7 @@
 import type * as duckdb from "@duckdb/duckdb-wasm/browser-blocking";
+
+// DuckDBDataProtocol.HTTP === 4 (avoid runtime import of duckdb-wasm in provider module).
+const DUCKDB_HTTP_PROTOCOL = 4 as duckdb.DuckDBDataProtocol;
 import type {
   IDataProvider,
   IQueryResult,
@@ -324,7 +327,8 @@ function normalizeArrowCell(
 export interface DuckDBWasmInitOptions {
   fileName: string;
   filePath: string;
-  bytes: Uint8Array;
+  bytes?: Uint8Array;
+  remoteUrl?: string;
   getSharedDb: () => Promise<duckdb.DuckDBBindings>;
 }
 
@@ -361,7 +365,8 @@ export class DuckDBWasmProvider implements IDataProvider {
   private readonly ownedCatalogs = new Set<string>();
   private readonly ownedBackingTables = new Set<string>();
   private readonly registeredVfsFiles = new Set<string>();
-  private currentBytes: Uint8Array;
+  private currentBytes?: Uint8Array;
+  private readonly remoteUrl?: string;
   private readonly fileName: string;
   private readonly filePath: string;
   private readonly getSharedDb: () => Promise<duckdb.DuckDBBindings>;
@@ -373,9 +378,12 @@ export class DuckDBWasmProvider implements IDataProvider {
     this.fileName = opts.fileName;
     this.filePath = opts.filePath;
     this.currentBytes = opts.bytes;
+    this.remoteUrl = opts.remoteUrl;
     this.getSharedDb = opts.getSharedDb;
     this.sourceLabel = baseName(opts.fileName || opts.filePath);
-    this.sourceTooltip = `${opts.filePath} (DuckDB-Wasm)`;
+    this.sourceTooltip = opts.remoteUrl
+      ? `${opts.filePath} (DuckDB-Wasm HTTP)`
+      : `${opts.filePath} (DuckDB-Wasm)`;
   }
 
   public updateBytes(_fileName: string, bytes: Uint8Array): void {
@@ -397,11 +405,82 @@ export class DuckDBWasmProvider implements IDataProvider {
     this.db = db;
     this.conn = conn;
     try {
-      this.mountPrimaryFile(classified.kind, this.fileName, this.currentBytes);
+      if (this.remoteUrl) {
+        await this.mountRemoteUrl(classified.kind, this.fileName, this.remoteUrl);
+      } else if (this.currentBytes) {
+        this.mountPrimaryFile(classified.kind, this.fileName, this.currentBytes);
+      } else {
+        throw new Error("No file bytes or remote URL provided.");
+      }
     } catch (err) {
       this.cleanupTabResources();
       throw err;
     }
+  }
+
+  private async mountRemoteUrl(
+    kind: WebFileKind,
+    fileName: string,
+    remoteUrl: string
+  ): Promise<void> {
+    if (!this.db || !this.conn) {
+      throw new Error("DuckDB-Wasm is not initialized.");
+    }
+    const corsHint =
+      "Could not fetch remote URL from the browser (the remote server may not send CORS headers or allow Range requests). Try a CORS-enabled URL (e.g. Hugging Face or GitHub Raw), or open the same URI in DripView Desktop for unrestricted access.";
+
+    if (kind === "duckdb" || kind === "arrow") {
+      let bytes: Uint8Array;
+      try {
+        const resp = await fetch(remoteUrl);
+        if (!resp.ok) {
+          throw new Error(`HTTP ${resp.status} ${resp.statusText}`);
+        }
+        const buf = await resp.arrayBuffer();
+        if (buf.byteLength > WEB_MAX_FILE_BYTES) {
+          const mb = Math.round(buf.byteLength / (1024 * 1024));
+          const limitMb = Math.round(WEB_MAX_FILE_BYTES / (1024 * 1024));
+          throw new Error(
+            `Remote file is ${mb} MiB, exceeding the ${limitMb} MiB in-browser memory limit. Open it in DripView Desktop for streaming access.`
+          );
+        }
+        bytes = new Uint8Array(buf);
+      } catch (err) {
+        const detail = err instanceof Error ? err.message : String(err);
+        if (detail.includes("in-browser memory limit")) throw err;
+        throw new Error(`${corsHint} (${detail})`);
+      }
+      this.mountPrimaryFile(kind, fileName, bytes);
+      return;
+    }
+
+    this.primaryFileKind = kind;
+    const baseTable = stripDataExtension(baseName(fileName)) || "data";
+    const vfsPath = this.allocVfsPath(fileName);
+    try {
+      this.db.registerFileURL(
+        vfsPath,
+        remoteUrl,
+        DUCKDB_HTTP_PROTOCOL,
+        false
+      );
+      this.registeredVfsFiles.add(vfsPath);
+      const readerExpr = this.buildReaderExpr(kind, vfsPath);
+      this.conn.query(
+        `CREATE OR REPLACE TEMP VIEW ${quoteIdent(baseTable)} AS SELECT * FROM ${readerExpr}`
+      );
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      throw new Error(`${corsHint} (${detail})`);
+    }
+    this.primaryEntries.set(baseTable, {
+      name: baseTable,
+      catalog: "temp",
+      schema: "main",
+      tableName: baseTable,
+      kind,
+      vfsPath,
+    });
   }
 
   async reconnect(): Promise<void> {

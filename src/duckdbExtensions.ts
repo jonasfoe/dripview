@@ -127,6 +127,8 @@ export type DuckDBExtensionName =
   | "delta"
   | "iceberg"
   | "lance"
+  | "httpfs"
+  | "motherduck"
   | "mysql"
   | "postgres";
 
@@ -178,6 +180,16 @@ const EXTENSION_SPECS: Record<
     installSql: "INSTALL lance",
     errorPrefix:
       "Failed to load DuckDB 'lance' extension for Lance datasets (first open requires internet access to download it)",
+  },
+  httpfs: {
+    installSql: "INSTALL httpfs",
+    errorPrefix:
+      "Failed to load DuckDB 'httpfs' extension for remote HTTP/S3/Hugging Face datasets (first open requires internet access to download it)",
+  },
+  motherduck: {
+    installSql: "INSTALL motherduck",
+    errorPrefix:
+      "Failed to load DuckDB 'motherduck' extension for MotherDuck (md:) databases (first open requires internet access to download it)",
   },
   mysql: {
     installSql: "INSTALL mysql",

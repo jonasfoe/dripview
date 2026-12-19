@@ -50,6 +50,11 @@ import {
   isDirectoryPath,
   type DetectedFolderDataset,
 } from "./folderDataset";
+import {
+  isRemoteDatasetUri,
+  parseRemoteDatasetUri,
+  type ParsedRemoteDatasetUri,
+} from "./remoteDatasetUri";
 import { readXlsxSheetMetadata } from "./xlsxSheets";
 
 export type DuckDBSourceKind =
@@ -59,6 +64,7 @@ export type DuckDBSourceKind =
   | "folder-dataset"
   | "sqlite"
   | "duckdb"
+  | "remote-url"
   | "remote";
 
 export interface AdapterContext {
@@ -1155,13 +1161,189 @@ export class RemoteDbAdapter implements DuckDBSourceAdapter {
   }
 }
 
+export class RemoteUrlAdapter implements DuckDBSourceAdapter {
+  readonly kind = "remote-url" as const;
+  readonly isInMemoryDataSource = true;
+  private isShared = false;
+  private attachedAlias: string | null = null;
+  private isAttachedDb = false;
+
+  constructor(
+    private readonly parsed: ParsedRemoteDatasetUri,
+    private motherDuckToken?: string
+  ) {}
+
+  holdsFileLock(): boolean {
+    return false;
+  }
+
+  async open(ctx: AdapterContext): Promise<AdapterOpenResult> {
+    this.isShared = ctx.useSharedInstance !== false;
+    this.attachedAlias = null;
+    this.isAttachedDb = false;
+    const base = await openBaseConnection(this.isShared);
+    const { connection } = base;
+    try {
+      if (this.parsed.isMotherDuck) {
+        await ensureDuckDBExtension(
+          connection,
+          ctx.loadedExtensions,
+          "motherduck"
+        );
+        const token = this.motherDuckToken || process.env.MOTHERDUCK_TOKEN;
+        if (token) {
+          await connection.run(
+            `SET motherduck_token = '${escapeSqlLiteral(token)}'`
+          );
+        }
+        const dbAlias = this.isShared
+          ? allocateInternalAlias("md")
+          : "__dripview_md";
+        await connection.run(
+          `ATTACH '${escapeSqlLiteral(this.parsed.normalizedUri)}' AS ${quoteIdent(dbAlias)} (READ_ONLY)`
+        );
+        await connection.run(`USE ${quoteIdent(dbAlias)}`);
+        this.attachedAlias = dbAlias;
+        this.isAttachedDb = true;
+        return base;
+      }
+
+      await ensureDuckDBExtension(connection, ctx.loadedExtensions, "httpfs");
+
+      if (
+        (this.parsed.scheme === "s3" || this.parsed.scheme === "s3a") &&
+        (process.env.AWS_ACCESS_KEY_ID ||
+          process.env.AWS_PROFILE ||
+          process.env.AWS_SESSION_TOKEN)
+      ) {
+        try {
+          await connection.run(
+            `CREATE OR REPLACE TEMP SECRET __dripview_s3 (TYPE s3, PROVIDER credential_chain)`
+          );
+        } catch {
+          // Non-fatal so public S3 buckets continue working cleanly.
+        }
+      }
+
+      const lowerFile = this.parsed.fileName.toLowerCase();
+      if (
+        !this.parsed.isGlob &&
+        (lowerFile.endsWith(".duckdb") || lowerFile.endsWith(".ddb"))
+      ) {
+        const dbAlias = this.isShared
+          ? allocateInternalAlias("remote_db")
+          : "__dripview_remote_db";
+        await connection.run(
+          `ATTACH '${escapeSqlLiteral(this.parsed.normalizedUri)}' AS ${quoteIdent(dbAlias)} (READ_ONLY)`
+        );
+        await connection.run(`USE ${quoteIdent(dbAlias)}`);
+        this.attachedAlias = dbAlias;
+        this.isAttachedDb = true;
+        return base;
+      }
+
+      const spec = findSingleFileFormatSpec(this.parsed.fileName);
+      if (spec?.requiredExtension) {
+        await ensureDuckDBExtension(
+          connection,
+          ctx.loadedExtensions,
+          spec.requiredExtension
+        );
+      }
+
+      const escaped = escapeSqlLiteral(this.parsed.normalizedUri);
+      const fnName = spec ? spec.readerFn : "read_parquet";
+      const scope = this.isShared ? "TEMP VIEW" : "VIEW";
+      const viewName = quoteIdent(this.parsed.tableName);
+      const createSql = `CREATE OR REPLACE ${scope} ${viewName} AS SELECT * FROM ${fnName}('${escaped}')`;
+      if (!spec || spec.id === "parquet") {
+        await runWithGeoCrsFallback(connection, ctx.loadedExtensions, () =>
+          connection.run(createSql)
+        );
+      } else {
+        await connection.run(createSql);
+      }
+
+      if (!this.parsed.isGlob && (!spec || spec.rowCountStrategy === "parquet-metadata")) {
+        try {
+          const metaReader = await connection.runAndReadAll(
+            `SELECT num_rows FROM parquet_file_metadata('${escaped}')`
+          );
+          const raw = metaReader.getRows()[0]?.[0];
+          const count = Number(raw);
+          if (Number.isFinite(count) && count >= 0) {
+            ctx.schemaCtx.tableRowCountCache.set(this.parsed.tableName, {
+              count,
+              estimated: false,
+            });
+          }
+        } catch {
+          // Leave row count lazy on metadata errors to avoid full remote scans.
+        }
+      }
+      return base;
+    } catch (err) {
+      if (this.attachedAlias) {
+        try {
+          await connection.run("USE memory");
+          await connection.run(
+            `DETACH IF EXISTS ${quoteIdent(this.attachedAlias)}`
+          );
+        } catch {
+          /* ignore cleanup */
+        }
+        this.attachedAlias = null;
+        this.isAttachedDb = false;
+      }
+      closeBaseConnectionOnError(base);
+      throw err;
+    }
+  }
+
+  async listSchema(
+    conn: DuckDBConnection,
+    lazyCounts: boolean,
+    ctx: AdapterContext,
+    estLookup?: { currentDb: string; estimates: Map<string, number> }
+  ): Promise<SchemaTable[]> {
+    if (this.isAttachedDb) {
+      return queryPrimarySchemaTables(conn, lazyCounts, ctx.schemaCtx, estLookup, {
+        useTempCatalog: false,
+        excludeTempNames: ctx.excludeTempNames,
+      });
+    }
+    // Always use lazy counts for remote views without metadata so multi-GB files open instantly.
+    return queryPrimarySchemaTables(conn, true, ctx.schemaCtx, estLookup, {
+      useTempCatalog: this.isShared,
+      excludeTempNames: ctx.excludeTempNames,
+    });
+  }
+
+  async onBeforeCloseConnection(conn: DuckDBConnection): Promise<void> {
+    const alias = this.attachedAlias;
+    this.attachedAlias = null;
+    this.isAttachedDb = false;
+    if (!alias) return;
+    try {
+      await conn.run("USE memory");
+      await conn.run(`DETACH IF EXISTS ${quoteIdent(alias)}`);
+    } catch {
+      /* ignore detach errors */
+    }
+  }
+}
+
 export function createDuckDBSourceAdapter(
   filePath: string,
   remoteParams?: RemoteConnectionParams,
-  refreshRemoteParams?: () => Promise<RemoteConnectionParams | null>
+  refreshRemoteParams?: () => Promise<RemoteConnectionParams | null>,
+  motherDuckToken?: string
 ): DuckDBSourceAdapter {
   if (remoteParams) {
     return new RemoteDbAdapter(remoteParams, refreshRemoteParams);
+  }
+  if (isRemoteDatasetUri(filePath)) {
+    return new RemoteUrlAdapter(parseRemoteDatasetUri(filePath), motherDuckToken);
   }
   if (isDirectoryPath(filePath)) {
     return new FolderDatasetAdapter(filePath);

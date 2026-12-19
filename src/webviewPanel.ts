@@ -1,6 +1,10 @@
 import * as vscode from "vscode";
 import * as path from "path";
 import { formatVirtualDisplayLabel } from "./gitSupport";
+import {
+  isRemoteDatasetUri,
+  parseRemoteDatasetUri,
+} from "./remoteDatasetUri";
 import { sessionRegistry, type RegisteredSession } from "./sessionRegistry";
 import { DripViewSession, type GitDiffSessionConfig } from "./viewerSession";
 import type { DeepLinkTarget } from "./shared/types";
@@ -11,6 +15,14 @@ function initialTabLabel(uri: vscode.Uri): string {
   }
   if (uri.scheme === "git") {
     return formatVirtualDisplayLabel(uri);
+  }
+  const raw = uri.toString(true);
+  if (isRemoteDatasetUri(raw)) {
+    try {
+      return parseRemoteDatasetUri(raw).displayLabel;
+    } catch {
+      /* fallback below */
+    }
   }
   const clean = uri.path.replace(/^\/+/, "");
   return clean ? `${uri.authority}: ${clean}` : uri.toString();

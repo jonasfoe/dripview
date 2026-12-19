@@ -1,4 +1,9 @@
 import type { WebviewIncomingMessage } from "../shared/types";
+import {
+  PUBLIC_REMOTE_DATASETS,
+  isRemoteDatasetUri,
+  parseRemoteDatasetUri,
+} from "../remoteDatasetUri";
 import type { HostBridge } from "../webview/bridge";
 import {
   PLAYGROUND_SAMPLES,
@@ -9,6 +14,7 @@ import {
 const HISTORY_STORAGE_KEY = "dripview.playground.history";
 const THEME_STORAGE_KEY = "dripview.playground.theme";
 const LOCAL_FILE_OPTION_VALUE = "__local__";
+const CUSTOM_URL_OPTION_VALUE = "__url__";
 
 type ThemeMode = "dark" | "light";
 
@@ -135,42 +141,54 @@ function showToast(
   }, 3600);
 }
 
-function updateActiveFileLabels(fileName: string): void {
+function updateActiveFileLabels(fileName: string, tooltip?: string): void {
   document.title = `DripView Playground: ${fileName}`;
   const dbNameEl = document.querySelector(".sidebar-footer .db-name");
   if (dbNameEl) {
     dbNameEl.textContent = fileName;
-    dbNameEl.setAttribute("title", `${fileName} (local in-browser DuckDB-Wasm)`);
+    dbNameEl.setAttribute(
+      "title",
+      tooltip || `${fileName} (local in-browser DuckDB-Wasm)`
+    );
   }
 }
 
-function setLocalOption(select: HTMLSelectElement | null, fileName: string): void {
+function setEphemeralOption(
+  select: HTMLSelectElement | null,
+  value: string,
+  label: string
+): void {
   if (!select) return;
-  let opt = select.querySelector(
-    `option[value="${LOCAL_FILE_OPTION_VALUE}"]`
-  ) as HTMLOptionElement | null;
-  if (!opt) {
-    opt = document.createElement("option");
-    opt.value = LOCAL_FILE_OPTION_VALUE;
-    select.appendChild(opt);
-  }
-  opt.textContent = `Local: ${fileName}`;
-  select.value = LOCAL_FILE_OPTION_VALUE;
+  removeEphemeralOptions(select);
+  const opt = document.createElement("option");
+  opt.value = value;
+  opt.textContent = label;
+  select.appendChild(opt);
+  select.value = value;
 }
 
-function removeLocalOption(select: HTMLSelectElement | null): void {
+function removeEphemeralOptions(select: HTMLSelectElement | null): void {
   if (!select) return;
-  const opt = select.querySelector(`option[value="${LOCAL_FILE_OPTION_VALUE}"]`);
-  opt?.remove();
+  select.querySelector(`option[value="${LOCAL_FILE_OPTION_VALUE}"]`)?.remove();
+  select.querySelector(`option[value="${CUSTOM_URL_OPTION_VALUE}"]`)?.remove();
 }
 
-function resolveInitialSampleId(): string {
+function resolveInitialSource():
+  | { kind: "sample"; id: string }
+  | { kind: "remote"; rawUri: string } {
   const params = new URLSearchParams(window.location.search);
-  const requested = params.get("sample");
-  if (requested && PLAYGROUND_SAMPLES.some((s) => s.id === requested)) {
-    return requested;
+  const requestedUrl = params.get("url")?.trim();
+  if (requestedUrl) {
+    return { kind: "remote", rawUri: requestedUrl };
   }
-  return PLAYGROUND_SAMPLES[0].id;
+  const requestedSample = params.get("sample");
+  if (
+    requestedSample &&
+    PLAYGROUND_SAMPLES.some((s) => s.id === requestedSample)
+  ) {
+    return { kind: "sample", id: requestedSample };
+  }
+  return { kind: "sample", id: PLAYGROUND_SAMPLES[0].id };
 }
 
 export function initPlayground(opts: PlaygroundBootOptions = {}): {
@@ -187,10 +205,8 @@ export function initPlayground(opts: PlaygroundBootOptions = {}): {
   const uiHandlers = new Set<(msg: WebviewIncomingMessage) => void>();
   let activeSource:
     | { kind: "sample"; id: string }
-    | { kind: "local"; fileName: string; bytes: Uint8Array } = {
-    kind: "sample",
-    id: resolveInitialSampleId(),
-  };
+    | { kind: "local"; fileName: string; bytes: Uint8Array }
+    | { kind: "remote"; rawUri: string } = resolveInitialSource();
 
   const bridge: HostBridge = {
     postMessage(msg) {
@@ -205,7 +221,6 @@ export function initPlayground(opts: PlaygroundBootOptions = {}): {
   };
   window.__DRIPVIEW_BRIDGE__ = bridge;
 
-  // Apply theme immediately to avoid a flash of the wrong palette.
   let currentTheme = resolveInitialTheme();
   applyTheme(currentTheme);
 
@@ -239,13 +254,17 @@ export function initPlayground(opts: PlaygroundBootOptions = {}): {
     const sampleSelect = document.getElementById(
       "playground-sample-select"
     ) as HTMLSelectElement | null;
-    removeLocalOption(sampleSelect);
+    removeEphemeralOptions(sampleSelect);
     if (sampleSelect) {
-      sampleSelect.value = sample.id;
+      const prefixed = sampleSelect.querySelector(
+        `option[value="sample:${sample.id}"]`
+      );
+      sampleSelect.value = prefixed ? `sample:${sample.id}` : sample.id;
     }
     activeSource = { kind: "sample", id: sample.id };
     if (updateUrl && typeof window.history?.replaceState === "function") {
       const nextUrl = new URL(window.location.href);
+      nextUrl.searchParams.delete("url");
       nextUrl.searchParams.set("sample", sample.id);
       window.history.replaceState(null, "", nextUrl.toString());
     }
@@ -265,6 +284,57 @@ export function initPlayground(opts: PlaygroundBootOptions = {}): {
     }
   };
 
+  const loadRemoteUrl = (rawUri: string, updateUrl = true) => {
+    const trimmed = rawUri.trim();
+    if (!trimmed) return false;
+    if (!isRemoteDatasetUri(trimmed)) {
+      showToast(
+        "error",
+        "URI must start with hf://, s3://, gs://, https://, or http://"
+      );
+      return false;
+    }
+    let displayLabel = trimmed;
+    try {
+      const parsed = parseRemoteDatasetUri(trimmed);
+      displayLabel = parsed.displayLabel;
+    } catch (err) {
+      showToast("error", err instanceof Error ? err.message : String(err));
+      return false;
+    }
+
+    activeSource = { kind: "remote", rawUri: trimmed };
+    const sampleSelect = document.getElementById(
+      "playground-sample-select"
+    ) as HTMLSelectElement | null;
+    const preset = PUBLIC_REMOTE_DATASETS.find((p) => p.uri === trimmed);
+    if (preset && sampleSelect?.querySelector(`option[value="remote:${preset.id}"]`)) {
+      removeEphemeralOptions(sampleSelect);
+      sampleSelect.value = `remote:${preset.id}`;
+    } else {
+      setEphemeralOption(
+        sampleSelect,
+        CUSTOM_URL_OPTION_VALUE,
+        `URL: ${displayLabel}`
+      );
+    }
+
+    if (updateUrl && typeof window.history?.replaceState === "function") {
+      const nextUrl = new URL(window.location.href);
+      nextUrl.searchParams.delete("sample");
+      nextUrl.searchParams.set("url", trimmed);
+      window.history.replaceState(null, "", nextUrl.toString());
+    }
+
+    updateActiveFileLabels(displayLabel, trimmed);
+    worker.postMessage({
+      kind: "openRemoteUrl",
+      rawUri: trimmed,
+      history: readStoredHistory(),
+    });
+    return true;
+  };
+
   const loadLocalFile = async (file: File, mode: "open" | "attach") => {
     try {
       const bytes = new Uint8Array(await file.arrayBuffer());
@@ -278,7 +348,11 @@ export function initPlayground(opts: PlaygroundBootOptions = {}): {
         const sampleSelect = document.getElementById(
           "playground-sample-select"
         ) as HTMLSelectElement | null;
-        setLocalOption(sampleSelect, file.name);
+        setEphemeralOption(
+          sampleSelect,
+          LOCAL_FILE_OPTION_VALUE,
+          `Local: ${file.name}`
+        );
         sendOpenFile(file.name, bytes);
       }
     } catch (err) {
@@ -333,6 +407,8 @@ export function initPlayground(opts: PlaygroundBootOptions = {}): {
             },
             [copy.buffer]
           );
+        } else if (activeSource.kind === "remote") {
+          loadRemoteUrl(activeSource.rawUri, false);
         } else {
           void loadSample(activeSource.id, false);
         }
@@ -356,8 +432,25 @@ export function initPlayground(opts: PlaygroundBootOptions = {}): {
     ) as HTMLSelectElement | null;
     if (sampleSelect) {
       sampleSelect.addEventListener("change", () => {
-        if (sampleSelect.value === LOCAL_FILE_OPTION_VALUE) return;
-        void loadSample(sampleSelect.value, true);
+        const val = sampleSelect.value;
+        if (
+          val === LOCAL_FILE_OPTION_VALUE ||
+          val === CUSTOM_URL_OPTION_VALUE
+        ) {
+          return;
+        }
+        if (val.startsWith("remote:")) {
+          const id = val.slice("remote:".length);
+          const preset = PUBLIC_REMOTE_DATASETS.find((p) => p.id === id);
+          if (preset) {
+            loadRemoteUrl(preset.uri, true);
+          }
+          return;
+        }
+        const sampleId = val.startsWith("sample:")
+          ? val.slice("sample:".length)
+          : val;
+        void loadSample(sampleId, true);
       });
     }
 
@@ -385,6 +478,61 @@ export function initPlayground(opts: PlaygroundBootOptions = {}): {
         if (file) void loadLocalFile(file, "attach");
       });
     }
+
+    // Remote URL modal
+    const urlBtn = document.getElementById("playground-url-btn");
+    const urlModal = document.getElementById("playground-url-modal");
+    const urlCloseBtn = document.getElementById("playground-url-close-btn");
+    const urlForm = document.getElementById(
+      "playground-url-form"
+    ) as HTMLFormElement | null;
+    const urlInput = document.getElementById(
+      "playground-url-input"
+    ) as HTMLInputElement | null;
+
+    const closeUrlModal = () => {
+      urlModal?.classList.remove("open");
+      urlModal?.setAttribute("aria-hidden", "true");
+    };
+    const openUrlModal = () => {
+      if (!urlModal) return;
+      urlModal.classList.add("open");
+      urlModal.setAttribute("aria-hidden", "false");
+      if (urlInput) {
+        if (activeSource.kind === "remote") {
+          urlInput.value = activeSource.rawUri;
+        }
+        window.setTimeout(() => urlInput.focus(), 0);
+      }
+    };
+
+    urlBtn?.addEventListener("click", openUrlModal);
+    urlCloseBtn?.addEventListener("click", closeUrlModal);
+    urlModal?.addEventListener("click", (ev) => {
+      if (ev.target === urlModal) closeUrlModal();
+    });
+    document.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape" && urlModal?.classList.contains("open")) {
+        closeUrlModal();
+      }
+    });
+    urlForm?.addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      if (!urlInput) return;
+      if (loadRemoteUrl(urlInput.value, true)) {
+        closeUrlModal();
+      }
+    });
+    urlModal
+      ?.querySelectorAll<HTMLButtonElement>("[data-remote-uri]")
+      .forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const uri = btn.getAttribute("data-remote-uri");
+          if (uri && loadRemoteUrl(uri, true)) {
+            closeUrlModal();
+          }
+        });
+      });
 
     const themeBtn = document.getElementById("playground-theme-btn");
     if (themeBtn) {
@@ -431,7 +579,9 @@ export function initPlayground(opts: PlaygroundBootOptions = {}): {
       }
     });
 
-    if (activeSource.kind === "sample") {
+    if (activeSource.kind === "remote") {
+      loadRemoteUrl(activeSource.rawUri, false);
+    } else if (activeSource.kind === "sample") {
       void loadSample(activeSource.id, false);
     }
   };

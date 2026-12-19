@@ -28,6 +28,7 @@
     "src/duckdbDiff.ts",
     "src/duckdbFormatSpecs.ts",
     "src/dataProvider.ts",
+    "src/remoteDatasetUri.ts",
     "src/remoteDbProvider.ts",
     "src/webview/bridge.ts"
   ],

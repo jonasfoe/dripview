@@ -85,7 +85,8 @@ export interface WebDataProvider extends IDataProvider {
 export interface WebSessionInitPayload {
   fileName: string;
   filePath: string;
-  bytes: Uint8Array;
+  bytes?: Uint8Array;
+  remoteUrl?: string;
   settings?: ViewerSettings;
   history?: string[];
   defaultPageSize?: number;

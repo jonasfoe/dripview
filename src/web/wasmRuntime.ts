@@ -19,7 +19,11 @@ export async function instantiateWasmFromUrl(
     duckdb.BROWSER_RUNTIME
   );
   await db.instantiate(() => {});
-  db.open({});
+  db.open({
+    filesystem: {
+      allowFullHTTPReads: true,
+    },
+  });
   return db;
 }
 

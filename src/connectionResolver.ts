@@ -15,6 +15,10 @@ import type {
 import { resolveDuckDBRemoteTlsConfig } from "./duckdbExtensions";
 import { DuckDBProvider } from "./duckdbProvider";
 import { materializeVirtualUri } from "./gitSupport";
+import {
+  isRemoteDatasetUri,
+  parseRemoteDatasetUri,
+} from "./remoteDatasetUri";
 import { RemoteDbProvider } from "./remoteDbProvider";
 import type { ColumnFilter, SchemaInfo, SortDir, SqlDialect } from "./shared/types";
 
@@ -457,6 +461,25 @@ export async function inspectRemoteEngineSwitch(
   };
 }
 
+const transientMotherDuckTokens = new Map<string, string>();
+
+export function setTransientMotherDuckToken(
+  normalizedUri: string,
+  token: string
+): void {
+  if (token.trim()) {
+    transientMotherDuckTokens.set(normalizedUri, token.trim());
+  }
+}
+
+export function consumeTransientMotherDuckToken(
+  normalizedUri: string
+): string | undefined {
+  const token = transientMotherDuckTokens.get(normalizedUri);
+  transientMotherDuckTokens.delete(normalizedUri);
+  return token;
+}
+
 export async function createProviderForUri(
   uri: vscode.Uri,
   opts?: { engineOverride?: "duckdb" | "native" }
@@ -476,7 +499,17 @@ export async function createProviderForUri(
     });
   }
 
-  const uriStr = uri.toString();
+  const uriStr = uri.toString(true);
+  if (isRemoteDatasetUri(uriStr)) {
+    const parsed = parseRemoteDatasetUri(uriStr);
+    const motherDuckToken = consumeTransientMotherDuckToken(parsed.normalizedUri);
+    return new DuckDBProvider(parsed.normalizedUri, undefined, undefined, {
+      sourceLabel: parsed.displayLabel,
+      sourceTooltip: parsed.normalizedUri,
+      motherDuckToken,
+    });
+  }
+
   const api = await findConnectionProviderApi(uriStr);
   if (!api) {
     if (uri.scheme.toLowerCase() === "dripdb") {

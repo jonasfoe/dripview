@@ -480,11 +480,11 @@
     "@codemirror/language": "^6.13.1",
     "@codemirror/search": "^6.7.3",
     "@codemirror/state": "^6.6.0",
-    "@codemirror/view": "^6.44.2",
+    "@codemirror/view": "^6.44.3",
     "@types/node": "^25.5.2",
     "@types/vscode": "^1.100.0",
     "esbuild": "^0.28.2",
     "happy-dom": "^21.0.4",
-    "typescript": "^7.0.2"
+    "typescript": "^7.1.2"
   }
 }

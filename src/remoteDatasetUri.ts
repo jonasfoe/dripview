@@ -51,6 +51,22 @@ export const PUBLIC_REMOTE_DATASETS: readonly PublicRemoteDatasetPreset[] = [
     browserCors: true,
   },
   {
+    id: "hf-mnist",
+    label: "MNIST Digits (10k, Images)",
+    uri: "hf://datasets/ylecun/mnist/mnist/test-00000-of-00001.parquet",
+    format: "Parquet",
+    description: "Hugging Face Parquet · 10,000 handwritten digit PNGs + labels (2.6 MB)",
+    browserCors: true,
+  },
+  {
+    id: "hf-beans",
+    label: "Bean Leaf Photos (128, Images)",
+    uri: "hf://datasets/AI-Lab-Makerere/beans/data/test-00000-of-00001.parquet",
+    format: "Parquet",
+    description: "Hugging Face Parquet · 128 color 500×500 JPEG leaf photos + disease labels",
+    browserCors: true,
+  },
+  {
     id: "gh-diamonds",
     label: "Diamonds (53.9k)",
     uri: "https://raw.githubusercontent.com/mwaskom/seaborn-data/master/diamonds.csv",

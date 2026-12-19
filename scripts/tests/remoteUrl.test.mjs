@@ -92,7 +92,21 @@ describe("remoteDatasetUri parsing and browser URL resolution", () => {
     assert.equal(mod.resolveBrowserRemoteUrl(glob).ok, false);
 
     // Curated presets all parse cleanly
-    assert.ok(mod.PUBLIC_REMOTE_DATASETS.length >= 4);
+    assert.ok(mod.PUBLIC_REMOTE_DATASETS.length >= 6);
+    const beans = mod.PUBLIC_REMOTE_DATASETS.find((p) => p.id === "hf-beans");
+    const mnist = mod.PUBLIC_REMOTE_DATASETS.find((p) => p.id === "hf-mnist");
+    assert.ok(beans?.browserCors, "hf-beans should be browserCors");
+    assert.ok(mnist?.browserCors, "hf-mnist should be browserCors");
+    const beansResolved = mod.resolveBrowserRemoteUrl(mod.parseRemoteDatasetUri(beans.uri));
+    assert.equal(
+      beansResolved.url,
+      "https://huggingface.co/datasets/AI-Lab-Makerere/beans/resolve/main/data/test-00000-of-00001.parquet"
+    );
+    const mnistResolved = mod.resolveBrowserRemoteUrl(mod.parseRemoteDatasetUri(mnist.uri));
+    assert.equal(
+      mnistResolved.url,
+      "https://huggingface.co/datasets/ylecun/mnist/resolve/main/mnist/test-00000-of-00001.parquet"
+    );
     for (const preset of mod.PUBLIC_REMOTE_DATASETS) {
       const parsed = mod.parseRemoteDatasetUri(preset.uri);
       assert.ok(parsed.displayLabel.length > 0);

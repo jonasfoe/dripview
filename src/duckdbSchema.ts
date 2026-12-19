@@ -1,7 +1,7 @@
 import type { DuckDBConnection } from "@duckdb/node-api";
 import type { RemoteConnectionParams } from "./dataProvider";
 import type { AttachedSource } from "./duckdbAttach";
-import { escapeSqlLiteral } from "./duckdbFormats";
+import { DIFF_CACHE_TABLE_PREFIX, escapeSqlLiteral } from "./duckdbFormats";
 import type { SchemaColumn, SchemaTable } from "./shared/types";
 
 export interface TableCatalogEntry {
@@ -107,6 +107,9 @@ export async function queryPrimarySchemaTables(
   for (const row of colRows) {
     const tableSchema = row[0] as string;
     const tableName = row[1] as string;
+    if (tableName.startsWith(DIFF_CACHE_TABLE_PREFIX)) {
+      continue;
+    }
     if (opts?.useTempCatalog && opts.excludeTempNames?.has(tableName)) {
       continue;
     }

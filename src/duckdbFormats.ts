@@ -93,6 +93,8 @@ const GZIPPABLE_DATA_EXTS = new Set([
 
 const SQLITE_MAGIC = Buffer.from("SQLite format 3\0", "ascii");
 
+export const DIFF_CACHE_TABLE_PREFIX = "__dripview_diff_";
+
 const RESERVED_CATALOG_ALIASES = new Set([
   "memory",
   "temp",

@@ -1,4 +1,5 @@
 import type { IQueryResult } from "./dataProvider";
+import { DIFF_CACHE_TABLE_PREFIX } from "./duckdbFormats";
 import {
   alignDiffColumns,
   diffValuesEqual,
@@ -23,6 +24,37 @@ export type DuckDbSqlRunner = (
   maxRows?: number
 ) => Promise<IQueryResult>;
 
+export { DIFF_CACHE_TABLE_PREFIX };
+
+export const DEFAULT_DIFF_CACHE_TABLE_NAME = `${DIFF_CACHE_TABLE_PREFIX}cache`;
+
+export function qualifyDiffCacheTable(
+  tableName = DEFAULT_DIFF_CACHE_TABLE_NAME
+): string {
+  return `temp.main.${quoteDuckIdent(tableName)}`;
+}
+
+export function buildDropDiffCacheSql(
+  tableName = DEFAULT_DIFF_CACHE_TABLE_NAME
+): string {
+  return `DROP TABLE IF EXISTS ${qualifyDiffCacheTable(tableName)}`;
+}
+
+export function isMissingDiffCacheTableError(
+  err: unknown,
+  tableName = DEFAULT_DIFF_CACHE_TABLE_NAME
+): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  if (!/does not exist|catalog error/i.test(msg)) {
+    return false;
+  }
+  const lower = msg.toLowerCase();
+  return (
+    lower.includes(tableName.toLowerCase()) ||
+    lower.includes(DIFF_CACHE_TABLE_PREFIX.toLowerCase())
+  );
+}
+
 export interface DuckDbDiffSlot {
   colIdx: number;
   leftSlot: number;
@@ -37,6 +69,14 @@ export interface DuckDbDiffPlan {
     onlyChanges: boolean;
     page: number;
     pageSize: number;
+  }): string;
+  buildMaterializeSql(cacheTableName?: string): string;
+  buildCachedSummarySql(cacheTableName?: string): string;
+  buildCachedPageSql(opts: {
+    onlyChanges: boolean;
+    page: number;
+    pageSize: number;
+    cacheTableName?: string;
   }): string;
   colSlots: DuckDbDiffSlot[];
 }
@@ -228,22 +268,25 @@ export function buildDuckDbDiffPlan(opts: {
     `  )`,
   ].join("\n");
 
-  const summarySql = [
-    cte,
+  const summarySelectBody = [
     "SELECT",
     `  COUNT(*) FILTER (WHERE ${qStatus} = 'added')::BIGINT AS added,`,
     `  COUNT(*) FILTER (WHERE ${qStatus} = 'removed')::BIGINT AS removed,`,
     `  COUNT(*) FILTER (WHERE ${qStatus} = 'changed')::BIGINT AS changed,`,
     `  COUNT(*) FILTER (WHERE ${qStatus} = 'unchanged')::BIGINT AS unchanged,`,
     `  COALESCE(BOOL_OR(${qDup}), FALSE) AS has_dup`,
-    "FROM __dv_diff",
   ].join("\n");
 
-  const buildPageSql = (pageOpts: {
-    onlyChanges: boolean;
-    page: number;
-    pageSize: number;
-  }): string => {
+  const summarySql = [cte, summarySelectBody, "FROM __dv_diff"].join("\n");
+
+  const buildPageBody = (
+    fromRelation: string,
+    pageOpts: {
+      onlyChanges: boolean;
+      page: number;
+      pageSize: number;
+    }
+  ): string => {
     const safePage = Math.max(0, Math.floor(pageOpts.page));
     const safeSize = Math.max(1, Math.floor(pageOpts.pageSize));
     const offset = safePage * safeSize;
@@ -251,20 +294,56 @@ export function buildDuckDbDiffPlan(opts: {
       ? `WHERE ${qStatus} != 'unchanged'`
       : "";
     return [
-      cte,
       `SELECT ${pageSelectCols.join(", ")}`,
-      "FROM __dv_diff",
+      `FROM ${fromRelation}`,
       ...(whereLine ? [whereLine] : []),
       `ORDER BY ${qSortPos} ASC, CASE ${qStatus} WHEN 'removed' THEN 0 ELSE 1 END ASC`,
       `LIMIT ${safeSize} OFFSET ${offset}`,
     ].join("\n");
   };
 
+  const buildPageSql = (pageOpts: {
+    onlyChanges: boolean;
+    page: number;
+    pageSize: number;
+  }): string => [cte, buildPageBody("__dv_diff", pageOpts)].join("\n");
+
+  const buildMaterializeSql = (
+    cacheTableName = DEFAULT_DIFF_CACHE_TABLE_NAME
+  ): string =>
+    [
+      `CREATE OR REPLACE TEMP TABLE ${qualifyDiffCacheTable(cacheTableName)} AS`,
+      "WITH",
+      cteBody,
+      "SELECT",
+      `  ${diffSelectCols.join(",\n  ")}`,
+      "FROM _l",
+      `FULL OUTER JOIN _r ON ${joinCond}`,
+    ].join("\n");
+
+  const buildCachedSummarySql = (
+    cacheTableName = DEFAULT_DIFF_CACHE_TABLE_NAME
+  ): string =>
+    [summarySelectBody, `FROM ${qualifyDiffCacheTable(cacheTableName)}`].join(
+      "\n"
+    );
+
+  const buildCachedPageSql = (pageOpts: {
+    onlyChanges: boolean;
+    page: number;
+    pageSize: number;
+    cacheTableName?: string;
+  }): string =>
+    buildPageBody(qualifyDiffCacheTable(pageOpts.cacheTableName), pageOpts);
+
   return {
     aligned,
     keyColumns,
     summarySql,
     buildPageSql,
+    buildMaterializeSql,
+    buildCachedSummarySql,
+    buildCachedPageSql,
     colSlots,
   };
 }

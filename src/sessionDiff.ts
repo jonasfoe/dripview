@@ -1,12 +1,15 @@
 import * as vscode from "vscode";
-import type { IDataProvider } from "./dataProvider";
+import type { IDataProvider, IQueryResult } from "./dataProvider";
 import {
+  DEFAULT_DIFF_CACHE_TABLE_NAME,
+  buildDropDiffCacheSql,
   buildDuckDbDiffPlan,
   computeSingleSideDuckDbDiffSummary,
   decodeDuckDbDiffPageRows,
   describeDuckDbRelation,
   detectDuckDbAutoKey,
   fetchSingleSideDuckDbDiffPage,
+  isMissingDiffCacheTableError,
   pairGitDiffTables,
   pickInitialDiffTable,
   scanPairedDiffTableChanges,
@@ -83,6 +86,7 @@ export type ActiveDiffState =
       leftCols: ColumnInfo[];
       rightCols: ColumnInfo[];
       plan: DuckDbDiffPlan | null;
+      cacheTableName?: string;
       singleSide?: { side: "added" | "removed"; rel: string };
       columns: DiffColumnInfo[];
       summary: DiffSummary;
@@ -129,6 +133,7 @@ export class SessionDiffController {
   } | null = null;
   private activeDiff: ActiveDiffState | null = null;
   private gitDiffBaseAlias: string | null = null;
+  private activeCacheTable: string | null = null;
 
   constructor(private readonly host: SessionDiffHost) {}
 
@@ -140,10 +145,30 @@ export class SessionDiffController {
     return this.gitDiffBaseAlias;
   }
 
+  private async dropActiveCacheTable(
+    provider?: IDataProvider | null
+  ): Promise<void> {
+    const cacheName = this.activeCacheTable;
+    this.activeCacheTable = null;
+    if (
+      !cacheName ||
+      !(provider instanceof DuckDBProvider) ||
+      !provider.isConnectionOpen()
+    ) {
+      return;
+    }
+    try {
+      await provider.runQuery(buildDropDiffCacheSql(cacheName), 1);
+    } catch {
+      /* ignore cleanup errors */
+    }
+  }
+
   clearAll(): void {
     this.snapshot = null;
     this.activeDiff = null;
     this.gitDiffBaseAlias = null;
+    this.activeCacheTable = null;
   }
 
   clearTransientOnQueryResult(): void {
@@ -155,6 +180,7 @@ export class SessionDiffController {
   clearForSwitchOrRefresh(): void {
     this.activeDiff = null;
     this.gitDiffBaseAlias = null;
+    this.activeCacheTable = null;
   }
 
   captureGitRefreshState(): {
@@ -221,7 +247,10 @@ export class SessionDiffController {
         },
         provider
       );
-      if (isStale()) return null;
+      if (isStale()) {
+        await this.dropActiveCacheTable(provider);
+        return null;
+      }
       this.syncTableCount(computed);
       this.activeDiff = computed;
     }
@@ -272,7 +301,10 @@ export class SessionDiffController {
       },
       provider
     );
-    if (isStale()) return;
+    if (isStale()) {
+      await this.dropActiveCacheTable(provider);
+      return;
+    }
     this.syncTableCount(computed);
     this.activeDiff = computed;
     await this.postDiffPage(0);
@@ -320,6 +352,7 @@ export class SessionDiffController {
     }
 
     if (!opts.leftRel || !opts.rightRel) {
+      await this.dropActiveCacheTable(provider);
       const side: "added" | "removed" = opts.rightRel ? "added" : "removed";
       const rel = (opts.rightRel ?? opts.leftRel)!;
       const rawCols = await describeDuckDbRelation(runSql, rel);
@@ -396,7 +429,17 @@ export class SessionDiffController {
           })
         : prelimPlan;
 
-    const sumRes = await runSql(plan.summarySql, 1);
+    let cacheTableName: string | undefined = DEFAULT_DIFF_CACHE_TABLE_NAME;
+    let sumRes: IQueryResult;
+    try {
+      await runSql(plan.buildMaterializeSql(cacheTableName), 1);
+      this.activeCacheTable = cacheTableName;
+      sumRes = await runSql(plan.buildCachedSummarySql(cacheTableName), 1);
+    } catch {
+      cacheTableName = undefined;
+      await this.dropActiveCacheTable(provider);
+      sumRes = await runSql(plan.summarySql, 1);
+    }
     const sRow = sumRes.rows[0] ?? [0, 0, 0, 0, false];
     const summary: DiffSummary = {
       added: Number(sRow[0] ?? 0),
@@ -422,6 +465,7 @@ export class SessionDiffController {
       leftCols,
       rightCols,
       plan,
+      ...(cacheTableName ? { cacheTableName } : {}),
       columns,
       summary,
       schemaChanges: plan.aligned.schemaChanges,
@@ -502,12 +546,44 @@ export class SessionDiffController {
     let pageRows: DiffRow[] = [];
     if (totalRows > 0) {
       if (diff.plan) {
-        const sql = diff.plan.buildPageSql({
-          onlyChanges: diff.onlyChanges,
-          page,
-          pageSize,
-        });
-        const res = await provider.runQuery(sql, pageSize);
+        let res: IQueryResult;
+        if (diff.cacheTableName) {
+          const cacheName = diff.cacheTableName;
+          const cachedPageSql = diff.plan.buildCachedPageSql({
+            onlyChanges: diff.onlyChanges,
+            page,
+            pageSize,
+            cacheTableName: cacheName,
+          });
+          try {
+            res = await provider.runQuery(cachedPageSql, pageSize);
+          } catch (err) {
+            if (!isMissingDiffCacheTableError(err, cacheName)) {
+              throw err;
+            }
+            try {
+              await provider.runQuery(diff.plan.buildMaterializeSql(cacheName), 1);
+              this.activeCacheTable = cacheName;
+              res = await provider.runQuery(cachedPageSql, pageSize);
+            } catch {
+              diff.cacheTableName = undefined;
+              this.activeCacheTable = null;
+              const fallbackSql = diff.plan.buildPageSql({
+                onlyChanges: diff.onlyChanges,
+                page,
+                pageSize,
+              });
+              res = await provider.runQuery(fallbackSql, pageSize);
+            }
+          }
+        } else {
+          const sql = diff.plan.buildPageSql({
+            onlyChanges: diff.onlyChanges,
+            page,
+            pageSize,
+          });
+          res = await provider.runQuery(sql, pageSize);
+        }
         pageRows = decodeDuckDbDiffPageRows(res.rows, diff.plan);
       } else if (diff.singleSide) {
         pageRows = await fetchSingleSideDuckDbDiffPage(
@@ -617,6 +693,7 @@ export class SessionDiffController {
       current.rows,
       effectiveKeys.length > 0 ? { keyColumns: effectiveKeys } : undefined
     );
+    await this.dropActiveCacheTable(this.host.provider);
     this.activeDiff = {
       mode: "memory",
       snapCols: this.snapshot.columns,

@@ -789,4 +789,160 @@ describe("DripView Git diff views & DuckDB compare", () => {
       session.dispose();
     }
   });
+
+  it("caches DuckDB diff in a hidden TEMP TABLE across pages/toggles, recovers after drop, and cleans up on mode switch", async () => {
+    const { DripViewSession } = env.exports.ai;
+    const { duckdbDiff } = env.exports;
+    const dbPath = join(repoDir, "diff_cache_test.duckdb");
+    const cacheName = duckdbDiff.DEFAULT_DIFF_CACHE_TABLE_NAME;
+    const qualifiedCache = duckdbDiff.qualifyDiffCacheTable(cacheName);
+
+    const inst = await DuckDBInstance.create(dbPath);
+    const conn = await inst.connect();
+    try {
+      await conn.run(
+        "CREATE TABLE left_tbl AS SELECT i AS id, 'row_' || i AS label FROM range(1, 26) t(i)"
+      );
+      await conn.run(
+        "CREATE TABLE right_tbl AS SELECT i AS id, CASE WHEN i % 5 = 0 THEN 'mod_' || i ELSE 'row_' || i END AS label FROM range(1, 26) t(i)"
+      );
+    } finally {
+      conn.disconnectSync();
+      inst.closeSync();
+    }
+
+    const wv = createMockWebview();
+    const session = new DripViewSession(
+      createMockContext(env.mockVscode),
+      wv.webview,
+      env.mockVscode.Uri.file(dbPath)
+    );
+    try {
+      await session.initialize();
+      await wv.dispatch({ type: "ready" });
+      await waitForMessage(wv.postedMessages, (m) => m.type === "queryResult");
+
+      // Spy on provider.runQuery SQL statements
+      const recordedSql = [];
+      const origRunQuery = session.provider.runQuery.bind(session.provider);
+      session.provider.runQuery = (sql, maxRows) => {
+        recordedSql.push(sql);
+        return origRunQuery(sql, maxRows);
+      };
+
+      // 1. Compare left_tbl vs right_tbl -> materializes TEMP TABLE once
+      wv.postedMessages.length = 0;
+      await wv.dispatch({
+        type: "compareTables",
+        leftTable: "left_tbl",
+        rightTable: "right_tbl",
+      });
+      const firstDiff = await waitForMessage(
+        wv.postedMessages,
+        (m) => m.type === "diffResult"
+      );
+      assert.equal(firstDiff.engine, "duckdb");
+      assert.deepEqual(firstDiff.summary, {
+        added: 0,
+        removed: 0,
+        changed: 5,
+        unchanged: 20,
+      });
+      assert.equal(
+        recordedSql.filter((s) => s.includes("FULL OUTER JOIN")).length,
+        1,
+        "FULL OUTER JOIN should run exactly once to materialize the cache"
+      );
+      assert.ok(
+        recordedSql.some((s) =>
+          s.includes(`CREATE OR REPLACE TEMP TABLE ${qualifiedCache}`)
+        )
+      );
+
+      // 2. Internal cache table must NOT leak into Schema sidebar
+      const schema = await session.provider.getSchema({ lazyCounts: true });
+      assert.ok(
+        !schema.tables.some((t) => t.name.includes(cacheName)),
+        "diff cache TEMP TABLE must be hidden from getSchema()"
+      );
+
+      // 3. Pagination & Only changes toggle must read from TEMP TABLE without FULL OUTER JOIN
+      recordedSql.length = 0;
+      wv.postedMessages.length = 0;
+      await wv.dispatch({ type: "getDiffPage", page: 1, pageSize: 10 });
+      const page1 = await waitForMessage(
+        wv.postedMessages,
+        (m) => m.type === "diffResult"
+      );
+      assert.equal(page1.page, 1);
+      assert.equal(page1.rows.length, 10);
+      assert.equal(
+        recordedSql.filter((s) => s.includes("FULL OUTER JOIN")).length,
+        0,
+        "getDiffPage should not re-run FULL OUTER JOIN"
+      );
+      assert.ok(
+        recordedSql.some((s) => s.includes(`FROM ${qualifiedCache}`))
+      );
+
+      recordedSql.length = 0;
+      wv.postedMessages.length = 0;
+      await wv.dispatch({
+        type: "updateDiffOptions",
+        onlyChanges: true,
+        page: 0,
+        pageSize: 10,
+      });
+      const changedPage = await waitForMessage(
+        wv.postedMessages,
+        (m) => m.type === "diffResult"
+      );
+      assert.equal(changedPage.totalRows, 5);
+      assert.equal(changedPage.rows.length, 5);
+      assert.equal(
+        recordedSql.filter((s) => s.includes("FULL OUTER JOIN")).length,
+        0,
+        "Only changes toggle should not re-run FULL OUTER JOIN"
+      );
+
+      // 4. Simulate idle-close reconnect dropping TEMP TABLE -> transparent re-materialization
+      await origRunQuery(duckdbDiff.buildDropDiffCacheSql(cacheName), 1);
+      recordedSql.length = 0;
+      wv.postedMessages.length = 0;
+      await wv.dispatch({
+        type: "getDiffPage",
+        page: 0,
+        pageSize: 10,
+        onlyChanges: true,
+      });
+      const recovered = await waitForMessage(
+        wv.postedMessages,
+        (m) => m.type === "diffResult"
+      );
+      assert.equal(recovered.rows.length, 5);
+      assert.equal(
+        recordedSql.filter((s) => s.includes("FULL OUTER JOIN")).length,
+        1,
+        "Missing TEMP TABLE should re-materialize once on cache miss"
+      );
+
+      // 5. Switching to in-memory snapshot compare drops TEMP TABLE cache
+      await wv.dispatch({ type: "takeSnapshot" });
+      await waitForMessage(wv.postedMessages, (m) => m.type === "snapshotSaved");
+      wv.postedMessages.length = 0;
+      await wv.dispatch({ type: "compareSnapshot" });
+      const memDiff = await waitForMessage(
+        wv.postedMessages,
+        (m) => m.type === "diffResult"
+      );
+      assert.equal(memDiff.engine, "memory");
+      const checkTables = await origRunQuery(
+        `SELECT table_name FROM information_schema.tables WHERE table_catalog = 'temp' AND table_name = '${cacheName}'`,
+        10
+      );
+      assert.equal(checkTables.rows.length, 0);
+    } finally {
+      session.dispose();
+    }
+  });
 });

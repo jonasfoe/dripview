@@ -2428,6 +2428,55 @@ describe("DripView pure unit tests", () => {
     assert.ok(planAllKeys.summarySql.includes("WHEN FALSE THEN 'changed'"));
     assert.ok(planAllKeys.summarySql.includes('PARTITION BY "id", "code"'));
 
+    // Materialized TEMP TABLE diff cache SQL helpers
+    const matSql = planPos.buildMaterializeSql();
+    assert.ok(
+      matSql.startsWith(
+        `CREATE OR REPLACE TEMP TABLE ${duckdbDiff.qualifyDiffCacheTable()} AS`
+      )
+    );
+    assert.ok(matSql.includes("FULL OUTER JOIN _r ON"));
+    const cachedSumSql = planPos.buildCachedSummarySql();
+    assert.ok(cachedSumSql.includes(`FROM ${duckdbDiff.qualifyDiffCacheTable()}`));
+    assert.ok(!cachedSumSql.includes("FULL OUTER JOIN"));
+    const cachedPageChanged = planPos.buildCachedPageSql({
+      onlyChanges: true,
+      page: 1,
+      pageSize: 25,
+    });
+    assert.ok(
+      cachedPageChanged.includes(`FROM ${duckdbDiff.qualifyDiffCacheTable()}`)
+    );
+    assert.ok(cachedPageChanged.includes(`WHERE "__dv_status" != 'unchanged'`));
+    assert.ok(cachedPageChanged.includes("LIMIT 25 OFFSET 25"));
+    assert.ok(!cachedPageChanged.includes("FULL OUTER JOIN"));
+    const cachedPageAll = planPos.buildCachedPageSql({
+      onlyChanges: false,
+      page: 0,
+      pageSize: 10,
+      cacheTableName: "__dripview_diff_custom",
+    });
+    assert.ok(
+      cachedPageAll.includes('FROM temp.main."__dripview_diff_custom"')
+    );
+    assert.ok(!cachedPageAll.includes("WHERE "));
+    assert.equal(
+      duckdbDiff.buildDropDiffCacheSql(),
+      'DROP TABLE IF EXISTS temp.main."__dripview_diff_cache"'
+    );
+    assert.equal(
+      duckdbDiff.isMissingDiffCacheTableError(
+        new Error('Catalog Error: Table with name "__dripview_diff_cache" does not exist!')
+      ),
+      true
+    );
+    assert.equal(
+      duckdbDiff.isMissingDiffCacheTableError(
+        new Error('Catalog Error: Table with name "other_table" does not exist!')
+      ),
+      false
+    );
+
     // 5. detectInMemoryAutoKey
     assert.deepEqual(
       detectInMemoryAutoKey(

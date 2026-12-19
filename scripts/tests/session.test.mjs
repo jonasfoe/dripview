@@ -7,6 +7,7 @@ import {
   createMockContext,
   createMockWebview,
   loadTestEnv,
+  runSessionLifecyclePermutations,
   writeMinimalXlsx,
   writeStoredZip,
 } from "./harness.mjs";
@@ -1958,6 +1959,144 @@ describe("DripViewSession host behavior and single-source-of-truth", () => {
       assert.ok(queryMsg.columns.some((c) => c.name === "region"));
     } finally {
       session.dispose();
+    }
+  });
+
+  it("handles all initialize()/ready concurrency permutations across local, deep-link, error, and remote sessions", async () => {
+    const { DripViewSession } = env.exports.ai;
+
+    // 1. Local CSV file
+    await runSessionLifecyclePermutations({
+      createSession: async () => {
+        const mockContext = createMockContext(env.mockVscode);
+        const { webview, postedMessages, dispatch } = createMockWebview();
+        const session = new DripViewSession(mockContext, webview, tracksUri);
+        return { session, dispatch, postedMessages };
+      },
+      verify: async ({ mode, postedMessages }) => {
+        assert.equal(
+          postedMessages.filter((m) => m.type === "capabilities").length,
+          1,
+          `capabilities count in local/${mode}`
+        );
+        assert.equal(
+          postedMessages.filter((m) => m.type === "settingsUpdated").length,
+          1,
+          `settingsUpdated count in local/${mode}`
+        );
+        assert.ok(
+          postedMessages.some((m) => m.type === "schemaLoaded"),
+          `schemaLoaded present in local/${mode}`
+        );
+        const qr = postedMessages.filter((m) => m.type === "queryResult");
+        assert.equal(qr.length, 1, `queryResult count in local/${mode}`);
+        assert.equal(qr[0].rows.length, 3, `row count in local/${mode}`);
+        assert.equal(qr[0].rows[0][1], "For Those About To Rock");
+      },
+    });
+
+    // 2. Deep-link initialTarget
+    await runSessionLifecyclePermutations({
+      createSession: async () => {
+        const mockContext = createMockContext(env.mockVscode);
+        const { webview, postedMessages, dispatch } = createMockWebview();
+        const session = new DripViewSession(mockContext, webview, tracksUri);
+        return {
+          session,
+          dispatch,
+          postedMessages,
+          initialTarget: {
+            version: 1,
+            kind: "value",
+            table: "data",
+            row: 1,
+            column: "name",
+          },
+        };
+      },
+      verify: async ({ mode, postedMessages }) => {
+        const qr = postedMessages.filter((m) => m.type === "queryResult");
+        assert.equal(qr.length, 1, `queryResult count in deeplink/${mode}`);
+        assert.equal(qr[0].highlightRow, 1, `highlightRow in deeplink/${mode}`);
+        assert.equal(
+          qr[0].highlightColumn,
+          "name",
+          `highlightColumn in deeplink/${mode}`
+        );
+      },
+    });
+
+    // 3. Init error path (missing file)
+    const missingUri = env.mockVscode.Uri.file(
+      join(sessionDir, "does-not-exist-lifecycle.parquet")
+    );
+    await runSessionLifecyclePermutations({
+      createSession: async () => {
+        const mockContext = createMockContext(env.mockVscode);
+        const { webview, postedMessages, dispatch } = createMockWebview();
+        const session = new DripViewSession(mockContext, webview, missingUri);
+        return { session, dispatch, postedMessages };
+      },
+      verify: async ({ mode, postedMessages }) => {
+        assert.equal(
+          postedMessages.filter((m) => m.type === "capabilities").length,
+          1,
+          `capabilities count in error/${mode}`
+        );
+        assert.equal(
+          postedMessages.filter((m) => m.type === "settingsUpdated").length,
+          1,
+          `settingsUpdated count in error/${mode}`
+        );
+        assert.equal(
+          postedMessages.filter((m) => m.type === "error").length,
+          1,
+          `error count in error/${mode}`
+        );
+        assert.equal(
+          postedMessages.some((m) => m.type === "queryResult"),
+          false,
+          `no queryResult in error/${mode}`
+        );
+      },
+    });
+
+    // 4. Remote DripDB session
+    const savedRemoteEngine = env.mockState.remoteEngine;
+    const savedLargeRemoteMode = env.mockState.largeRemoteMode;
+    env.mockState.remoteEngine = "native";
+    env.mockState.largeRemoteMode = true;
+    try {
+      await runSessionLifecyclePermutations({
+        createSession: async () => {
+          const mockContext = createMockContext(env.mockVscode);
+          const { webview, postedMessages, dispatch } = createMockWebview();
+          const session = new DripViewSession(
+            mockContext,
+            webview,
+            env.mockVscode.Uri.parse("dripdb://mysql/conn-1")
+          );
+          return { session, dispatch, postedMessages };
+        },
+        verify: async ({ mode, postedMessages }) => {
+          assert.ok(
+            postedMessages.some((m) => m.type === "engineState"),
+            `engineState present in remote/${mode}`
+          );
+          assert.ok(
+            postedMessages.some((m) => m.type === "schemaLoaded"),
+            `schemaLoaded present in remote/${mode}`
+          );
+          assert.equal(
+            postedMessages.some((m) => m.type === "queryResult"),
+            false,
+            `no automatic queryResult in remote/${mode}`
+          );
+        },
+      });
+    } finally {
+      env.mockState.remoteEngine = savedRemoteEngine;
+      env.mockState.largeRemoteMode = savedLargeRemoteMode;
     }
   });
 });

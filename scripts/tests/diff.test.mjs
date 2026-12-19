@@ -9,6 +9,7 @@ import {
   createMockContext,
   createMockWebview,
   loadTestEnv,
+  runSessionLifecyclePermutations,
   writeStoredZip,
 } from "./harness.mjs";
 
@@ -594,42 +595,63 @@ describe("DripView Git diff views & DuckDB compare", () => {
     const { gitSupport, ai } = env.exports;
     const { DripViewSession } = ai;
 
-    // 1. Concurrent ready during Unified Git Diff initialization (regression for Table-view race)
-    const mat = await gitSupport.materializeGitFile(csvPath, "HEAD");
-    const raceWv = createMockWebview();
-    const raceSession = new DripViewSession(
-      createMockContext(env.mockVscode),
-      raceWv.webview,
-      env.mockVscode.Uri.parse(
-        `dripview-diff://git/${encodeURIComponent(csvPath)}?ref=HEAD`
-      ),
-      undefined,
-      {
-        workingFilePath: csvPath,
-        baseTempPath: mat.filePath,
-        baseRef: "HEAD",
-        baseDisplayRef: "HEAD",
-        cleanupBase: mat.cleanup,
-      }
-    );
-    try {
-      const initPromise = raceSession.initialize();
-      await new Promise((r) => setTimeout(r, 1));
-      const readyPromise = raceWv.dispatch({ type: "ready" });
-      await Promise.all([initPromise, readyPromise]);
-
-      const diffMsg = raceWv.postedMessages.find((m) => m.type === "diffResult");
-      assert.ok(diffMsg, "diffResult must be posted even when ready fires mid-init");
-      assert.equal(diffMsg.engine, "duckdb");
-      assert.deepEqual(diffMsg.autoKeyColumns, ["id"]);
-      assert.equal(
-        raceWv.postedMessages.some((m) => m.type === "queryResult"),
-        false,
-        "must not fall back to loading Table view queryResult on a Git Diff tab"
-      );
-    } finally {
-      raceSession.dispose();
-    }
+    // 1. Concurrent ready / initialize permutations during Unified Git Diff initialization (regression for Table-view race)
+    await runSessionLifecyclePermutations({
+      readyDelayMs: 1,
+      createSession: async () => {
+        const mat = await gitSupport.materializeGitFile(csvPath, "HEAD");
+        const raceWv = createMockWebview();
+        const raceSession = new DripViewSession(
+          createMockContext(env.mockVscode),
+          raceWv.webview,
+          env.mockVscode.Uri.parse(
+            `dripview-diff://git/${encodeURIComponent(csvPath)}?ref=HEAD`
+          ),
+          undefined,
+          {
+            workingFilePath: csvPath,
+            baseTempPath: mat.filePath,
+            baseRef: "HEAD",
+            baseDisplayRef: "HEAD",
+            cleanupBase: mat.cleanup,
+          }
+        );
+        return {
+          session: raceSession,
+          dispatch: raceWv.dispatch,
+          postedMessages: raceWv.postedMessages,
+        };
+      },
+      verify: async ({ mode, postedMessages }) => {
+        const diffMsgs = postedMessages.filter((m) => m.type === "diffResult");
+        assert.equal(
+          diffMsgs.length,
+          1,
+          `expected exactly 1 diffResult in mode ${mode}`
+        );
+        assert.equal(diffMsgs[0].engine, "duckdb");
+        assert.deepEqual(diffMsgs[0].autoKeyColumns, ["id"]);
+        assert.ok(
+          postedMessages.some((m) => m.type === "schemaLoaded"),
+          `expected schemaLoaded in mode ${mode}`
+        );
+        assert.equal(
+          postedMessages.filter((m) => m.type === "capabilities").length,
+          1,
+          `expected 1 capabilities message in mode ${mode}`
+        );
+        assert.equal(
+          postedMessages.filter((m) => m.type === "settingsUpdated").length,
+          1,
+          `expected 1 settingsUpdated message in mode ${mode}`
+        );
+        assert.equal(
+          postedMessages.some((m) => m.type === "queryResult"),
+          false,
+          `must not fall back to loading Table view queryResult in mode ${mode}`
+        );
+      },
+    });
 
     // 2. Manual Snapshot -> Compare auto-detects CustomerId on shifted rows and supports switching back to Positional
     const baseCsv = join(env.workDir, "snap_auto.csv");

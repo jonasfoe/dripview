@@ -703,6 +703,49 @@ export function createMockWebview() {
   };
 }
 
+export const DEFAULT_LIFECYCLE_MODES = [
+  "init-then-ready",
+  "ready-before-init",
+  "concurrent-immediate",
+  "concurrent-delayed-ready",
+];
+
+export async function runSessionLifecyclePermutations({
+  modes = DEFAULT_LIFECYCLE_MODES,
+  readyDelayMs = 2,
+  createSession,
+  verify,
+}) {
+  for (const mode of modes) {
+    const created = await createSession(mode);
+    try {
+      if (mode === "init-then-ready") {
+        await created.session.initialize(created.initialTarget);
+        await created.dispatch({ type: "ready" });
+      } else if (mode === "ready-before-init") {
+        await created.dispatch({ type: "ready" });
+        await created.session.initialize(created.initialTarget);
+      } else if (mode === "concurrent-immediate") {
+        await Promise.all([
+          created.session.initialize(created.initialTarget),
+          created.dispatch({ type: "ready" }),
+        ]);
+      } else if (mode === "concurrent-delayed-ready") {
+        const initPromise = created.session.initialize(created.initialTarget);
+        await new Promise((r) => setTimeout(r, readyDelayMs));
+        const readyPromise = created.dispatch({ type: "ready" });
+        await Promise.all([initPromise, readyPromise]);
+      } else {
+        throw new Error(`Unknown lifecycle mode: ${mode}`);
+      }
+      await verify({ mode, ...created });
+    } finally {
+      created.session?.dispose();
+      await created.extraDispose?.();
+    }
+  }
+}
+
 export async function loadTestEnv() {
   const workDir = mkdtempSync(join(tmpdir(), "dripview-test-"));
   const uniqueId = `.test-bundles-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
@@ -855,7 +898,7 @@ export async function loadTestEnv() {
           contents: `
             export { validateReadOnlySql } from "./src/aiSqlGuard";
             export { ensureAiNoticeAcknowledged, AI_PRIVACY_NOTICE_KEY } from "./src/aiNotice";
-            export { DripViewSession, computeTableColumnSummary } from "./src/viewerSession";
+            export { DripViewSession, computeTableColumnSummary, getViewerHtml } from "./src/viewerSession";
             export { DripViewPanel } from "./src/webviewPanel";
             export {
               DripViewEditorProvider,

@@ -1,0 +1,142 @@
+import type * as duckdb from "@duckdb/duckdb-wasm/browser-blocking";
+import {
+  DEFAULT_VIEWER_SETTINGS,
+  PAGE_SIZE,
+  MAX_QUERY_ROWS,
+} from "../shared/types";
+import {
+  DuckDBWasmProvider,
+  WEB_MAX_FILE_BYTES,
+} from "../web/duckdbWasmProvider";
+import { instantiateWasmFromUrl } from "../web/wasmRuntime";
+import { WebSessionController } from "../web/webSession";
+import type {
+  PlaygroundToWorkerMessage,
+  WorkerToPlaygroundMessage,
+} from "./protocol";
+
+const ctx = self as unknown as DedicatedWorkerGlobalScope;
+
+let wasmUrl = "./wasm/duckdb-eh.wasm";
+let sharedDbPromise: Promise<duckdb.DuckDBBindings> | null = null;
+
+function post(
+  msg: WorkerToPlaygroundMessage,
+  transfer?: Transferable[]
+): void {
+  if (transfer && transfer.length > 0) {
+    ctx.postMessage(msg, transfer);
+  } else {
+    ctx.postMessage(msg);
+  }
+}
+
+function getSharedDb(): Promise<duckdb.DuckDBBindings> {
+  if (!sharedDbPromise) {
+    sharedDbPromise = instantiateWasmFromUrl(wasmUrl).catch((err) => {
+      sharedDbPromise = null;
+      throw err;
+    });
+  }
+  return sharedDbPromise;
+}
+
+function exceedsByteLimit(bytes: Uint8Array): boolean {
+  if (bytes.byteLength <= WEB_MAX_FILE_BYTES) {
+    return false;
+  }
+  const mb = Math.round(bytes.byteLength / (1024 * 1024));
+  const limitMb = Math.round(WEB_MAX_FILE_BYTES / (1024 * 1024));
+  session.handleHostError(
+    `This file is ${mb} MiB, which exceeds the in-browser ${limitMb} MiB DuckDB-Wasm memory limit. Open it in DripView Desktop for streaming access.`
+  );
+  return true;
+}
+
+const session = new WebSessionController({
+  postToUi(msg) {
+    post({ kind: "uiMessage", msg });
+  },
+  hostActions: {
+    requestReload() {
+      post({ kind: "requestReload" });
+    },
+    requestAttachFile() {
+      post({ kind: "requestAttachFile" });
+    },
+    saveExport(format, defaultFileName, bytes) {
+      const transferable = new Uint8Array(bytes.byteLength);
+      transferable.set(bytes);
+      post(
+        {
+          kind: "saveExport",
+          format,
+          defaultFileName,
+          bytes: transferable,
+        },
+        [transferable.buffer]
+      );
+      session.handleExportResult({ ok: true, path: defaultFileName });
+    },
+    writeClipboard(text) {
+      post({ kind: "writeClipboard", text });
+    },
+    saveHistory(history) {
+      post({ kind: "saveHistory", history });
+    },
+    notify(level, message) {
+      post({ kind: "notify", level, message });
+    },
+  },
+  createProvider(init) {
+    return new DuckDBWasmProvider({
+      fileName: init.fileName,
+      filePath: init.filePath,
+      bytes: init.bytes,
+      getSharedDb,
+    });
+  },
+});
+
+ctx.addEventListener(
+  "message",
+  (event: MessageEvent<PlaygroundToWorkerMessage>) => {
+    const data = event.data;
+    if (!data || typeof data !== "object") return;
+
+    switch (data.kind) {
+      case "initWasm":
+        wasmUrl = data.wasmUrl;
+        void getSharedDb().catch((err) => {
+          session.handleHostError(
+            `Failed to initialize DuckDB-Wasm: ${err instanceof Error ? err.message : String(err)}`
+          );
+        });
+        break;
+      case "openFile":
+        if (exceedsByteLimit(data.bytes)) return;
+        post({ kind: "fileOpened", fileName: data.fileName });
+        void session.initFile({
+          fileName: data.fileName,
+          filePath: data.fileName,
+          bytes: data.bytes,
+          settings: DEFAULT_VIEWER_SETTINGS,
+          history: data.history,
+          defaultPageSize: PAGE_SIZE,
+          maxQueryRows: MAX_QUERY_ROWS,
+        });
+        break;
+      case "attachFile":
+        if (exceedsByteLimit(data.bytes)) return;
+        void session.attachFileData(data.fileName, data.bytes);
+        break;
+      case "reloadFile":
+        if (exceedsByteLimit(data.bytes)) return;
+        void session.reloadFile(data.fileName, data.bytes);
+        break;
+      case "uiMessage":
+        void session.handleUiMessage(data.msg);
+        break;
+    }
+  }
+);

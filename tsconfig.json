@@ -16,5 +16,5 @@
     "sourceMap": true
   },
   "include": ["src/**/*.ts"],
-  "exclude": ["node_modules", "dist", "test", "scripts", "src/webview/**", "src/web/**"]
+  "exclude": ["node_modules", "dist", "test", "scripts", "src/webview/**", "src/web/**", "src/playground/**"]
 }

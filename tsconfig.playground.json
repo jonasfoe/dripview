@@ -1,0 +1,35 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ES2022",
+    "moduleResolution": "bundler",
+    "lib": ["ES2022", "DOM", "DOM.Iterable", "WebWorker"],
+    "paths": {
+      "@duckdb/duckdb-wasm/browser-blocking": [
+        "./node_modules/@duckdb/duckdb-wasm/dist/duckdb-browser-blocking.d.ts"
+      ]
+    },
+    "strict": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "forceConsistentCasingInFileNames": true,
+    "declaration": false,
+    "sourceMap": true
+  },
+  "include": [
+    "src/playground/**/*.ts",
+    "src/web/wasmRuntime.ts",
+    "src/web/duckdbWasmProvider.ts",
+    "src/web/webSession.ts",
+    "src/shared/**/*.ts",
+    "src/resultState.ts",
+    "src/wkb.ts",
+    "src/columnSummary.ts",
+    "src/duckdbDiff.ts",
+    "src/duckdbFormatSpecs.ts",
+    "src/dataProvider.ts",
+    "src/remoteDbProvider.ts",
+    "src/webview/bridge.ts"
+  ],
+  "exclude": ["node_modules", "dist"]
+}

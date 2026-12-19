@@ -1,0 +1,58 @@
+name: Deploy Playground (GitHub Pages)
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "src/playground/**"
+      - "src/web/**"
+      - "src/webview/**"
+      - "src/shared/**"
+      - "src/viewerMarkup.ts"
+      - "src/columnSummary.ts"
+      - "src/duckdbDiff.ts"
+      - "src/duckdbFormatSpecs.ts"
+      - "src/wkb.ts"
+      - "scripts/build-playground.mjs"
+      - "scripts/generate-playground-samples.mjs"
+      - "images/icon.png"
+      - "images/screenshot-viewer.png"
+      - "package.json"
+      - "package-lock.json"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci
+      - run: npm run build:playground:prod
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist/playground
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

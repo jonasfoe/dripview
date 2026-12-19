@@ -26,7 +26,7 @@ import {
   type SortDir,
 } from "../shared/types";
 import { formatWkbAsWkt } from "../wkb";
-import { allocateWebInternalId } from "./sharedWasmInstance";
+import { allocateWebInternalId } from "./wasmRuntime";
 
 export const WEB_MAX_FILE_BYTES = 512 * 1024 * 1024; // 512 MiB soft ceiling for 32-bit WASM linear memory
 

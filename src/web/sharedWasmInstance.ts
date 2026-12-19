@@ -1,24 +1,11 @@
-import * as duckdb from "@duckdb/duckdb-wasm/browser-blocking";
+import type * as duckdb from "@duckdb/duckdb-wasm/browser-blocking";
 import * as vscode from "vscode";
+import { allocateWebInternalId, instantiateWasmFromUrl } from "./wasmRuntime";
+
+export { allocateWebInternalId };
 
 let sharedDb: duckdb.DuckDBBindings | null = null;
 let sharedDbPromise: Promise<duckdb.DuckDBBindings> | null = null;
-let internalSeq = 0;
-
-async function instantiateFromUrl(wasmUrl: string): Promise<duckdb.DuckDBBindings> {
-  const bundles: duckdb.DuckDBBundles = {
-    eh: { mainModule: wasmUrl, mainWorker: "" },
-    mvp: { mainModule: wasmUrl, mainWorker: "" },
-  };
-  const db = await duckdb.createDuckDB(
-    bundles,
-    new duckdb.VoidLogger(),
-    duckdb.BROWSER_RUNTIME
-  );
-  await db.instantiate(() => {});
-  db.open({});
-  return db;
-}
 
 /**
  * Lazily acquire the Web Extension Host's single shared DuckDB-Wasm instance.
@@ -44,7 +31,7 @@ export async function getSharedWasmDuckDB(
       let db: duckdb.DuckDBBindings | null = null;
       if (wasmUri.scheme === "http" || wasmUri.scheme === "https") {
         try {
-          db = await instantiateFromUrl(wasmUri.toString(true));
+          db = await instantiateWasmFromUrl(wasmUri.toString(true));
         } catch {
           // Fall back to reading raw bytes via workspace.fs below.
         }
@@ -58,7 +45,7 @@ export async function getSharedWasmDuckDB(
           new Blob([copy], { type: "application/wasm" })
         );
         try {
-          db = await instantiateFromUrl(blobUrl);
+          db = await instantiateWasmFromUrl(blobUrl);
         } finally {
           URL.revokeObjectURL(blobUrl);
         }
@@ -77,11 +64,6 @@ export async function getSharedWasmDuckDB(
 
 export function isSharedWasmDuckDBReady(): boolean {
   return sharedDb !== null;
-}
-
-export function allocateWebInternalId(prefix = "dv"): string {
-  internalSeq += 1;
-  return `__${prefix}_${internalSeq}`;
 }
 
 export function resetSharedWasmDuckDB(): void {

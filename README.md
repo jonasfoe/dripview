@@ -6,6 +6,8 @@
   </p>
   <p>
     <strong>Lightweight by design:</strong> lazy-activated, no Python or Jupyter required, no telemetry, and leaves your default text editor intact for plain CSV/TSV/JSON.
+    <br />
+    <strong>Try it with zero install:</strong> <a href="https://jonasfoe.github.io/dripview/">Open the DuckDB-Wasm Web Playground</a> (100% local in-browser, files never leave your machine).
   </p>
   <p>
     <a href="#features"><img src="https://img.shields.io/badge/DuckDB-FFF000?style=flat-square" alt="DuckDB" /></a>
@@ -111,6 +113,12 @@ npm run package:darwin-arm64
 npm run package:darwin-x64
 npm run package:win32-x64
 npm run package:web
+```
+
+To build the standalone GitHub Pages DuckDB-Wasm playground locally (output in `dist/playground/`):
+
+```bash
+npm run build:playground:prod
 ```
 
 Platform-specific `.vsix` targets are built in CI via `.github/workflows/release.yml` so `@duckdb/node-bindings-<target>` is bundled for every desktop OS/architecture, while `--target web` ships a separate DuckDB-Wasm browser VSIX with zero impact on desktop builds.

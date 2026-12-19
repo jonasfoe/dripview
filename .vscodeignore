@@ -16,6 +16,9 @@ node_modules/**/README.md
 tsconfig.json
 tsconfig.webview.json
 tsconfig.web.json
+tsconfig.playground.json
+dist/playground/**
+src/playground/**
 esbuild.config.js
 assets/**
 **/*.mp4

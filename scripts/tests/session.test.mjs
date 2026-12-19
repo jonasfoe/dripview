@@ -2099,4 +2099,85 @@ describe("DripViewSession host behavior and single-source-of-truth", () => {
       env.mockState.largeRemoteMode = savedLargeRemoteMode;
     }
   });
+  it("emits imageCells badges and returns full PNG data URLs from getCellValue", async () => {
+    const { DripViewSession } = env.exports.ai;
+    const pngB64 =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    const duckHex = Buffer.from(pngB64, "base64")
+      .toString("hex")
+      .replace(/(..)/g, "\\x$1");
+    const dbPath = join(sessionDir, "images_session.duckdb");
+
+    const inst = await DuckDBInstance.create(dbPath);
+    const conn = await inst.connect();
+    await conn.run(
+      `CREATE TABLE assets AS
+       SELECT 1 AS id, '${duckHex}'::BLOB AS raw_img, {'bytes': '${duckHex}'::BLOB, 'path': 'pixel.png'} AS hf_img
+       UNION ALL
+       SELECT 2 AS id, '\\x01\\x02\\x03\\x04'::BLOB AS raw_img, {'bytes': '\\x01\\x02\\x03\\x04'::BLOB, 'path': 'raw.bin'} AS hf_img`
+    );
+    conn.closeSync();
+    inst.closeSync();
+
+    const mockContext = createMockContext(env.mockVscode);
+    const { webview, postedMessages, dispatch } = createMockWebview();
+    const session = new DripViewSession(
+      mockContext,
+      webview,
+      env.mockVscode.Uri.file(dbPath)
+    );
+    try {
+      await session.initialize();
+      await dispatch({ type: "ready" });
+      const qr = postedMessages.find((m) => m.type === "queryResult");
+      assert.ok(qr?.imageCells?.length === 2, "expected 2 imageCells badges");
+
+      const blobBadge = qr.imageCells.find((b) => b.col === 1);
+      const structBadge = qr.imageCells.find((b) => b.col === 2);
+      assert.equal(blobBadge?.mime, "image/png");
+      assert.equal(structBadge?.path, "pixel.png");
+
+      await dispatch({
+        type: "getCellValue",
+        resultId: qr.resultId,
+        row: 0,
+        col: 2,
+      });
+      const cv = postedMessages.filter((m) => m.type === "cellValue").at(-1);
+      assert.equal(cv?.image?.mime, "image/png");
+      assert.equal(cv?.image?.path, "pixel.png");
+      assert.equal(cv?.image?.dataUrl, `data:image/png;base64,${pngB64}`);
+
+      // Verify in-memory sort of query results keeps image mapped to the right row
+      await dispatch({
+        type: "runQuery",
+        sql: "SELECT id, hf_img FROM assets ORDER BY id ASC",
+      });
+      const qrQ = postedMessages.filter((m) => m.type === "queryResult").at(-1);
+      assert.equal(qrQ.imageCells?.length, 1);
+      assert.equal(qrQ.imageCells[0].row, 0);
+
+      await dispatch({
+        type: "sortQueryResult",
+        resultId: qrQ.resultId,
+        sortColumn: "id",
+        sortDir: "DESC",
+      });
+      const qrSorted = postedMessages.filter((m) => m.type === "queryResult").at(-1);
+      assert.equal(qrSorted.rows[0][0], 2);
+      assert.equal(qrSorted.imageCells?.length, 1);
+      assert.equal(qrSorted.imageCells[0].row, 1);
+
+      await dispatch({
+        type: "getCellValue",
+        resultId: qrSorted.resultId,
+        row: 1,
+        col: 1,
+      });
+      const cvSorted = postedMessages.filter((m) => m.type === "cellValue").at(-1);
+      assert.equal(cvSorted?.image?.dataUrl, `data:image/png;base64,${pngB64}`);
+    } finally {
+      session.dispose();
+    }
+  });
 });

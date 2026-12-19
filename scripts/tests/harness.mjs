@@ -609,6 +609,9 @@ export function createMockVscode(state = createDefaultMockState()) {
           }
           return val instanceof Uint8Array ? val : Buffer.from(val);
         },
+        async writeFile(uri, data) {
+          writeFileSync(uri.fsPath, data);
+        },
       },
       getConfiguration() {
         return {

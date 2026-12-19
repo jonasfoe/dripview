@@ -749,4 +749,100 @@ describe("DripView webview DOM smoke tests", () => {
       await view?.close();
     }
   });
+  it("includes img-src data: CSP, renders grid image pills, and opens inline image preview for non-truncated blob cells", async () => {
+    const pngB64 =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    const dataUrl = `data:image/png;base64,${pngB64}`;
+    const view = mountWebview();
+    try {
+      const { document, posted, send } = view;
+      const cspMeta = document.querySelector('meta[http-equiv="Content-Security-Policy"]');
+      assert.ok(
+        cspMeta?.getAttribute("content")?.includes("img-src data:"),
+        "CSP must allow img-src data:"
+      );
+
+      send({
+        type: "queryResult",
+        resultId: 7,
+        columns: [
+          { name: "id", type: "INTEGER" },
+          { name: "image", type: "BLOB" },
+        ],
+        rows: [[1, "\\x89504e470d0a1a0a"]],
+        imageCells: [
+          {
+            row: 0,
+            col: 1,
+            mime: "image/png",
+            formatLabel: "PNG",
+            byteLength: 70,
+            width: 1,
+            height: 1,
+            path: "cat.png",
+          },
+        ],
+        totalRows: 1,
+        timeMs: 1,
+        table: "vision",
+      });
+
+      const pill = document.querySelector('td[data-row="0"][data-col="1"] .cell-image-pill');
+      assert.ok(pill, "expected .cell-image-pill in grid cell");
+      assert.ok(pill.textContent.includes("PNG"));
+      assert.ok(pill.textContent.includes("cat.png"));
+
+      // Double-click non-truncated image cell -> must still request getCellValue
+      const td = document.querySelector('td[data-row="0"][data-col="1"]');
+      td.dispatchEvent(new view.win.MouseEvent("dblclick", { bubbles: true }));
+      const req = posted.find((m) => m.type === "getCellValue" && m.row === 0 && m.col === 1);
+      assert.ok(req, "expected getCellValue for non-truncated blob image cell");
+
+      // Host replies with image preview
+      send({
+        type: "cellValue",
+        resultId: 7,
+        row: 0,
+        col: 1,
+        value: "\\x89504e470d0a1a0a",
+        image: {
+          dataUrl,
+          mime: "image/png",
+          formatLabel: "PNG",
+          byteLength: 70,
+          width: 1,
+          height: 1,
+          path: "cat.png",
+        },
+      });
+
+      const imgEl = document.getElementById("cell-preview-img");
+      assert.ok(imgEl, "expected <img> inside cell preview modal");
+      assert.equal(imgEl.getAttribute("src"), dataUrl);
+      assert.equal(document.getElementById("cell-preview-img-dims")?.textContent, "1 × 1 px");
+      assert.equal(document.getElementById("cell-preview-download")?.style.display, "");
+      assert.equal(document.getElementById("cell-preview-body")?.style.display, "none");
+
+      // Download button routes through host saveImage message
+      const postedBeforeSave = posted.length;
+      document.getElementById("cell-preview-download").click();
+      const saveMsg = posted.slice(postedBeforeSave).find((m) => m.type === "saveImage");
+      assert.ok(saveMsg, "expected saveImage message to host");
+      assert.equal(saveMsg.fileName, "cat.png");
+      assert.equal(saveMsg.dataUrl, dataUrl);
+
+      // Raw toggle reveals raw text
+      const rawBtn = document.getElementById("cell-preview-raw-toggle");
+      rawBtn.click();
+      assert.equal(document.getElementById("cell-preview-body")?.style.display, "");
+      assert.equal(rawBtn.textContent, "Hide raw");
+
+      // Close clears image stage
+      document.getElementById("cell-preview-close").click();
+      assert.equal(document.getElementById("cell-preview-media")?.style.display, "none");
+      assert.equal(document.getElementById("cell-preview-download")?.style.display, "none");
+    } finally {
+      await view.close();
+    }
+  });
 });

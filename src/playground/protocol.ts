@@ -66,6 +66,12 @@ export type WorkerToPlaygroundMessage =
       defaultFileName: string;
       bytes: Uint8Array;
     }
+  | {
+      kind: "saveImage";
+      defaultFileName: string;
+      mime: string;
+      bytes: Uint8Array;
+    }
   | { kind: "writeClipboard"; text: string }
   | { kind: "saveHistory"; history: string[] }
   | { kind: "notify"; level: "info" | "warn" | "error"; message: string }

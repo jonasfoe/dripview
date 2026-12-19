@@ -1,5 +1,6 @@
 import {
   PAGE_SIZE_OPTIONS,
+  formatByteSize,
   getColumnTypeFamily,
   type ColumnFilterOp,
   type ColumnInfo,
@@ -810,6 +811,21 @@ export function createGridController(deps: {
           html += `<td class="cell-null cell-clickable${hiClass}" ${dataAttrs}><span class="null-pill">NULL</span></td>`;
         } else {
           const cls = getCellClass(cell, state.columns[ci]);
+          const imageBadge = state.imageCellMap.get(`${ri}:${ci}`);
+          if (imageBadge) {
+            const shortPath = imageBadge.path
+              ? imageBadge.path.replace(/\\/g, "/").split("/").pop() || imageBadge.path
+              : "";
+            const dims =
+              imageBadge.width && imageBadge.height
+                ? ` · ${imageBadge.width}×${imageBadge.height}`
+                : "";
+            const sizeLabel = formatByteSize(imageBadge.byteLength);
+            const pillText = `${imageBadge.formatLabel} · ${sizeLabel}${shortPath ? ` · ${shortPath}` : ""}`;
+            const tip = `Click to preview image (${imageBadge.formatLabel}${dims}, ${sizeLabel}${imageBadge.path ? `, ${imageBadge.path}` : ""})`;
+            html += `<td class="${cls} cell-has-image cell-clickable${hiClass}${truncClass}" ${dataAttrs} title="${esc(tip)}"><span class="cell-image-pill"><svg class="cell-image-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg><span>${esc(pillText)}</span></span></td>`;
+            continue;
+          }
           const text = String(cell);
           const visual = cachedColVisuals[ci];
           const barScale = cachedColBarScales[ci];

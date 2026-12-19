@@ -10,6 +10,8 @@ import {
   DEFAULT_VIEWER_SETTINGS,
   MAX_QUERY_ROWS,
   PAGE_SIZE,
+  imageMimeLabel,
+  imageMimeToExt,
   normalizeMaxAutoColWidth,
   normalizePageSize,
   type ExtensionMessage,
@@ -324,6 +326,31 @@ async function setupWebSessionPanel(
           }
         })();
       },
+      saveImage: (defaultFileName, mime, bytes) => {
+        void (async () => {
+          const ext = imageMimeToExt(mime);
+          const baseDir = source.documentUri
+            ? vscode.Uri.joinPath(source.documentUri, "..")
+            : vscode.workspace.workspaceFolders?.[0]?.uri;
+          const saveUri = await vscode.window.showSaveDialog({
+            defaultUri: baseDir
+              ? vscode.Uri.joinPath(baseDir, defaultFileName)
+              : undefined,
+            filters: { [`${imageMimeLabel(mime)} Image`]: [ext] },
+          });
+          if (!saveUri) return;
+          try {
+            await vscode.workspace.fs.writeFile(saveUri, bytes);
+            void vscode.window.showInformationMessage(
+              `Saved ${saveUri.path.split("/").pop() || defaultFileName}`
+            );
+          } catch (err) {
+            void vscode.window.showErrorMessage(
+              `Failed to save image: ${err instanceof Error ? err.message : String(err)}`
+            );
+          }
+        })();
+      },
       writeClipboard: (text) => {
         void vscode.env.clipboard.writeText(text);
       },
@@ -379,7 +406,7 @@ async function setupWebSessionPanel(
     scriptHref: String(scriptUri),
     editorHref: String(editorUri),
     nonce,
-    csp: `default-src 'none'; style-src ${wv.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}';`,
+    csp: `default-src 'none'; img-src data:; style-src ${wv.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}';`,
     modKey,
     initialLoading: !source.scratchpad,
   });

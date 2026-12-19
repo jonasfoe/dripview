@@ -5,6 +5,7 @@ import type {
   GitRevisionContext,
   SchemaInfo,
   SortDir,
+  StoredCellImage,
 } from "./shared/types";
 
 export type RemoteSslMode = "require" | "pin-cert" | "disable" | "skip-verify";
@@ -96,6 +97,7 @@ export interface IQueryResult {
   hasMore?: boolean;
   timeMs: number;
   truncated?: boolean;
+  cellImages?: Map<string, StoredCellImage>;
 }
 
 export interface IDataProvider {

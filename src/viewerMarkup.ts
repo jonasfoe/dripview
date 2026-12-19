@@ -294,6 +294,7 @@ ${bodyPrefixBlock}  <div class="app">
         </div>
         <div class="cell-preview-actions">
           <button class="btn btn-secondary btn-sm" id="cell-preview-search" style="display:none" title="Search column:value across workspace datasets in DripGrep">Search in DripGrep</button>
+          <button class="btn btn-secondary btn-sm" id="cell-preview-download" style="display:none" title="Download image">Download</button>
           <button class="btn btn-secondary btn-sm" id="cell-preview-copy">Copy</button>
           <button class="icon-btn" id="cell-preview-close" title="Close">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -302,6 +303,7 @@ ${bodyPrefixBlock}  <div class="app">
           </button>
         </div>
       </div>
+      <div class="cell-preview-media" id="cell-preview-media" style="display:none"></div>
       <pre class="cell-preview-body" id="cell-preview-body"></pre>
     </div>
   </div>

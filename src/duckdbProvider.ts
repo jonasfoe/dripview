@@ -75,6 +75,7 @@ import {
   MAX_QUERY_ROWS,
   PAGE_SIZE,
   buildWhereClauseSql,
+  extractCellImagesFromRawRows,
   type ColumnFilter,
   type ColumnInfo,
   type DatasetStateMsg,
@@ -84,6 +85,7 @@ import {
   type SchemaTable,
   type SchemaColumn,
   type SortDir,
+  type StoredCellImage,
 } from "./shared/types";
 
 export {
@@ -177,6 +179,7 @@ export interface QueryResult {
   hasMore?: boolean;
   timeMs: number;
   truncated?: boolean;
+  cellImages?: Map<string, StoredCellImage>;
 }
 
 export interface TableInfo {
@@ -626,9 +629,11 @@ export class DuckDBProvider implements IDataProvider {
 
       const start = performance.now();
       const dataReader = await conn.runAndReadAll(dataSql);
-      const rawRows = sanitizeRows(readSafeJsRows(dataReader));
-      const hasMore = rawRows.length > limit;
-      const rows = hasMore ? rawRows.slice(0, limit) : rawRows;
+      const rawJsRows = readSafeJsRows(dataReader);
+      const hasMore = rawJsRows.length > limit;
+      const limitedRawRows = hasMore ? rawJsRows.slice(0, limit) : rawJsRows;
+      const cellImages = extractCellImagesFromRawRows(limitedRawRows);
+      const rows = sanitizeRows(limitedRawRows);
 
       let totalRows: number;
       let totalRowsEstimated: boolean;
@@ -664,6 +669,7 @@ export class DuckDBProvider implements IDataProvider {
         totalRowsEstimated,
         hasMore,
         timeMs,
+        ...(cellImages.size > 0 ? { cellImages } : {}),
       };
     });
   }
@@ -685,6 +691,7 @@ export class DuckDBProvider implements IDataProvider {
         const cappedRows =
           rawRows.length > limit ? rawRows.slice(0, limit) : rawRows;
         const columns = extractColumns(reader);
+        const cellImages = extractCellImagesFromRawRows(cappedRows);
         const rows = sanitizeRows(cappedRows);
 
         return {
@@ -693,6 +700,7 @@ export class DuckDBProvider implements IDataProvider {
           totalRows: rows.length,
           timeMs,
           truncated,
+          ...(cellImages.size > 0 ? { cellImages } : {}),
         };
       } finally {
         reader.closeSync();

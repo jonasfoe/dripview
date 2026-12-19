@@ -18,15 +18,19 @@ import {
   stripDataExtension,
 } from "../duckdbFormatSpecs";
 import {
+  MAX_BUFFERED_RESULT_IMAGE_BYTES,
+  MAX_IMAGE_PREVIEW_BYTES,
   MAX_QUERY_ROWS,
   PAGE_SIZE,
   buildWhereClauseSql,
+  extractImageFromRawCell,
   type ColumnFilter,
   type ColumnInfo,
   type SchemaColumn,
   type SchemaInfo,
   type SchemaTable,
   type SortDir,
+  type StoredCellImage,
 } from "../shared/types";
 import { formatWkbAsWkt } from "../wkb";
 import { allocateWebInternalId } from "./wasmRuntime";
@@ -614,6 +618,7 @@ export class DuckDBWasmProvider implements IDataProvider {
     columns: ColumnInfo[];
     rows: unknown[][];
     timeMs: number;
+    cellImages?: Map<string, StoredCellImage>;
   } {
     if (!this.conn) {
       throw new Error("DuckDB-Wasm is not connected.");
@@ -633,11 +638,53 @@ export class DuckDBWasmProvider implements IDataProvider {
 
     const rows: unknown[][] = new Array(table.numRows);
     const vectors = fields.map((_, ci) => table.getChildAt(ci));
+    const cellImages = new Map<string, StoredCellImage>();
+    let bufferedBytes = 0;
+
     for (let r = 0; r < table.numRows; r++) {
       const row: unknown[] = new Array(fields.length);
       for (let c = 0; c < fields.length; c++) {
         const vec = vectors[c];
         const raw = vec ? vec.get(r) : null;
+        const upperType = columns[c].type.toUpperCase();
+        const arrowStr = fields[c].type.toString().toUpperCase();
+        if (
+          raw !== null &&
+          raw !== undefined &&
+          !upperType.includes("GEOMETRY") &&
+          !arrowStr.includes("GEOMETRY")
+        ) {
+          const detected = extractImageFromRawCell(raw);
+          if (detected) {
+            const canBuffer =
+              detected.byteLength <= MAX_IMAGE_PREVIEW_BYTES &&
+              bufferedBytes + detected.byteLength <= MAX_BUFFERED_RESULT_IMAGE_BYTES;
+            if (canBuffer) {
+              bufferedBytes += detected.byteLength;
+              cellImages.set(`${r}:${c}`, {
+                sourceKind: detected.sourceKind,
+                mime: detected.mime,
+                formatLabel: detected.formatLabel,
+                byteLength: detected.byteLength,
+                ...(detected.width !== undefined ? { width: detected.width } : {}),
+                ...(detected.height !== undefined ? { height: detected.height } : {}),
+                ...(detected.path !== undefined ? { path: detected.path } : {}),
+                bytes: detected.bytes,
+              });
+            } else {
+              cellImages.set(`${r}:${c}`, {
+                sourceKind: detected.sourceKind,
+                mime: detected.mime,
+                formatLabel: detected.formatLabel,
+                byteLength: detected.byteLength,
+                ...(detected.width !== undefined ? { width: detected.width } : {}),
+                ...(detected.height !== undefined ? { height: detected.height } : {}),
+                ...(detected.path !== undefined ? { path: detected.path } : {}),
+                bytes: null,
+              });
+            }
+          }
+        }
         row[c] = normalizeArrowCell(
           raw,
           fields[c].type as unknown as {
@@ -652,7 +699,12 @@ export class DuckDBWasmProvider implements IDataProvider {
       rows[r] = row;
     }
 
-    return { columns, rows, timeMs };
+    return {
+      columns,
+      rows,
+      timeMs,
+      ...(cellImages.size > 0 ? { cellImages } : {}),
+    };
   }
 
   private fetchExactTypesForRelation(relSql: string): ColumnInfo[] {
@@ -1057,6 +1109,7 @@ export class DuckDBWasmProvider implements IDataProvider {
       ...(totalRowsEstimated ? { totalRowsEstimated: true } : {}),
       hasMore: totalRows < 0 ? dataRes.rows.length === pageSize : undefined,
       timeMs: Math.round(performance.now() - start),
+      ...(dataRes.cellImages ? { cellImages: dataRes.cellImages } : {}),
     };
   }
 
@@ -1088,12 +1141,22 @@ export class DuckDBWasmProvider implements IDataProvider {
         const res = this.runArrowQuerySync(wrapped);
         const truncated = res.rows.length > effectiveLimit;
         const rows = truncated ? res.rows.slice(0, effectiveLimit) : res.rows;
+        let cellImages = res.cellImages;
+        if (truncated && cellImages) {
+          const filtered = new Map<string, StoredCellImage>();
+          for (const [k, v] of cellImages) {
+            const r = Number(k.slice(0, k.indexOf(":")));
+            if (r < effectiveLimit) filtered.set(k, v);
+          }
+          cellImages = filtered.size > 0 ? filtered : undefined;
+        }
         return {
           columns: res.columns,
           rows,
           totalRows: rows.length,
           timeMs: Math.round(performance.now() - start),
           ...(truncated ? { truncated: true } : {}),
+          ...(cellImages ? { cellImages } : {}),
         };
       } catch {
         // Fall through to direct execution (e.g., DESCRIBE / EXPLAIN / statements DuckDB won't wrap).
@@ -1103,12 +1166,22 @@ export class DuckDBWasmProvider implements IDataProvider {
     const res = this.runArrowQuerySync(trimmed);
     const truncated = res.rows.length > effectiveLimit;
     const rows = truncated ? res.rows.slice(0, effectiveLimit) : res.rows;
+    let cellImages = res.cellImages;
+    if (truncated && cellImages) {
+      const filtered = new Map<string, StoredCellImage>();
+      for (const [k, v] of cellImages) {
+        const r = Number(k.slice(0, k.indexOf(":")));
+        if (r < effectiveLimit) filtered.set(k, v);
+      }
+      cellImages = filtered.size > 0 ? filtered : undefined;
+    }
     return {
       columns: res.columns,
       rows,
       totalRows: rows.length,
       timeMs: Math.round(performance.now() - start),
       ...(truncated ? { truncated: true } : {}),
+      ...(cellImages ? { cellImages } : {}),
     };
   }
 

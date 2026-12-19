@@ -97,17 +97,11 @@ function applyTheme(theme: ThemeMode): void {
   }
 }
 
-function triggerBrowserDownload(
-  format: "csv" | "parquet" | "json",
+function triggerBrowserBlobDownload(
+  mime: string,
   defaultFileName: string,
   bytes: Uint8Array
 ): void {
-  const mime =
-    format === "csv"
-      ? "text/csv;charset=utf-8"
-      : format === "json"
-        ? "application/json;charset=utf-8"
-        : "application/octet-stream";
   const copy = new Uint8Array(bytes.byteLength);
   copy.set(bytes);
   const blob = new Blob([copy], { type: mime });
@@ -120,6 +114,20 @@ function triggerBrowserDownload(
   link.click();
   link.remove();
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function triggerBrowserDownload(
+  format: "csv" | "parquet" | "json",
+  defaultFileName: string,
+  bytes: Uint8Array
+): void {
+  const mime =
+    format === "csv"
+      ? "text/csv;charset=utf-8"
+      : format === "json"
+        ? "application/json;charset=utf-8"
+        : "application/octet-stream";
+  triggerBrowserBlobDownload(mime, defaultFileName, bytes);
 }
 
 let toastTimer: number | null = null;
@@ -399,6 +407,9 @@ export function initPlayground(opts: PlaygroundBootOptions = {}): {
         break;
       case "saveExport":
         triggerBrowserDownload(data.format, data.defaultFileName, data.bytes);
+        break;
+      case "saveImage":
+        triggerBrowserBlobDownload(data.mime, data.defaultFileName, data.bytes);
         break;
       case "writeClipboard":
         if (navigator.clipboard?.writeText) {

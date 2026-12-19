@@ -54,18 +54,28 @@ import {
 import { getViewerHtml } from "./viewerHtml";
 import {
   CHART_MAX_ROWS,
+  MAX_IMAGE_PREVIEW_BYTES,
   MAX_QUERY_ROWS,
   PAGE_SIZE,
+  buildCellImageRowMap,
   buildWhereClauseSql,
+  collectPageImageBadges,
   computeColumnSummaryInMemory,
+  decodeImageDataUrl,
+  detectImageInString,
   extractHighlightSearch,
+  extractImageFromRawCell,
   filterRowsByColumnFilters,
   formatRangeAsTsv,
+  imageMimeLabel,
+  imageMimeToExt,
   normalizeMaxAutoColWidth,
   normalizePageSize,
   resolveSchemaTargetMode,
   sortRowsByColumn,
+  toCellImagePreview,
   truncatePageRows,
+  type CellImagePreview,
   type ChartDataMsg,
   type ColumnFilter,
   type ColumnInfo,
@@ -80,6 +90,7 @@ import {
   type SettingsUpdatedMsg,
   type SortDir,
   type SqlDialect,
+  type StoredCellImage,
   type ViewerSettings,
 } from "./shared/types";
 
@@ -166,6 +177,7 @@ export class DripViewSession implements vscode.Disposable {
     columns: ColumnInfo[];
     rows: unknown[][];
     originalRows: unknown[][];
+    cellImageByRow: WeakMap<unknown[], Map<number, StoredCellImage>>;
     totalRows: number;
     totalRowsEstimated?: boolean;
     hasMore?: boolean;
@@ -876,12 +888,14 @@ export class DripViewSession implements vscode.Disposable {
     );
 
     this.diffCtrl.clearTransientOnQueryResult();
+    const cellImageByRow = buildCellImageRowMap(result.rows, result.cellImages);
     this.activeResult = {
       id,
       source: opts.source,
       columns: result.columns,
       rows: displayRows,
       originalRows: storedRows,
+      cellImageByRow,
       totalRows,
       totalRowsEstimated: result.totalRowsEstimated,
       hasMore: result.hasMore,
@@ -893,6 +907,7 @@ export class DripViewSession implements vscode.Disposable {
     const pageRows = hostPaginated
       ? displayRows.slice(page * pageSize, (page + 1) * pageSize)
       : displayRows;
+    const imageCells = collectPageImageBadges(pageRows, cellImageByRow);
     const { rows: wireRows, truncatedCells } = truncatePageRows(pageRows);
 
     const msg: QueryResultMsg = {
@@ -905,6 +920,7 @@ export class DripViewSession implements vscode.Disposable {
       hasMore: result.hasMore,
       truncated: truncated || undefined,
       truncatedCells: truncatedCells.length > 0 ? truncatedCells : undefined,
+      imageCells: imageCells.length > 0 ? imageCells : undefined,
       timeMs: result.timeMs,
       table: opts.source.kind === "table" ? opts.source.table : undefined,
       contextTable:
@@ -1033,6 +1049,10 @@ export class DripViewSession implements vscode.Disposable {
     this.activeResult.page = page;
     const start = page * pageSize;
     const pageRows = this.activeResult.rows.slice(start, start + pageSize);
+    const imageCells = collectPageImageBadges(
+      pageRows,
+      this.activeResult.cellImageByRow
+    );
     const { rows: wireRows, truncatedCells } = truncatePageRows(pageRows);
     const derived = deriveActiveResultSql(
       this.activeResult.source,
@@ -1048,6 +1068,7 @@ export class DripViewSession implements vscode.Disposable {
       totalRows: this.activeResult.totalRows,
       truncated: this.activeResult.truncated || undefined,
       truncatedCells: truncatedCells.length > 0 ? truncatedCells : undefined,
+      imageCells: imageCells.length > 0 ? imageCells : undefined,
       timeMs: this.activeResult.timeMs,
       contextTable: this.activeResult.source.contextTable,
       page,
@@ -2021,13 +2042,83 @@ export class DripViewSession implements vscode.Disposable {
             this.activeResult.source.kind === "query"
               ? this.activeResult.page * this.currentPageSize + msg.row
               : msg.row;
-          const val = this.activeResult.rows[fullRowIdx]?.[msg.col];
+          const rowArr = this.activeResult.rows[fullRowIdx];
+          const val = rowArr?.[msg.col];
+          const storedImg = rowArr
+            ? this.activeResult.cellImageByRow.get(rowArr)?.get(msg.col)
+            : undefined;
+          let image: CellImagePreview | undefined;
+          let imageOmittedReason: string | undefined;
+
+          if (storedImg) {
+            if (storedImg.bytes) {
+              image = toCellImagePreview(storedImg) ?? undefined;
+              if (!image && storedImg.byteLength > MAX_IMAGE_PREVIEW_BYTES) {
+                imageOmittedReason =
+                  "Image exceeds the 10 MB inline preview limit.";
+              }
+            } else if (storedImg.byteLength > MAX_IMAGE_PREVIEW_BYTES) {
+              imageOmittedReason =
+                "Image exceeds the 10 MB inline preview limit.";
+            } else if (
+              this.activeResult.source.kind === "table" &&
+              this.provider &&
+              this.provider.engineKind === "duckdb"
+            ) {
+              const colInfo = this.activeResult.columns[msg.col];
+              if (colInfo) {
+                try {
+                  const tbl = this.activeResult.source.table;
+                  const ref = quoteTableRef(tbl, this.cachedSchema?.tables);
+                  const whereSql = buildWhereClauseSql(
+                    this.activeResult.source.filters,
+                    { dialect: "duckdb" }
+                  );
+                  const orderSql = this.activeResult.source.sortColumn
+                    ? ` ORDER BY "${this.activeResult.source.sortColumn.replace(/"/g, '""')}" ${this.activeResult.source.sortDir === "DESC" ? "DESC" : "ASC"}`
+                    : "";
+                  const offset =
+                    this.activeResult.page * this.currentPageSize + msg.row;
+                  const qCol = `"${colInfo.name.replace(/"/g, '""')}"`;
+                  const singleRes = await this.provider.runQuery(
+                    `SELECT ${qCol} FROM ${ref}${whereSql ? ` ${whereSql}` : ""}${orderSql} LIMIT 1 OFFSET ${offset}`,
+                    1
+                  );
+                  const fetched = singleRes.cellImages?.get("0:0");
+                  if (fetched?.bytes) {
+                    image = toCellImagePreview(fetched) ?? undefined;
+                  } else {
+                    const fallback = extractImageFromRawCell(
+                      singleRes.rows[0]?.[0]
+                    );
+                    if (fallback) {
+                      image = toCellImagePreview(fallback) ?? undefined;
+                    }
+                  }
+                } catch {
+                  /* fall through to omitted notice */
+                }
+              }
+              if (!image) {
+                imageOmittedReason =
+                  "Image data was not buffered because this result exceeded the 64 MB image cache.";
+              }
+            } else {
+              imageOmittedReason =
+                "Image data was not buffered because this result exceeded the 64 MB image cache.";
+            }
+          } else if (typeof val === "string") {
+            image = detectImageInString(val) ?? undefined;
+          }
+
           await this.webview.postMessage({
             type: "cellValue",
             resultId: this.activeResult.id,
             row: msg.row,
             col: msg.col,
             value: val === null || val === undefined ? null : String(val),
+            ...(image ? { image } : {}),
+            ...(imageOmittedReason ? { imageOmittedReason } : {}),
           });
           break;
         }
@@ -2349,6 +2440,41 @@ export class DripViewSession implements vscode.Disposable {
               path: outcome.path,
             });
           }
+          break;
+        }
+        case "saveImage": {
+          const decoded = decodeImageDataUrl(msg.dataUrl);
+          if (!decoded) {
+            await this.webview.postMessage({
+              type: "error",
+              message: "Could not decode image data for saving.",
+            });
+            break;
+          }
+          const ext = imageMimeToExt(decoded.mime);
+          const rawBase = path.basename(
+            (msg.fileName || `image.${ext}`).replace(/\\/g, "/")
+          );
+          const safeName =
+            rawBase.replace(/[<>:"/\\|?*\x00-\x1f]/g, "_").trim() ||
+            `image.${ext}`;
+          const defaultDir =
+            this.sourceUri.scheme === "file"
+              ? path.dirname(this.sourceUri.fsPath)
+              : vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+          const defaultUri = defaultDir
+            ? vscode.Uri.file(path.join(defaultDir, safeName))
+            : undefined;
+          const saveUri = await vscode.window.showSaveDialog({
+            defaultUri,
+            filters: { [`${imageMimeLabel(decoded.mime)} Image`]: [ext] },
+          });
+          if (!saveUri) break;
+          await vscode.workspace.fs.writeFile(saveUri, decoded.bytes);
+          await this.webview.postMessage({
+            type: "copied",
+            message: `Saved ${path.basename(saveUri.fsPath)}`,
+          });
           break;
         }
         case "getHistory": {

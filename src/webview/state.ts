@@ -7,6 +7,8 @@ import {
   normalizeSqlForCopy,
   quoteIdentForDialect,
   quoteTableRefForDialect,
+  type CellImageBadge,
+  type CellImagePreview,
   type CellRange,
   type ColumnFilter,
   type ColumnInfo,
@@ -112,7 +114,10 @@ export interface GridLayoutState {
 
 export interface PreviewState {
   column: string | null;
+  row: number | null;
+  col: number | null;
   rawValue: string | null;
+  image: CellImagePreview | null;
   pendingRequest: PendingCellRequest | null;
 }
 
@@ -139,6 +144,7 @@ export interface ViewerState {
   columns: ColumnInfo[];
   rows: unknown[][];
   truncatedCellSet: Set<string>;
+  imageCellMap: Map<string, CellImageBadge>;
   expandedTables: Set<string>;
   schemaTables: SchemaTable[];
   schemaFilterText: string;
@@ -184,6 +190,7 @@ export function createInitialState(): ViewerState {
     columns: [],
     rows: [],
     truncatedCellSet: new Set<string>(),
+    imageCellMap: new Map<string, CellImageBadge>(),
     expandedTables: new Set<string>(),
     schemaTables: [],
     schemaFilterText: "",
@@ -216,7 +223,10 @@ export function createInitialState(): ViewerState {
     },
     preview: {
       column: null,
+      row: null,
+      col: null,
       rawValue: null,
+      image: null,
       pendingRequest: null,
     },
     inspector: {
@@ -360,6 +370,9 @@ export function applyQueryResultToState(
       : state.page + 1 + (state.hasMore ? 1 : 0);
   state.truncatedCellSet = new Set(
     (result.truncatedCells ?? []).map(([r, c]) => `${r}:${c}`)
+  );
+  state.imageCellMap = new Map(
+    (result.imageCells ?? []).map((img) => [`${img.row}:${img.col}`, img])
   );
 
   const nextSortColumn = result.sortColumn ? result.sortColumn : null;

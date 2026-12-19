@@ -2705,4 +2705,98 @@ describe("DripView pure unit tests", () => {
       true
     );
   });
+  it("sniffs image bytes, extracts struct images, and detects base64/data-URI strings", () => {
+    const {
+      sniffImageBytes,
+      extractImageFromRawCell,
+      detectImageInString,
+      bytesToBase64,
+    } = env.exports;
+
+    const pngB64 =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    const pngBytes = new Uint8Array(Buffer.from(pngB64, "base64"));
+
+    const sniffedPng = sniffImageBytes(pngBytes);
+    assert.deepEqual(sniffedPng, {
+      mime: "image/png",
+      formatLabel: "PNG",
+      width: 1,
+      height: 1,
+    });
+    assert.equal(bytesToBase64(pngBytes), pngB64);
+
+    // JPEG magic
+    const jpegBytes = new Uint8Array(16);
+    jpegBytes[0] = 0xff;
+    jpegBytes[1] = 0xd8;
+    jpegBytes[2] = 0xff;
+    assert.equal(sniffImageBytes(jpegBytes)?.mime, "image/jpeg");
+
+    // GIF magic + dimensions (4 x 3 LE)
+    const gifBytes = new Uint8Array(16);
+    gifBytes.set(Buffer.from("GIF89a", "ascii"), 0);
+    gifBytes[6] = 4;
+    gifBytes[8] = 3;
+    assert.deepEqual(sniffImageBytes(gifBytes), {
+      mime: "image/gif",
+      formatLabel: "GIF",
+      width: 4,
+      height: 3,
+    });
+
+    // WebP magic
+    const webpBytes = new Uint8Array(16);
+    webpBytes.set(Buffer.from("RIFF", "ascii"), 0);
+    webpBytes.set(Buffer.from("WEBP", "ascii"), 8);
+    assert.equal(sniffImageBytes(webpBytes)?.mime, "image/webp");
+
+    // Non-image bytes
+    assert.equal(sniffImageBytes(new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12])), null);
+
+    // Raw blob + HF { bytes, path } struct + Arrow-like .toJSON() struct
+    const fromBlob = extractImageFromRawCell(pngBytes);
+    assert.equal(fromBlob?.sourceKind, "blob");
+    assert.equal(fromBlob?.mime, "image/png");
+    assert.equal(fromBlob?.width, 1);
+
+    const fromStruct = extractImageFromRawCell({ bytes: pngBytes, path: "cats/tabby.png" });
+    assert.equal(fromStruct?.sourceKind, "struct");
+    assert.equal(fromStruct?.path, "cats/tabby.png");
+
+    const fromArrowStruct = extractImageFromRawCell({
+      toJSON: () => ({ image: pngBytes, filename: "arrow.png" }),
+    });
+    assert.equal(fromArrowStruct?.sourceKind, "struct");
+    assert.equal(fromArrowStruct?.path, "arrow.png");
+
+    // String detections: data URI, raw base64, JSON embedded data URI
+    const fromDataUri = detectImageInString(`data:image/png;base64,${pngB64}`);
+    assert.equal(fromDataUri?.mime, "image/png");
+    assert.equal(fromDataUri?.width, 1);
+    assert.equal(fromDataUri?.height, 1);
+
+    const fromRawB64 = detectImageInString(pngB64);
+    assert.equal(fromRawB64?.mime, "image/png");
+    assert.equal(fromRawB64?.dataUrl, `data:image/png;base64,${pngB64}`);
+
+    const fromJson = detectImageInString(
+      JSON.stringify({ bytes: `data:image/png;base64,${pngB64}`, path: "nested.png" })
+    );
+    assert.equal(fromJson?.mime, "image/png");
+    assert.equal(fromJson?.path, "nested.png");
+
+    // Rejects invalid / plain text strings
+    assert.equal(detectImageInString("hello world"), null);
+    assert.equal(detectImageInString("data:image/png;base64,!!!invalid!!!"), null);
+
+    // decodeImageDataUrl round-trips PNG bytes and rejects invalid inputs
+    const { decodeImageDataUrl } = env.exports;
+    const decoded = decodeImageDataUrl(`data:image/png;base64,${pngB64}`);
+    assert.ok(decoded);
+    assert.equal(decoded.mime, "image/png");
+    assert.deepEqual(Array.from(decoded.bytes), Array.from(pngBytes));
+    assert.equal(decodeImageDataUrl("data:text/plain;base64,SGVsbG8="), null);
+    assert.equal(decodeImageDataUrl("data:image/png;base64,!!!"), null);
+  });
 });

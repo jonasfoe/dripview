@@ -1504,6 +1504,139 @@ body.vscode-high-contrast-light .btn-ai {
   max-height: 60vh;
 }
 
+/* ─── Inline Image Preview ─── */
+
+.cell-has-image {
+  overflow: hidden;
+}
+
+.cell-image-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  line-height: 18px;
+  font-weight: 500;
+  color: var(--vscode-textLink-foreground, var(--vscode-editor-foreground));
+  background: color-mix(in srgb, var(--vscode-charts-blue, #3794ff) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--vscode-charts-blue, #3794ff) 28%, transparent);
+  vertical-align: middle;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.cell-image-pill > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cell-image-icon {
+  flex-shrink: 0;
+  opacity: 0.9;
+}
+
+.cell-preview-modal.has-image {
+  width: min(760px, 92vw);
+}
+
+.cell-preview-media {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--vscode-panel-border);
+}
+
+.cell-preview-img-stage {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: auto;
+  min-height: 120px;
+  max-height: 54vh;
+  padding: 10px;
+  border-radius: 4px;
+  border: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.25));
+  background-color: var(--vscode-editor-background);
+  background-image:
+    linear-gradient(45deg, rgba(128, 128, 128, 0.14) 25%, transparent 25%),
+    linear-gradient(-45deg, rgba(128, 128, 128, 0.14) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, rgba(128, 128, 128, 0.14) 75%),
+    linear-gradient(-45deg, transparent 75%, rgba(128, 128, 128, 0.14) 75%);
+  background-size: 16px 16px;
+  background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+}
+
+.cell-preview-img {
+  display: block;
+  max-width: 100%;
+  max-height: 50vh;
+  object-fit: contain;
+  cursor: zoom-in;
+  image-rendering: auto;
+}
+
+.cell-preview-img.actual-size {
+  max-width: none;
+  max-height: none;
+  cursor: zoom-out;
+  margin: auto;
+}
+
+.cell-preview-img-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 11px;
+  color: var(--vscode-descriptionForeground);
+}
+
+.cell-preview-img-info {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.cell-preview-img-format {
+  padding: 1px 6px;
+  border-radius: 3px;
+  font-weight: 600;
+  font-size: 10px;
+  letter-spacing: 0.03em;
+  color: var(--vscode-editor-foreground);
+  background: color-mix(in srgb, var(--vscode-charts-blue, #3794ff) 20%, transparent);
+}
+
+.cell-preview-img-path {
+  max-width: 280px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--vscode-editor-font-family, monospace);
+}
+
+.cell-preview-img-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.cell-preview-img-loading,
+.cell-preview-img-notice {
+  padding: 10px 12px;
+  border-radius: 4px;
+  font-size: 12px;
+  color: var(--vscode-descriptionForeground);
+  background: color-mix(in srgb, var(--vscode-descriptionForeground) 10%, transparent);
+}
+
 .inspect-field-hit {
   background: rgba(139, 92, 246, 0.16);
   border-radius: 3px;

@@ -87,6 +87,19 @@ const session = new WebSessionController({
       );
       session.handleExportResult({ ok: true, path: defaultFileName });
     },
+    saveImage(defaultFileName, mime, bytes) {
+      const transferable = new Uint8Array(bytes.byteLength);
+      transferable.set(bytes);
+      post(
+        {
+          kind: "saveImage",
+          defaultFileName,
+          mime,
+          bytes: transferable,
+        },
+        [transferable.buffer]
+      );
+    },
     writeClipboard(text) {
       post({ kind: "writeClipboard", text });
     },

@@ -16,12 +16,14 @@ import {
   type SchemaInfo,
   type SortDir,
 } from "./primitives";
+import type { CellImageBadge, CellImagePreview } from "./imagePreview";
 import type { ColumnSummaryStats } from "./summary";
 
 export * from "./primitives";
 export * from "./filters";
 export * from "./diff";
 export * from "./summary";
+export * from "./imagePreview";
 
 export interface GitRevisionContext {
   workingFilePath: string;
@@ -572,6 +574,7 @@ export type ExtensionMessage =
       resultId?: number;
       sql?: string;
     }
+  | { type: "saveImage"; fileName: string; dataUrl: string }
   | { type: "getHistory" }
   | { type: "requestAttachFile" }
   | { type: "openAiChat" }
@@ -591,6 +594,7 @@ export interface QueryResultMsg {
   hasMore?: boolean;
   truncated?: boolean;
   truncatedCells?: [number, number][];
+  imageCells?: CellImageBadge[];
   timeMs: number;
   table?: string;
   contextTable?: string;
@@ -623,6 +627,8 @@ export interface CellValueMsg {
   row: number;
   col: number;
   value: string | null;
+  image?: CellImagePreview;
+  imageOmittedReason?: string;
 }
 
 export interface ChartDataMsg {

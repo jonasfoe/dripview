@@ -26,17 +26,26 @@ import {
 import {
   CHART_MAX_ROWS,
   DEFAULT_VIEWER_SETTINGS,
+  MAX_IMAGE_PREVIEW_BYTES,
   MAX_QUERY_ROWS,
   PAGE_SIZE,
   alignDiffColumns,
+  buildCellImageRowMap,
+  buildWhereClauseSql,
+  collectPageImageBadges,
   computeColumnSummaryInMemory,
   computeTableDiff,
+  decodeImageDataUrl,
+  detectImageInString,
   detectInMemoryAutoKey,
   filterRowsByColumnFilters,
   formatRangeAsTsv,
+  imageMimeToExt,
   normalizePageSize,
   sortRowsByColumn,
+  toCellImagePreview,
   truncatePageRows,
+  type CellImagePreview,
   type ChartDataMsg,
   type ColumnFilter,
   type ColumnInfo,
@@ -47,9 +56,11 @@ import {
   type DiffSummary,
   type EngineStateMsg,
   type ExtensionMessage,
+  type ImageMimeType,
   type QueryResultMsg,
   type SchemaInfo,
   type SortDir,
+  type StoredCellImage,
   type ViewerSettings,
   type WebviewIncomingMessage,
 } from "../shared/types";
@@ -63,6 +74,11 @@ export interface WebHostActions {
   saveExport(
     format: "csv" | "parquet" | "json",
     defaultFileName: string,
+    bytes: Uint8Array
+  ): void;
+  saveImage?(
+    defaultFileName: string,
+    mime: ImageMimeType,
     bytes: Uint8Array
   ): void;
   writeClipboard(text: string): void;
@@ -105,6 +121,7 @@ interface ActiveResultState {
   source: ActiveResultSource;
   columns: ColumnInfo[];
   rows: unknown[][];
+  cellImageByRow?: WeakMap<unknown[], Map<number, StoredCellImage>>;
   totalRows: number;
   totalRowsEstimated?: boolean;
   hasMore?: boolean;
@@ -450,7 +467,7 @@ export class WebSessionController {
           this.handleCopyColumn(msg.col, Boolean(msg.unique));
           break;
         case "getCellValue":
-          this.handleGetCellValue(msg.resultId, msg.row, msg.col);
+          await this.handleGetCellValue(msg.resultId, msg.row, msg.col);
           break;
         case "copyPage":
           this.handleCopyPage(msg.format);
@@ -492,6 +509,23 @@ export class WebSessionController {
         case "exportToFile":
           await this.handleExportToFile(msg.format, msg.sql);
           break;
+        case "saveImage": {
+          const decoded = decodeImageDataUrl(msg.dataUrl);
+          if (!decoded) {
+            this.postError("Could not decode image data for saving.");
+            break;
+          }
+          const ext = imageMimeToExt(decoded.mime);
+          const rawBase = (msg.fileName || `image.${ext}`)
+            .replace(/\\/g, "/")
+            .split("/")
+            .pop();
+          const safeName =
+            rawBase?.replace(/[<>:"/\\|?*\x00-\x1f]/g, "_").trim() ||
+            `image.${ext}`;
+          this.host.saveImage?.(safeName, decoded.mime, decoded.bytes);
+          break;
+        }
         case "getHistory":
           this.postToUi({ type: "historyLoaded", history: this.history });
           break;
@@ -573,6 +607,7 @@ export class WebSessionController {
       source,
       columns: res.columns,
       rows: res.rows,
+      cellImageByRow: buildCellImageRowMap(res.rows, res.cellImages),
       totalRows: res.totalRows,
       totalRowsEstimated: res.totalRowsEstimated,
       hasMore: res.hasMore,
@@ -633,6 +668,7 @@ export class WebSessionController {
       source,
       columns: res.columns,
       rows: res.rows,
+      cellImageByRow: buildCellImageRowMap(res.rows, res.cellImages),
       totalRows: res.rows.length,
       truncated: res.truncated,
       timeMs: res.timeMs,
@@ -815,21 +851,78 @@ export class WebSessionController {
     });
   }
 
-  private handleGetCellValue(
+  private async handleGetCellValue(
     resultId: number,
     rowIdx: number,
     colIdx: number
-  ): void {
+  ): Promise<void> {
     const active = this.activeResult;
     if (!active || active.resultId !== resultId) return;
     const pageRows = this.getCurrentPageRows();
-    const raw = pageRows[rowIdx]?.[colIdx];
+    const rowArr = pageRows[rowIdx];
+    const raw = rowArr?.[colIdx];
+    const storedImg = rowArr
+      ? active.cellImageByRow?.get(rowArr)?.get(colIdx)
+      : undefined;
+    let image: CellImagePreview | undefined;
+    let imageOmittedReason: string | undefined;
+
+    if (storedImg) {
+      if (storedImg.bytes) {
+        image = toCellImagePreview(storedImg) ?? undefined;
+        if (!image && storedImg.byteLength > MAX_IMAGE_PREVIEW_BYTES) {
+          imageOmittedReason = "Image exceeds the 10 MB inline preview limit.";
+        }
+      } else if (storedImg.byteLength > MAX_IMAGE_PREVIEW_BYTES) {
+        imageOmittedReason = "Image exceeds the 10 MB inline preview limit.";
+      } else if (active.source.kind === "table" && this.provider) {
+        const colInfo = active.columns[colIdx];
+        if (colInfo) {
+          try {
+            const ref = quoteTableRef(
+              active.source.table,
+              this.cachedSchema?.tables
+            );
+            const whereSql = buildWhereClauseSql(active.filters, {
+              dialect: "duckdb",
+            });
+            const orderSql = active.sortColumn
+              ? ` ORDER BY "${active.sortColumn.replace(/"/g, '""')}" ${active.sortDir === "DESC" ? "DESC" : "ASC"}`
+              : "";
+            const offset = active.page * active.pageSize + rowIdx;
+            const qCol = `"${colInfo.name.replace(/"/g, '""')}"`;
+            const singleRes = await this.provider.runQuery(
+              `SELECT ${qCol} FROM ${ref}${whereSql ? ` ${whereSql}` : ""}${orderSql} LIMIT 1 OFFSET ${offset}`,
+              1
+            );
+            const fetched = singleRes.cellImages?.get("0:0");
+            if (fetched?.bytes) {
+              image = toCellImagePreview(fetched) ?? undefined;
+            }
+          } catch {
+            /* fall through */
+          }
+        }
+        if (!image) {
+          imageOmittedReason =
+            "Image data was not buffered because this result exceeded the 64 MB image cache.";
+        }
+      } else {
+        imageOmittedReason =
+          "Image data was not buffered because this result exceeded the 64 MB image cache.";
+      }
+    } else if (typeof raw === "string") {
+      image = detectImageInString(raw) ?? undefined;
+    }
+
     this.postToUi({
       type: "cellValue",
       resultId,
       row: rowIdx,
       col: colIdx,
       value: raw === null || raw === undefined ? null : String(raw),
+      ...(image ? { image } : {}),
+      ...(imageOmittedReason ? { imageOmittedReason } : {}),
     });
   }
 
@@ -1352,6 +1445,7 @@ export class WebSessionController {
       "duckdb",
       "duckdb"
     );
+    const imageCells = collectPageImageBadges(pageRows, active.cellImageByRow);
     const { rows, truncatedCells } = truncatePageRows(pageRows);
     const msg: QueryResultMsg = {
       type: "queryResult",
@@ -1363,6 +1457,7 @@ export class WebSessionController {
       ...(active.hasMore !== undefined ? { hasMore: active.hasMore } : {}),
       ...(active.truncated ? { truncated: true } : {}),
       ...(truncatedCells.length > 0 ? { truncatedCells } : {}),
+      ...(imageCells.length > 0 ? { imageCells } : {}),
       timeMs: active.timeMs,
       table: active.source.kind === "table" ? active.source.table : undefined,
       contextTable:

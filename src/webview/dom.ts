@@ -36,8 +36,10 @@ export interface WebviewElements {
   cellPreview: HTMLElement;
   cellPreviewTitle: HTMLElement;
   cellPreviewBadge: HTMLElement;
+  cellPreviewMedia: HTMLElement;
   cellPreviewBody: HTMLElement;
   cellPreviewSearchBtn: HTMLButtonElement;
+  cellPreviewDownloadBtn: HTMLButtonElement;
   cellPreviewCopyBtn: HTMLElement;
   cellPreviewCloseBtn: HTMLElement;
   historyDropdown: HTMLElement;
@@ -117,8 +119,10 @@ export function getElements(): WebviewElements {
     cellPreview: $("cell-preview"),
     cellPreviewTitle: $("cell-preview-title"),
     cellPreviewBadge: $("cell-preview-badge"),
+    cellPreviewMedia: $("cell-preview-media"),
     cellPreviewBody: $("cell-preview-body"),
     cellPreviewSearchBtn: $("cell-preview-search") as HTMLButtonElement,
+    cellPreviewDownloadBtn: $("cell-preview-download") as HTMLButtonElement,
     cellPreviewCopyBtn: $("cell-preview-copy"),
     cellPreviewCloseBtn: $("cell-preview-close"),
     historyDropdown: $("history-dropdown"),

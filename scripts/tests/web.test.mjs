@@ -777,4 +777,98 @@ describe("web extension foundation", () => {
     assert.equal(pkg.scripts?.["package:web"], "node scripts/package-web.mjs");
     assert.equal(pkg.dependencies?.["@duckdb/duckdb-wasm"], undefined);
   });
+
+  it("extracts PNG image cells from BLOB and STRUCT columns in DuckDB-Wasm and WebSessionController", async () => {
+    const pngB64 =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    const duckHex = Buffer.from(pngB64, "base64")
+      .toString("hex")
+      .replace(/(..)/g, "\\x$1");
+    const tmpDir = mkdtempSync(join(tmpdir(), "dripview-web-img-"));
+    const pqPath = join(tmpDir, "web_images.parquet");
+    const { DuckDBInstance } = await import("@duckdb/node-api");
+    const inst = await DuckDBInstance.create(":memory:");
+    const conn = await inst.connect();
+    await conn.run(
+      `COPY (
+         SELECT 1 AS id,
+                '${duckHex}'::BLOB AS raw_img,
+                {'bytes': '${duckHex}'::BLOB, 'path': 'wasm_cat.png'} AS hf_img
+       ) TO '${pqPath.replace(/\\/g, "/")}' (FORMAT PARQUET)`
+    );
+    conn.closeSync();
+    inst.closeSync();
+
+    const duckdb = require("@duckdb/duckdb-wasm/blocking");
+    const distDir = join(REPO_ROOT, "node_modules/@duckdb/duckdb-wasm/dist");
+    const sharedDb = await duckdb.createDuckDB(
+      {
+        mvp: {
+          mainModule: join(distDir, "duckdb-mvp.wasm"),
+          mainWorker: join(distDir, "duckdb-node-mvp.worker.cjs"),
+        },
+        eh: {
+          mainModule: join(distDir, "duckdb-eh.wasm"),
+          mainWorker: join(distDir, "duckdb-node-eh.worker.cjs"),
+        },
+      },
+      new duckdb.VoidLogger(),
+      duckdb.NODE_RUNTIME
+    );
+    await sharedDb.instantiate();
+    sharedDb.open({});
+
+    const bytes = new Uint8Array(readFileSync(pqPath));
+    const posted = [];
+    const session = new webMods.WebSessionController({
+      postToUi: (msg) => posted.push(msg),
+      hostActions: {
+        requestReload: () => {},
+        requestAttachFile: () => {},
+        saveExport: () => {},
+        writeClipboard: () => {},
+        saveHistory: () => {},
+        notify: () => {},
+      },
+      createProvider: (init) =>
+        new webMods.DuckDBWasmProvider({
+          fileName: init.fileName,
+          filePath: init.filePath,
+          bytes: init.bytes,
+          getSharedDb: async () => sharedDb,
+        }),
+    });
+
+    try {
+      await session.initFile({ fileName: "web_images.parquet", filePath: "web_images.parquet", bytes });
+      await session.handleUiMessage({ type: "ready" });
+      const qr = posted.find((m) => m.type === "queryResult");
+      assert.ok(qr?.imageCells?.length === 2, `expected 2 imageCells from DuckDB-Wasm, got ${JSON.stringify(qr?.imageCells)}`);
+      const blobBadge = qr.imageCells.find((b) => b.col === 1);
+      assert.equal(blobBadge?.mime, "image/png");
+
+      await session.handleUiMessage({
+        type: "getCellValue",
+        resultId: qr.resultId,
+        row: 0,
+        col: 1,
+      });
+      const cvBlob = posted.filter((m) => m.type === "cellValue").at(-1);
+      assert.equal(cvBlob?.image?.dataUrl, `data:image/png;base64,${pngB64}`);
+
+      const structBadge = qr.imageCells.find((b) => b.col === 2);
+      assert.equal(structBadge?.path, "wasm_cat.png");
+      await session.handleUiMessage({
+        type: "getCellValue",
+        resultId: qr.resultId,
+        row: 0,
+        col: 2,
+      });
+      const cvStruct = posted.filter((m) => m.type === "cellValue").at(-1);
+      assert.equal(cvStruct?.image?.dataUrl, `data:image/png;base64,${pngB64}`);
+    } finally {
+      session.dispose();
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

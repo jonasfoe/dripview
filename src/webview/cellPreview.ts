@@ -1,7 +1,14 @@
 import { renderCellInspectHtml } from "../shared/cellInspect";
-import type { CellValueMsg, ColumnInfo } from "../shared/types";
+import {
+  detectImageInString,
+  formatByteSize,
+  imageMimeToExt,
+  type CellImagePreview,
+  type CellValueMsg,
+  type ColumnInfo,
+} from "../shared/types";
 import type { HostBridge } from "./bridge";
-import type { WebviewElements } from "./dom";
+import { esc, type WebviewElements } from "./dom";
 import {
   getResultId,
   isCellTruncated,
@@ -18,6 +25,24 @@ export interface CellPreviewController {
   requestTruncatedCellAction(req: PendingCellRequest): void;
 }
 
+function buildDownloadFilename(
+  image: CellImagePreview,
+  columnName: string | null,
+  rowIdx: number | null
+): string {
+  if (image.path) {
+    const base = image.path.replace(/\\/g, "/").split("/").pop()?.trim();
+    if (base) {
+      return base.replace(/[<>:"/\\|?*\x00-\x1f]/g, "_");
+    }
+  }
+  const colPart = (columnName || "image")
+    .replace(/[^a-zA-Z0-9._-]+/g, "_")
+    .replace(/^_+|_+$/g, "") || "image";
+  const rowPart = rowIdx !== null ? `_row${rowIdx + 1}` : "";
+  return `${colPart}${rowPart}.${imageMimeToExt(image.mime)}`;
+}
+
 export function createCellPreviewController(deps: {
   state: ViewerState;
   els: WebviewElements;
@@ -30,6 +55,9 @@ export function createCellPreviewController(deps: {
   ) => void;
 }): CellPreviewController {
   const { state, els, bridge, onFilterCellValue } = deps;
+  const modalEl = els.cellPreview.querySelector(
+    ".cell-preview-modal"
+  ) as HTMLElement | null;
 
   function canSearchCell(
     col: ColumnInfo | undefined,
@@ -42,6 +70,120 @@ export function createCellPreviewController(deps: {
       value !== null &&
       value !== undefined
     );
+  }
+
+  function clearImageStage(): void {
+    state.preview.image = null;
+    els.cellPreviewMedia.style.display = "none";
+    els.cellPreviewMedia.innerHTML = "";
+    els.cellPreviewDownloadBtn.style.display = "none";
+    els.cellPreviewBody.style.display = "";
+    modalEl?.classList.remove("has-image");
+  }
+
+  function renderImageLoading(): void {
+    state.preview.image = null;
+    els.cellPreviewDownloadBtn.style.display = "none";
+    modalEl?.classList.add("has-image");
+    els.cellPreviewMedia.style.display = "flex";
+    els.cellPreviewMedia.innerHTML =
+      '<div class="cell-preview-img-loading">Loading image preview…</div>';
+    els.cellPreviewBody.style.display = "none";
+  }
+
+  function renderImageOmitted(reason: string): void {
+    state.preview.image = null;
+    els.cellPreviewDownloadBtn.style.display = "none";
+    modalEl?.classList.remove("has-image");
+    els.cellPreviewMedia.style.display = "flex";
+    els.cellPreviewMedia.innerHTML = `<div class="cell-preview-img-notice">${esc(reason)}</div>`;
+    els.cellPreviewBody.style.display = "";
+  }
+
+  function renderImagePreview(image: CellImagePreview): void {
+    state.preview.image = image;
+    modalEl?.classList.add("has-image");
+    els.cellPreviewDownloadBtn.style.display = "";
+    els.cellPreviewMedia.style.display = "flex";
+
+    const dimsText =
+      image.width && image.height
+        ? `${image.width} × ${image.height} px`
+        : "";
+    const metaParts: string[] = [
+      `<span class="cell-preview-img-format">${esc(image.formatLabel)}</span>`,
+    ];
+    if (dimsText) {
+      metaParts.push(
+        `<span class="cell-preview-img-dims" id="cell-preview-img-dims">${esc(dimsText)}</span>`
+      );
+    } else {
+      metaParts.push(
+        `<span class="cell-preview-img-dims" id="cell-preview-img-dims" style="display:none"></span>`
+      );
+    }
+    metaParts.push(
+      `<span class="cell-preview-img-size">${esc(formatByteSize(image.byteLength))}</span>`
+    );
+    if (image.path) {
+      metaParts.push(
+        `<span class="cell-preview-img-path" title="${esc(image.path)}">${esc(image.path)}</span>`
+      );
+    }
+
+    const alt = image.path || state.preview.column || "Image preview";
+    els.cellPreviewMedia.innerHTML =
+      `<div class="cell-preview-img-stage">` +
+      `<img class="cell-preview-img" id="cell-preview-img" src="${esc(image.dataUrl)}" alt="${esc(alt)}" title="Click to toggle Fit / 100%" />` +
+      `</div>` +
+      `<div class="cell-preview-img-meta">` +
+      `<div class="cell-preview-img-info">${metaParts.join("")}</div>` +
+      `<div class="cell-preview-img-controls">` +
+      `<button type="button" class="btn btn-secondary btn-sm" id="cell-preview-zoom-btn">100%</button>` +
+      `<button type="button" class="btn btn-secondary btn-sm" id="cell-preview-raw-toggle">Show raw</button>` +
+      `</div>` +
+      `</div>`;
+
+    els.cellPreviewBody.style.display = "none";
+
+    const imgEl = els.cellPreviewMedia.querySelector(
+      "#cell-preview-img"
+    ) as HTMLImageElement | null;
+    const dimsEl = els.cellPreviewMedia.querySelector(
+      "#cell-preview-img-dims"
+    ) as HTMLElement | null;
+    const zoomBtn = els.cellPreviewMedia.querySelector(
+      "#cell-preview-zoom-btn"
+    ) as HTMLButtonElement | null;
+    const rawToggleBtn = els.cellPreviewMedia.querySelector(
+      "#cell-preview-raw-toggle"
+    ) as HTMLButtonElement | null;
+
+    if (imgEl) {
+      imgEl.addEventListener("load", () => {
+        if (imgEl.naturalWidth > 0 && imgEl.naturalHeight > 0 && dimsEl) {
+          dimsEl.textContent = `${imgEl.naturalWidth} × ${imgEl.naturalHeight} px`;
+          dimsEl.style.display = "";
+        }
+      });
+      imgEl.addEventListener("error", () => {
+        renderImageOmitted("Unable to decode image preview in the viewer.");
+      });
+    }
+
+    const toggleZoom = () => {
+      if (!imgEl || !zoomBtn) return;
+      const actual = imgEl.classList.toggle("actual-size");
+      zoomBtn.textContent = actual ? "Fit" : "100%";
+    };
+    imgEl?.addEventListener("click", toggleZoom);
+    zoomBtn?.addEventListener("click", toggleZoom);
+
+    rawToggleBtn?.addEventListener("click", () => {
+      const showingRaw = els.cellPreviewBody.style.display !== "none";
+      els.cellPreviewBody.style.display = showingRaw ? "none" : "";
+      rawToggleBtn.textContent = showingRaw ? "Show raw" : "Hide raw";
+    });
   }
 
   function renderCellPreviewContent(
@@ -92,6 +234,9 @@ export function createCellPreviewController(deps: {
 
   function closeCellPreview(): void {
     els.cellPreview.style.display = "none";
+    clearImageStage();
+    state.preview.row = null;
+    state.preview.col = null;
     if (state.preview.pendingRequest?.action === "preview") {
       state.preview.pendingRequest = null;
     }
@@ -127,6 +272,8 @@ export function createCellPreviewController(deps: {
         ? `${col.name} (${col.type})`
         : "";
       state.preview.column = col?.name ?? null;
+      state.preview.row = req.row;
+      state.preview.col = req.col;
       state.preview.rawValue = rawValue;
       if (col && rawValue !== null && canSearchCell(col, rawValue)) {
         els.cellPreviewSearchBtn.style.display = "";
@@ -138,6 +285,18 @@ export function createCellPreviewController(deps: {
         rawValue,
         isHighlightedCell(state, req.row, req.col)
       );
+      if (msg.image) {
+        renderImagePreview(msg.image);
+      } else if (msg.imageOmittedReason) {
+        renderImageOmitted(msg.imageOmittedReason);
+      } else {
+        const inlineImg = detectImageInString(rawValue);
+        if (inlineImg) {
+          renderImagePreview(inlineImg);
+        } else {
+          clearImageStage();
+        }
+      }
       return;
     }
 
@@ -181,18 +340,25 @@ export function createCellPreviewController(deps: {
     const col = state.columns[ci];
     const resultId = getResultId(state.source);
     const truncated = isCellTruncated(state, ri, ci) && resultId !== null;
-
-    els.cellPreviewTitle.textContent = col
-      ? truncated
-        ? `${col.name} (${col.type}) — loading full value…`
-        : `${col.name} (${col.type})`
-      : truncated
-        ? "Loading full value…"
-        : "";
+    const badge = state.imageCellMap.get(`${ri}:${ci}`);
 
     const isNull = value === null || value === undefined;
     const rawValue = isNull ? null : String(value);
+    const inlineImg = !truncated ? detectImageInString(rawValue) : null;
+    const shouldFetchFromHost =
+      resultId !== null && (truncated || (badge !== undefined && !inlineImg));
+
+    els.cellPreviewTitle.textContent = col
+      ? shouldFetchFromHost
+        ? `${col.name} (${col.type}) — loading full value…`
+        : `${col.name} (${col.type})`
+      : shouldFetchFromHost
+        ? "Loading full value…"
+        : "";
+
     state.preview.column = col?.name ?? null;
+    state.preview.row = ri;
+    state.preview.col = ci;
     state.preview.rawValue = rawValue;
 
     if (canSearchCell(col, value) && col && rawValue !== null) {
@@ -204,9 +370,16 @@ export function createCellPreviewController(deps: {
 
     els.cellPreview.style.display = "flex";
     renderCellPreviewContent(rawValue, isHighlightedCell(state, ri, ci));
+    if (inlineImg) {
+      renderImagePreview(inlineImg);
+    } else if (badge && shouldFetchFromHost) {
+      renderImageLoading();
+    } else {
+      clearImageStage();
+    }
     els.cellPreviewCloseBtn.focus();
 
-    if (truncated && resultId !== null) {
+    if (shouldFetchFromHost && resultId !== null) {
       requestTruncatedCellAction({
         resultId,
         row: ri,
@@ -218,8 +391,26 @@ export function createCellPreviewController(deps: {
   }
 
   els.cellPreviewCloseBtn.addEventListener("click", closeCellPreview);
+  els.cellPreviewDownloadBtn.addEventListener("click", () => {
+    const image = state.preview.image;
+    if (!image) return;
+    bridge.postMessage({
+      type: "saveImage",
+      fileName: buildDownloadFilename(
+        image,
+        state.preview.column,
+        state.preview.row
+      ),
+      dataUrl: image.dataUrl,
+    });
+  });
   els.cellPreviewCopyBtn.addEventListener("click", () => {
-    navigator.clipboard.writeText(els.cellPreviewBody.textContent ?? "");
+    const textToCopy =
+      state.preview.rawValue ??
+      state.preview.image?.dataUrl ??
+      els.cellPreviewBody.textContent ??
+      "";
+    void navigator.clipboard.writeText(textToCopy);
     els.cellPreviewCopyBtn.textContent = "Copied!";
     setTimeout(() => {
       els.cellPreviewCopyBtn.textContent = "Copy";

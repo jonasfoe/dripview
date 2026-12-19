@@ -1273,4 +1273,44 @@ describe("DripView format engines and DuckDBProvider", () => {
       }
     }
   });
+
+  it("captures binary PNG image cells from BLOB and Hugging Face STRUCT columns while preserving formatBlob text", async () => {
+    const { DuckDBProvider } = env.exports;
+    const pngB64 =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    const pngHex = Buffer.from(pngB64, "base64").toString("hex");
+    const duckHex = pngHex.replace(/(..)/g, "\\x$1");
+    const parquetPath = join(env.workDir, "vision_images.parquet");
+
+    const inst = await DuckDBInstance.create(":memory:");
+    const conn = await inst.connect();
+    await conn.run(
+      `COPY (
+         SELECT 1 AS id,
+                '${duckHex}'::BLOB AS raw_img,
+                {'bytes': '${duckHex}'::BLOB, 'path': 'sample.png'} AS hf_img,
+                '\\xDE\\xAD\\xBE\\xEF'::BLOB AS other_blob
+       ) TO '${parquetPath.replace(/\\/g, "/")}' (FORMAT PARQUET)`
+    );
+    conn.closeSync();
+    inst.closeSync();
+
+    const provider = new DuckDBProvider(parquetPath);
+    try {
+      await provider.connect();
+      const page = await provider.getTableData("data", 0);
+      // formatBlob text remains unchanged
+      assert.ok(String(page.rows[0][1]).startsWith("\\x89504e47"));
+      assert.equal(page.rows[0][3], "\\xdeadbeef");
+      // Raw bytes captured separately
+      assert.ok(page.cellImages, "expected cellImages map");
+      assert.equal(page.cellImages.get("0:1")?.mime, "image/png");
+      assert.equal(page.cellImages.get("0:1")?.width, 1);
+      assert.equal(page.cellImages.get("0:2")?.sourceKind, "struct");
+      assert.equal(page.cellImages.get("0:2")?.path, "sample.png");
+      assert.equal(page.cellImages.get("0:3"), undefined);
+    } finally {
+      provider.dispose();
+    }
+  });
 });

@@ -30,7 +30,7 @@ export function getViewerHtml(
     scriptHref: String(scriptUri),
     editorHref: String(editorScriptUri),
     nonce,
-    csp: `default-src 'none'; style-src ${wv.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}';`,
+    csp: `default-src 'none'; img-src data:; style-src ${wv.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}';`,
     modKey,
   });
 }

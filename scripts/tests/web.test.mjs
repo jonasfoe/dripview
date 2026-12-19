@@ -205,6 +205,7 @@ describe("web extension foundation", () => {
       modKey: "Ctrl",
     });
     assert.match(htmlDefault, /id="loading" style="display:none"/);
+    assert.match(htmlDefault, /id="loading-message" style="display:none"/);
 
     const htmlLoading = webMods.renderViewerDocumentHtml({
       filePath: "vfs://data.parquet",
@@ -220,10 +221,38 @@ describe("web extension foundation", () => {
       initialLoading: true,
     });
     assert.match(htmlLoading, /id="loading" style="display:flex"/);
+    assert.match(htmlLoading, /id="loading-message" style="display:none"/);
     assert.match(htmlLoading, /data-mode="web"/);
     const preIdx = htmlLoading.indexOf("https://webview/pre.js");
     const webviewIdx = htmlLoading.indexOf("https://webview/webview.js");
     assert.ok(preIdx > 0 && webviewIdx > preIdx, "preScripts must load before webview.js");
+
+    const htmlLoadingMsg = webMods.renderViewerDocumentHtml({
+      filePath: "vfs://data.parquet",
+      displayLabel: "data.parquet",
+      styleHref: "https://webview/style.css",
+      scriptHref: "https://webview/webview.js",
+      editorHref: "https://webview/editor.js",
+      nonce: "abc123",
+      csp: "default-src 'none'; script-src 'nonce-abc123';",
+      modKey: "Ctrl",
+      initialLoading: true,
+      initialLoadingTitle: `Compiling <DuckDB> & "Wasm"…`,
+      initialLoadingSubtitle: "One-time setup <local>.",
+    });
+    assert.match(htmlLoadingMsg, /id="loading-message" style="display:flex"/);
+    assert.ok(
+      htmlLoadingMsg.includes(
+        `id="loading-title">Compiling &lt;DuckDB&gt; &amp; &quot;Wasm&quot;…</div>`
+      ),
+      "initialLoadingTitle must be HTML-escaped"
+    );
+    assert.ok(
+      htmlLoadingMsg.includes(
+        `id="loading-subtitle">One-time setup &lt;local&gt;.</div>`
+      ),
+      "initialLoadingSubtitle must be HTML-escaped"
+    );
 
     const htmlCustom = webMods.renderViewerDocumentHtml({
       filePath: "vfs://data.parquet",
@@ -600,6 +629,7 @@ describe("web extension foundation", () => {
 
     assert.equal(win.document.getElementById("ask-ai-btn").style.display, "none");
     assert.equal(win.document.getElementById("loading").style.display, "none");
+    assert.equal(win.document.getElementById("loading-message").style.display, "none");
     assert.match(win.document.getElementById("table-list").textContent, /users/);
     assert.match(win.document.getElementById("data-grid").textContent, /Alice/);
 

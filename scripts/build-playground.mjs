@@ -269,6 +269,9 @@ async function build() {
     modKey: "Ctrl",
     preScripts: ["./playground.js"],
     initialLoading: true,
+    initialLoadingTitle: "Compiling DuckDB-Wasm…",
+    initialLoadingSubtitle:
+      "One-time browser setup — runs 100% locally. Subsequent queries and visits are cached and instant.",
     title: "DripView Playground — DuckDB-Wasm Data Viewer",
     headExtra,
     bodyPrefix: renderPlaygroundHeader(

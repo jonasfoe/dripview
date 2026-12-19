@@ -10,6 +10,8 @@ export interface ViewerHtmlOptions {
   preScripts?: readonly string[];
   bodyDataAttrs?: Readonly<Record<string, string>>;
   initialLoading?: boolean;
+  initialLoadingTitle?: string;
+  initialLoadingSubtitle?: string;
   title?: string;
   headExtra?: string;
   bodyPrefix?: string;
@@ -29,6 +31,10 @@ export function renderViewerDocumentHtml(opts: ViewerHtmlOptions): string {
     .map((src) => `  <script nonce="${opts.nonce}" src="${src}"></script>`)
     .join("\n");
   const preScriptsBlock = preScriptTags ? `${preScriptTags}\n` : "";
+  const hasInitialLoadingMessage = Boolean(
+    opts.initialLoading &&
+      (opts.initialLoadingTitle || opts.initialLoadingSubtitle)
+  );
 
   return /*html*/ `<!DOCTYPE html>
 <html lang="en">
@@ -265,6 +271,10 @@ ${bodyPrefixBlock}  <div class="app">
   <div class="loading-overlay" id="loading" style="display:${opts.initialLoading ? "flex" : "none"}">
     <div class="loading-card">
       <div class="spinner"></div>
+      <div class="loading-message" id="loading-message" style="display:${hasInitialLoadingMessage ? "flex" : "none"}">
+        <div class="loading-title" id="loading-title">${esc(opts.initialLoadingTitle ?? "")}</div>
+        <div class="loading-subtitle" id="loading-subtitle">${esc(opts.initialLoadingSubtitle ?? "")}</div>
+      </div>
       <button type="button" class="btn btn-secondary btn-sm" id="cancel-query-btn" style="display:none">Cancel</button>
     </div>
   </div>

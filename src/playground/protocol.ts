@@ -68,4 +68,5 @@ export type WorkerToPlaygroundMessage =
   | { kind: "writeClipboard"; text: string }
   | { kind: "saveHistory"; history: string[] }
   | { kind: "notify"; level: "info" | "warn" | "error"; message: string }
-  | { kind: "fileOpened"; fileName: string };
+  | { kind: "fileOpened"; fileName: string }
+  | { kind: "wasmReady" };

@@ -37,10 +37,15 @@ function post(
 
 function getSharedDb(): Promise<duckdb.DuckDBBindings> {
   if (!sharedDbPromise) {
-    sharedDbPromise = instantiateWasmFromUrl(wasmUrl).catch((err) => {
-      sharedDbPromise = null;
-      throw err;
-    });
+    sharedDbPromise = instantiateWasmFromUrl(wasmUrl)
+      .then((db) => {
+        post({ kind: "wasmReady" });
+        return db;
+      })
+      .catch((err) => {
+        sharedDbPromise = null;
+        throw err;
+      });
   }
   return sharedDbPromise;
 }

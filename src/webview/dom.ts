@@ -277,6 +277,10 @@ export function createUiChrome(
     els.cancelQueryBtn.disabled = false;
     els.cancelQueryBtn.textContent = "Cancel";
     els.loading.style.display = "none";
+    const loadingMsg = document.getElementById("loading-message");
+    if (loadingMsg) {
+      loadingMsg.style.display = "none";
+    }
   }
 
   function setViewControlsVisible(visible: boolean): void {

@@ -419,6 +419,18 @@ export function initPlayground(opts: PlaygroundBootOptions = {}): {
       case "fileOpened":
         updateActiveFileLabels(data.fileName);
         break;
+      case "wasmReady": {
+        const loadingMsg = document.getElementById("loading-message");
+        if (loadingMsg && loadingMsg.style.display !== "none") {
+          const titleEl = document.getElementById("loading-title");
+          const subtitleEl = document.getElementById("loading-subtitle");
+          if (titleEl) titleEl.textContent = "Loading dataset…";
+          if (subtitleEl) {
+            subtitleEl.textContent = "DuckDB-Wasm ready — opening file…";
+          }
+        }
+        break;
+      }
     }
   });
 

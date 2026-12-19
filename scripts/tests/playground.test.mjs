@@ -80,6 +80,9 @@ describe("DripView Web Playground build & isolation", () => {
     assert.match(html, /playground-url-modal/);
     assert.match(html, /playground-sample-select/);
     assert.match(html, /playground-drop-overlay/);
+    assert.match(html, /id="loading-message" style="display:flex"/);
+    assert.match(html, /Compiling DuckDB-Wasm…/);
+    assert.match(html, /One-time browser setup/);
 
     const ignore = readFileSync(join(REPO_ROOT, ".vscodeignore"), "utf8");
     assert.match(ignore, /^dist\/playground\/\*\*$/m);
@@ -255,6 +258,10 @@ describe("DripView Web Playground DOM & bridge", () => {
       <button id="playground-theme-btn"></button>
       <div id="playground-drop-overlay"></div>
       <div id="playground-toast"></div>
+      <div id="loading-message" style="display:flex">
+        <div id="loading-title">Compiling DuckDB-Wasm…</div>
+        <div id="loading-subtitle">One-time browser setup…</div>
+      </div>
       <div class="sidebar-footer"><span class="db-name"></span></div>
     </body></html>`);
 
@@ -325,6 +332,19 @@ describe("DripView Web Playground DOM & bridge", () => {
       assert.equal(toast.textContent, "Saved locally");
       assert.equal(toast.classList.contains("visible"), true);
 
+      // wasmReady transitions initial boot message
+      for (const cb of listeners) {
+        cb({ data: { kind: "wasmReady" } });
+      }
+      assert.equal(
+        win.document.getElementById("loading-title").textContent,
+        "Loading dataset…"
+      );
+      assert.equal(
+        win.document.getElementById("loading-subtitle").textContent,
+        "DuckDB-Wasm ready — opening file…"
+      );
+
       // Forward uiMessage to bridge subscriber
       const received = [];
       bridge.onMessage((msg) => received.push(msg));
@@ -363,6 +383,10 @@ describe("DripView Web Playground DOM & bridge", () => {
         </optgroup>
       </select>
       <div id="playground-toast"></div>
+      <div id="loading-message" style="display:flex">
+        <div id="loading-title">Compiling DuckDB-Wasm…</div>
+        <div id="loading-subtitle">One-time browser setup…</div>
+      </div>
       <div class="sidebar-footer"><span class="db-name"></span></div>
     </body></html>`);
 

@@ -250,6 +250,9 @@ class DripViewWebEditorProvider
       csp: `default-src 'none'; style-src ${wv.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}';`,
       modKey,
       initialLoading: true,
+      initialLoadingTitle: "Compiling DuckDB-Wasm…",
+      initialLoadingSubtitle:
+        "One-time WebAssembly setup in your browser — subsequent files open instantly.",
     });
 
     // Prefetch file bytes & initialize shared DuckDB-Wasm concurrently with webview boot.

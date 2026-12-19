@@ -31,6 +31,7 @@
     "xlsx",
     "excel",
     "parquet",
+    "geoparquet",
     "vortex",
     "tsv",
     "arrow",
@@ -93,6 +94,9 @@
         "selector": [
           {
             "filenamePattern": "*.parquet"
+          },
+          {
+            "filenamePattern": "*.geoparquet"
           },
           {
             "filenamePattern": "*.vortex"
@@ -339,17 +343,17 @@
       "explorer/context": [
         {
           "command": "dripview.openFile",
-          "when": "resourceExtname == .db || resourceExtname == .duckdb || resourceExtname == .ddb || resourceExtname == .sqlite || resourceExtname == .sqlite3 || resourceExtname == .xlsx || resourceExtname == .csv || resourceExtname == .tsv || resourceExtname == .parquet || resourceExtname == .vortex || resourceExtname == .arrow || resourceExtname == .arrows || resourceExtname == .ipc || resourceExtname == .feather || resourceExtname == .json || resourceExtname == .jsonl || resourceExtname == .ndjson || resourceExtname == .mzpeak || resourceExtname == .tacozip || resourceExtname == .zip || resourceFilename =~ /\\.(csv|tsv|json|jsonl|ndjson)\\.(gz|zst)$/i",
+          "when": "resourceExtname == .db || resourceExtname == .duckdb || resourceExtname == .ddb || resourceExtname == .sqlite || resourceExtname == .sqlite3 || resourceExtname == .xlsx || resourceExtname == .csv || resourceExtname == .tsv || resourceExtname == .parquet || resourceExtname == .geoparquet || resourceExtname == .vortex || resourceExtname == .arrow || resourceExtname == .arrows || resourceExtname == .ipc || resourceExtname == .feather || resourceExtname == .json || resourceExtname == .jsonl || resourceExtname == .ndjson || resourceExtname == .mzpeak || resourceExtname == .tacozip || resourceExtname == .zip || resourceFilename =~ /\\.(csv|tsv|json|jsonl|ndjson)\\.(gz|zst)$/i",
           "group": "navigation"
         },
         {
           "command": "dripview.diffWithGitHead",
-          "when": "resourceExtname == .db || resourceExtname == .duckdb || resourceExtname == .ddb || resourceExtname == .sqlite || resourceExtname == .sqlite3 || resourceExtname == .xlsx || resourceExtname == .csv || resourceExtname == .tsv || resourceExtname == .parquet || resourceExtname == .vortex || resourceExtname == .arrow || resourceExtname == .arrows || resourceExtname == .ipc || resourceExtname == .feather || resourceExtname == .json || resourceExtname == .jsonl || resourceExtname == .ndjson || resourceExtname == .mzpeak || resourceExtname == .tacozip || resourceExtname == .zip || resourceFilename =~ /\\.(csv|tsv|json|jsonl|ndjson)\\.(gz|zst)$/i",
+          "when": "resourceExtname == .db || resourceExtname == .duckdb || resourceExtname == .ddb || resourceExtname == .sqlite || resourceExtname == .sqlite3 || resourceExtname == .xlsx || resourceExtname == .csv || resourceExtname == .tsv || resourceExtname == .parquet || resourceExtname == .geoparquet || resourceExtname == .vortex || resourceExtname == .arrow || resourceExtname == .arrows || resourceExtname == .ipc || resourceExtname == .feather || resourceExtname == .json || resourceExtname == .jsonl || resourceExtname == .ndjson || resourceExtname == .mzpeak || resourceExtname == .tacozip || resourceExtname == .zip || resourceFilename =~ /\\.(csv|tsv|json|jsonl|ndjson)\\.(gz|zst)$/i",
           "group": "navigation@2"
         },
         {
           "command": "dripview.diffWithGitRevision",
-          "when": "resourceExtname == .db || resourceExtname == .duckdb || resourceExtname == .ddb || resourceExtname == .sqlite || resourceExtname == .sqlite3 || resourceExtname == .xlsx || resourceExtname == .csv || resourceExtname == .tsv || resourceExtname == .parquet || resourceExtname == .vortex || resourceExtname == .arrow || resourceExtname == .arrows || resourceExtname == .ipc || resourceExtname == .feather || resourceExtname == .json || resourceExtname == .jsonl || resourceExtname == .ndjson || resourceExtname == .mzpeak || resourceExtname == .tacozip || resourceExtname == .zip || resourceFilename =~ /\\.(csv|tsv|json|jsonl|ndjson)\\.(gz|zst)$/i",
+          "when": "resourceExtname == .db || resourceExtname == .duckdb || resourceExtname == .ddb || resourceExtname == .sqlite || resourceExtname == .sqlite3 || resourceExtname == .xlsx || resourceExtname == .csv || resourceExtname == .tsv || resourceExtname == .parquet || resourceExtname == .geoparquet || resourceExtname == .vortex || resourceExtname == .arrow || resourceExtname == .arrows || resourceExtname == .ipc || resourceExtname == .feather || resourceExtname == .json || resourceExtname == .jsonl || resourceExtname == .ndjson || resourceExtname == .mzpeak || resourceExtname == .tacozip || resourceExtname == .zip || resourceFilename =~ /\\.(csv|tsv|json|jsonl|ndjson)\\.(gz|zst)$/i",
           "group": "navigation@3"
         },
         {
@@ -361,12 +365,12 @@
       "scm/resourceState/context": [
         {
           "command": "dripview.diffWithGitHead",
-          "when": "scmProvider == git && (resourceExtname == .db || resourceExtname == .duckdb || resourceExtname == .ddb || resourceExtname == .sqlite || resourceExtname == .sqlite3 || resourceExtname == .xlsx || resourceExtname == .csv || resourceExtname == .tsv || resourceExtname == .parquet || resourceExtname == .vortex || resourceExtname == .arrow || resourceExtname == .arrows || resourceExtname == .ipc || resourceExtname == .feather || resourceExtname == .json || resourceExtname == .jsonl || resourceExtname == .ndjson || resourceExtname == .mzpeak || resourceExtname == .tacozip || resourceExtname == .zip || resourceFilename =~ /\\.(csv|tsv|json|jsonl|ndjson)\\.(gz|zst)$/i)",
+          "when": "scmProvider == git && (resourceExtname == .db || resourceExtname == .duckdb || resourceExtname == .ddb || resourceExtname == .sqlite || resourceExtname == .sqlite3 || resourceExtname == .xlsx || resourceExtname == .csv || resourceExtname == .tsv || resourceExtname == .parquet || resourceExtname == .geoparquet || resourceExtname == .vortex || resourceExtname == .arrow || resourceExtname == .arrows || resourceExtname == .ipc || resourceExtname == .feather || resourceExtname == .json || resourceExtname == .jsonl || resourceExtname == .ndjson || resourceExtname == .mzpeak || resourceExtname == .tacozip || resourceExtname == .zip || resourceFilename =~ /\\.(csv|tsv|json|jsonl|ndjson)\\.(gz|zst)$/i)",
           "group": "navigation"
         },
         {
           "command": "dripview.diffWithGitRevision",
-          "when": "scmProvider == git && (resourceExtname == .db || resourceExtname == .duckdb || resourceExtname == .ddb || resourceExtname == .sqlite || resourceExtname == .sqlite3 || resourceExtname == .xlsx || resourceExtname == .csv || resourceExtname == .tsv || resourceExtname == .parquet || resourceExtname == .vortex || resourceExtname == .arrow || resourceExtname == .arrows || resourceExtname == .ipc || resourceExtname == .feather || resourceExtname == .json || resourceExtname == .jsonl || resourceExtname == .ndjson || resourceExtname == .mzpeak || resourceExtname == .tacozip || resourceExtname == .zip || resourceFilename =~ /\\.(csv|tsv|json|jsonl|ndjson)\\.(gz|zst)$/i)",
+          "when": "scmProvider == git && (resourceExtname == .db || resourceExtname == .duckdb || resourceExtname == .ddb || resourceExtname == .sqlite || resourceExtname == .sqlite3 || resourceExtname == .xlsx || resourceExtname == .csv || resourceExtname == .tsv || resourceExtname == .parquet || resourceExtname == .geoparquet || resourceExtname == .vortex || resourceExtname == .arrow || resourceExtname == .arrows || resourceExtname == .ipc || resourceExtname == .feather || resourceExtname == .json || resourceExtname == .jsonl || resourceExtname == .ndjson || resourceExtname == .mzpeak || resourceExtname == .tacozip || resourceExtname == .zip || resourceFilename =~ /\\.(csv|tsv|json|jsonl|ndjson)\\.(gz|zst)$/i)",
           "group": "navigation@2"
         }
       ],

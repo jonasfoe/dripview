@@ -2471,4 +2471,190 @@ describe("DripView pure unit tests", () => {
       []
     );
   });
+
+  it("decodes ISO/OGC WKB and EWKB to WKT and registers .geoparquet", () => {
+    const {
+      formatWkbAsWkt,
+      getColumnTypeFamily,
+      formats,
+      isShardedParquetSet,
+      ai,
+    } = env.exports;
+
+    const hexToBytes = (hex) => Buffer.from(hex, "hex");
+    const makePoint = (coords, { le = true, typeCode = 1, srid } = {}) => {
+      const hasSrid = srid !== undefined;
+      const buf = Buffer.alloc(1 + 4 + (hasSrid ? 4 : 0) + coords.length * 8);
+      let off = 0;
+      buf.writeUInt8(le ? 1 : 0, off);
+      off += 1;
+      if (le) buf.writeUInt32LE(typeCode, off);
+      else buf.writeUInt32BE(typeCode, off);
+      off += 4;
+      if (hasSrid) {
+        if (le) buf.writeUInt32LE(srid, off);
+        else buf.writeUInt32BE(srid, off);
+        off += 4;
+      }
+      for (const c of coords) {
+        if (le) buf.writeDoubleLE(c, off);
+        else buf.writeDoubleBE(c, off);
+        off += 8;
+      }
+      return buf;
+    };
+
+    // LE & BE 2D Point (including -0 normalization)
+    assert.equal(formatWkbAsWkt(makePoint([-0, 2.5], { le: true })), "POINT (0 2.5)");
+    assert.equal(formatWkbAsWkt(makePoint([1, -2], { le: false })), "POINT (1 -2)");
+
+    // ISO Z / M / ZM and EMPTY
+    assert.equal(formatWkbAsWkt(makePoint([1, 2, 3], { typeCode: 1001 })), "POINT Z (1 2 3)");
+    assert.equal(formatWkbAsWkt(makePoint([1, 2, 4], { typeCode: 2001 })), "POINT M (1 2 4)");
+    assert.equal(formatWkbAsWkt(makePoint([1, 2, 3, 4], { typeCode: 3001 })), "POINT ZM (1 2 3 4)");
+    assert.equal(formatWkbAsWkt(makePoint([NaN, NaN], { typeCode: 1 })), "POINT EMPTY");
+    assert.equal(formatWkbAsWkt(makePoint([NaN, NaN, NaN], { typeCode: 1001 })), "POINT Z EMPTY");
+
+    // PostGIS EWKB flags + SRID
+    assert.equal(
+      formatWkbAsWkt(makePoint([10, 20, 30], { typeCode: 0x80000001 })),
+      "POINT Z (10 20 30)"
+    );
+    assert.equal(
+      formatWkbAsWkt(makePoint([10, 20, 40], { typeCode: 0x40000001 })),
+      "POINT M (10 20 40)"
+    );
+    assert.equal(
+      formatWkbAsWkt(makePoint([10, 20, 30, 40], { typeCode: 0xe0000001, srid: 4326 })),
+      "POINT ZM (10 20 30 40)"
+    );
+
+    // LineString, Polygon w/ hole, MultiPoint (incl EMPTY), MultiLineString, MultiPolygon, GeometryCollection
+    const makeLine = (pts) => {
+      const buf = Buffer.alloc(1 + 4 + 4 + pts.length * 16);
+      buf.writeUInt8(1, 0);
+      buf.writeUInt32LE(2, 1);
+      buf.writeUInt32LE(pts.length, 5);
+      let off = 9;
+      for (const [x, y] of pts) {
+        buf.writeDoubleLE(x, off);
+        buf.writeDoubleLE(y, off + 8);
+        off += 16;
+      }
+      return buf;
+    };
+    assert.equal(
+      formatWkbAsWkt(makeLine([[0, 0], [1, 1], [2, 0]])),
+      "LINESTRING (0 0, 1 1, 2 0)"
+    );
+    assert.equal(formatWkbAsWkt(makeLine([])), "LINESTRING EMPTY");
+
+    const makePoly = (rings) => {
+      const ringSize = rings.reduce((sum, r) => sum + 4 + r.length * 16, 0);
+      const buf = Buffer.alloc(1 + 4 + 4 + ringSize);
+      buf.writeUInt8(1, 0);
+      buf.writeUInt32LE(3, 1);
+      buf.writeUInt32LE(rings.length, 5);
+      let off = 9;
+      for (const ring of rings) {
+        buf.writeUInt32LE(ring.length, off);
+        off += 4;
+        for (const [x, y] of ring) {
+          buf.writeDoubleLE(x, off);
+          buf.writeDoubleLE(y, off + 8);
+          off += 16;
+        }
+      }
+      return buf;
+    };
+    assert.equal(
+      formatWkbAsWkt(
+        makePoly([
+          [[0, 0], [4, 0], [4, 4], [0, 4], [0, 0]],
+          [[1, 1], [2, 1], [2, 2], [1, 2], [1, 1]],
+        ])
+      ),
+      "POLYGON ((0 0, 4 0, 4 4, 0 4, 0 0), (1 1, 2 1, 2 2, 1 2, 1 1))"
+    );
+    assert.equal(formatWkbAsWkt(makePoly([])), "POLYGON EMPTY");
+
+    const makeContainer = (typeCode, children) => {
+      const header = Buffer.alloc(9);
+      header.writeUInt8(1, 0);
+      header.writeUInt32LE(typeCode, 1);
+      header.writeUInt32LE(children.length, 5);
+      return Buffer.concat([header, ...children]);
+    };
+    assert.equal(
+      formatWkbAsWkt(
+        makeContainer(4, [makePoint([NaN, NaN]), makePoint([1, 2])])
+      ),
+      "MULTIPOINT (EMPTY, 1 2)"
+    );
+    assert.equal(
+      formatWkbAsWkt(
+        makeContainer(5, [
+          makeLine([[0, 0], [1, 1]]),
+          makeLine([[2, 2], [3, 3]]),
+        ])
+      ),
+      "MULTILINESTRING ((0 0, 1 1), (2 2, 3 3))"
+    );
+    assert.equal(
+      formatWkbAsWkt(
+        makeContainer(6, [
+          makePoly([[[0, 0], [1, 0], [1, 1], [0, 0]]]),
+          makePoly([[[2, 2], [3, 2], [3, 3], [2, 2]]]),
+        ])
+      ),
+      "MULTIPOLYGON (((0 0, 1 0, 1 1, 0 0)), ((2 2, 3 2, 3 3, 2 2)))"
+    );
+    assert.equal(
+      formatWkbAsWkt(
+        makeContainer(7, [
+          makePoint([1, 2]),
+          makeLine([[0, 0], [1, 1]]),
+          makePoly([]),
+        ])
+      ),
+      "GEOMETRYCOLLECTION (POINT (1 2), LINESTRING (0 0, 1 1), POLYGON EMPTY)"
+    );
+
+    // Truncation budget
+    const longLine = makeLine(Array.from({ length: 50 }, (_, i) => [i, i * 2]));
+    const truncated = formatWkbAsWkt(longLine, { maxChars: 30 });
+    assert.ok(truncated && truncated.includes("… (") && truncated.endsWith("bytes WKB)"));
+    assert.ok(truncated.startsWith("LINESTRING (0 0, 1 2"));
+
+    // Malformed / truncated / invalid inputs return null
+    assert.equal(formatWkbAsWkt(new Uint8Array([1, 1, 0])), null);
+    assert.equal(formatWkbAsWkt(new Uint8Array([2, 1, 0, 0, 0, 0])), null);
+    assert.equal(formatWkbAsWkt(hexToBytes("010100000000000000")), null);
+    assert.equal(formatWkbAsWkt(hexToBytes("016300000000000000")), null);
+
+    // Excessive recursion depth returns null
+    let nested = makePoint([1, 2]);
+    for (let i = 0; i < 18; i++) {
+      nested = makeContainer(7, [nested]);
+    }
+    assert.equal(formatWkbAsWkt(nested), null);
+
+    // Type family classification & .geoparquet registration
+    assert.equal(getColumnTypeFamily("GEOMETRY"), "complex");
+    assert.equal(getColumnTypeFamily("GEOMETRY('OGC:CRS84')"), "complex");
+    assert.equal(getColumnTypeFamily("GEOGRAPHY"), "complex");
+    assert.equal(
+      ai.resolveCustomEditorViewType({
+        scheme: "file",
+        fsPath: "/tmp/cities.geoparquet",
+      }),
+      "dripview.dataViewer"
+    );
+    assert.equal(formats.findSingleFileFormatSpec("cities.geoparquet")?.id, "parquet");
+    assert.equal(formats.stripDataExtension("cities.geoparquet"), "cities");
+    assert.equal(
+      isShardedParquetSet(["part-0.geoparquet", "part-1.geoparquet"]),
+      true
+    );
+  });
 });

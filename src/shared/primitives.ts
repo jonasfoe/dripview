@@ -36,7 +36,7 @@ export function isNumericColumnType(type: string): boolean {
 export type ColumnTypeFamily = "number" | "bool" | "date" | "complex" | "text";
 
 const COMPLEX_TYPE_RE =
-  /\b(?:STRUCT|LIST|MAP|JSON|UNION|ARRAY|VARIANT)\b|\[\s*\d*\s*\]/i;
+  /\b(?:STRUCT|LIST|MAP|JSON|UNION|ARRAY|VARIANT|GEOMETRY|GEOGRAPHY)\b|\[\s*\d*\s*\]/i;
 const BOOL_TYPE_RE = /^\s*(?:BOOL|BOOLEAN)\b/i;
 const DATE_TYPE_RE = /\b(?:DATE|TIME|TIMESTAMP|TIMESTAMPTZ|INTERVAL)\b/i;
 

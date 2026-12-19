@@ -16,6 +16,7 @@ const DATA_VIEWER_SUFFIXES = [
   ".ndjson.zst",
   ".json.zst",
   ".parquet",
+  ".geoparquet",
   ".vortex",
   ".duckdb",
   ".ddb",

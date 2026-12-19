@@ -36,6 +36,7 @@ const DATA_EXT_SUFFIXES = [
   ".ndjson.zst",
   ".json.zst",
   ".parquet",
+  ".geoparquet",
   ".vortex",
   ".arrow",
   ".arrows",
@@ -50,7 +51,7 @@ const DATA_EXT_SUFFIXES = [
 ];
 
 const WORKSPACE_DATA_GLOB =
-  "**/*.{duckdb,ddb,sqlite,sqlite3,db,parquet,vortex,csv,tsv,xlsx,arrow,arrows,ipc,feather,json,jsonl,ndjson,csv.gz,tsv.gz,jsonl.gz,ndjson.gz,json.gz,csv.zst,tsv.zst,jsonl.zst,ndjson.zst,json.zst}";
+  "**/*.{duckdb,ddb,sqlite,sqlite3,db,parquet,geoparquet,vortex,csv,tsv,xlsx,arrow,arrows,ipc,feather,json,jsonl,ndjson,csv.gz,tsv.gz,jsonl.gz,ndjson.gz,json.gz,csv.zst,tsv.zst,jsonl.zst,ndjson.zst,json.zst}";
 const WORKSPACE_EXCLUDE_GLOB =
   "**/{node_modules,.git,target,dist,out,.venv,__pycache__}/**";
 

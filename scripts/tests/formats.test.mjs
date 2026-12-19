@@ -1178,4 +1178,99 @@ describe("DripView format engines and DuckDBProvider", () => {
       emptyProvider.dispose();
     }
   });
+
+  it("opens .geoparquet and Parquet 2.11+ V2 spatial files and renders readable WKT", async () => {
+    const { DuckDBProvider } = env.exports;
+    const gpV1Path = join(env.workDir, "geo_v1.geoparquet");
+    const gpV2Path = join(env.workDir, "geo_v2.parquet");
+    const escV1 = gpV1Path.replace(/'/g, "''");
+    const escV2 = gpV2Path.replace(/'/g, "''");
+
+    const inst = await DuckDBInstance.create();
+    const conn = await inst.connect();
+    try {
+      const geoSql = `
+        SELECT
+          1 AS id,
+          'POINT (1 2)'::GEOMETRY AS geom_pt,
+          'POINT Z (1 2 3)'::GEOMETRY AS geom_ptz,
+          'POINT EMPTY'::GEOMETRY AS geom_empty,
+          'LINESTRING (0 0, 1 1, 2 0)'::GEOMETRY AS geom_ls,
+          'POLYGON ((0 0, 1 0, 1 1, 0 1, 0 0))'::GEOMETRY AS geom_poly,
+          'MULTIPOINT ((0 0), (1 1))'::GEOMETRY AS geom_mp,
+          'GEOMETRYCOLLECTION (POINT (1 2), LINESTRING (0 0, 1 1))'::GEOMETRY AS geom_gc
+        UNION ALL
+        SELECT
+          2 AS id,
+          NULL::GEOMETRY,
+          NULL::GEOMETRY,
+          NULL::GEOMETRY,
+          NULL::GEOMETRY,
+          NULL::GEOMETRY,
+          NULL::GEOMETRY,
+          NULL::GEOMETRY
+      `;
+      await conn.run(
+        `COPY (${geoSql}) TO '${escV1}' (FORMAT PARQUET, GEOPARQUET_VERSION 'V1')`
+      );
+      await conn.run(
+        `COPY (${geoSql}) TO '${escV2}' (FORMAT PARQUET, GEOPARQUET_VERSION 'V2')`
+      );
+    } finally {
+      conn.disconnectSync();
+      inst.closeSync();
+    }
+
+    for (const filePath of [gpV1Path, gpV2Path]) {
+      const provider = new DuckDBProvider(filePath);
+      try {
+        await provider.connect();
+        const schema = await provider.getSchema({ lazyCounts: true });
+        assert.equal(schema.tables.length, 1);
+        assert.equal(schema.tables[0].rowCount, 2);
+        assert.equal(Boolean(schema.tables[0].rowCountEstimated), false);
+
+        const page = await provider.getTableData("data", 0, "id", "ASC");
+        assert.equal(page.totalRows, 2);
+        assert.equal(page.rows[0][1], "POINT (1 2)");
+        assert.equal(page.rows[0][2], "POINT Z (1 2 3)");
+        assert.equal(page.rows[0][3], "POINT EMPTY");
+        assert.equal(page.rows[0][4], "LINESTRING (0 0, 1 1, 2 0)");
+        assert.equal(
+          page.rows[0][5],
+          "POLYGON ((0 0, 1 0, 1 1, 0 1, 0 0))"
+        );
+        assert.equal(page.rows[0][6], "MULTIPOINT (0 0, 1 1)");
+        assert.equal(
+          page.rows[0][7],
+          "GEOMETRYCOLLECTION (POINT (1 2), LINESTRING (0 0, 1 1))"
+        );
+        assert.equal(page.rows[1][1], null);
+
+        // Nested LIST<GEOMETRY> and STRUCT(g GEOMETRY)
+        const nested = await provider.runQuery(
+          "SELECT [geom_pt, geom_ls] AS g_list, { g: geom_pt, label: 'ok' } AS g_struct FROM data WHERE id = 1"
+        );
+        assert.ok(String(nested.rows[0][0]).includes("POINT (1 2)"));
+        assert.ok(String(nested.rows[0][0]).includes("LINESTRING (0 0, 1 1, 2 0)"));
+        assert.ok(String(nested.rows[0][1]).includes("POINT (1 2)"));
+
+        // Filter on GEOMETRY using WKT string literal
+        const filtered = await provider.getTableData(
+          "data",
+          0,
+          "id",
+          "ASC",
+          undefined,
+          100,
+          undefined,
+          [{ id: "f1", column: "geom_pt", op: "eq", value: "POINT (1 2)", columnType: "GEOMETRY" }]
+        );
+        assert.equal(filtered.rows.length, 1);
+        assert.equal(filtered.rows[0][0], 1);
+      } finally {
+        provider.dispose();
+      }
+    }
+  });
 });

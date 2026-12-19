@@ -49,7 +49,7 @@ Forked from [caioricciuti/vs-duckdb-viewer](https://github.com/caioricciuti/vs-d
 
 ## Features
 
-- **Broad format support** — Open Parquet, Vortex, Arrow/Feather, DuckDB, SQLite, Excel (`.xlsx`), `.mzpeak`/`.tacozip` containers (plus opt-in `.zip`), and plain or `.gz`/`.zst` CSV, TSV, and JSON/JSONL.
+- **Broad format support** — Open Parquet/GeoParquet, Vortex, Arrow/Feather, DuckDB, SQLite, Excel (`.xlsx`), `.mzpeak`/`.tacozip` containers (plus opt-in `.zip`), and plain or `.gz`/`.zst` CSV, TSV, and JSON/JSONL.
 - **Folder datasets** — Right-click any folder (**DripView: Open Folder as Dataset**) to inspect Delta Lake, Iceberg (with snapshot switching), Lance, Hive-partitioned/sharded Parquet, and multi-file QPX directories.
 - **Plain-text friendly** — Binary and compressed formats open automatically; plain CSV, TSV, and JSON stay in your text editor with DripView available via **Open With…**.
 - **Fast & non-blocking** — Shares a single DuckDB engine across tabs, opens deep-links in native preview tabs, and idle-closes DB handles so open tabs never lock files.

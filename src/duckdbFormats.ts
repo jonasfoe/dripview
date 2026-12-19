@@ -18,7 +18,7 @@ export interface SingleFileFormatSpec {
 export const SINGLE_FILE_FORMAT_SPECS: readonly SingleFileFormatSpec[] = [
   {
     id: "parquet",
-    extensions: [".parquet"],
+    extensions: [".parquet", ".geoparquet"],
     readerFn: "read_parquet",
     rowCountStrategy: "parquet-metadata",
     zipContainerSupported: true,
@@ -180,7 +180,7 @@ export function buildZipfsMemberUri(
 
 function zipMemberSortGroup(memberPath: string): number {
   const ext = getLogicalExtension(memberPath);
-  if (ext === ".parquet") return 0;
+  if (ext === ".parquet" || ext === ".geoparquet") return 0;
   if (ext === ".json") return 2;
   return 1;
 }

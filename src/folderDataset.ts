@@ -191,6 +191,19 @@ function pickLatestIcebergMetadataFile(metadataDir: string): string | null {
   return candidates[0].name;
 }
 
+function isParquetFileName(name: string): boolean {
+  const lower = name.toLowerCase();
+  return lower.endsWith(".parquet") || lower.endsWith(".geoparquet");
+}
+
+function stripParquetExt(name: string): string {
+  const lower = name.toLowerCase();
+  if (lower.endsWith(".geoparquet")) {
+    return name.slice(0, -".geoparquet".length);
+  }
+  return name.slice(0, -".parquet".length);
+}
+
 function collectParquetFilesBounded(
   rootDir: string,
   budget: { remaining: number },
@@ -211,7 +224,7 @@ function collectParquetFilesBounded(
     if (isDirectoryEntry(rootDir, entry)) {
       if (entry.name.startsWith(".") || entry.name.startsWith("_")) continue;
       out.push(...collectParquetFilesBounded(fullPath, budget, depth + 1));
-    } else if (entry.name.toLowerCase().endsWith(".parquet")) {
+    } else if (isParquetFileName(entry.name)) {
       if (statFileSize(fullPath) !== null) {
         budget.remaining--;
         out.push(fullPath);
@@ -225,10 +238,10 @@ export function isShardedParquetSet(fileNames: readonly string[]): boolean {
   if (fileNames.length < 2) return false;
   const stems: string[] = [];
   for (const name of fileNames) {
-    if (!name.toLowerCase().endsWith(".parquet")) {
+    if (!isParquetFileName(name)) {
       return false;
     }
-    stems.push(name.slice(0, -".parquet".length));
+    stems.push(stripParquetExt(name));
   }
 
   const allPartOrNumeric = stems.every(
@@ -448,8 +461,11 @@ export function detectFolderDataset(
       if (budget.remaining <= 0) break;
     }
     if (parquetFiles.length > 0) {
+      const allGeoParquet = parquetFiles.every((f) =>
+        f.toLowerCase().endsWith(".geoparquet")
+      );
       const globPattern = path
-        .join(dirPath, "**", "*.parquet")
+        .join(dirPath, "**", allGeoParquet ? "*.geoparquet" : "*.parquet")
         .replace(/\\/g, "/");
       return {
         kind: "hive-parquet",

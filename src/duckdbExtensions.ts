@@ -120,6 +120,7 @@ export function resolveDuckDBRemoteTlsConfig(
 export type DuckDBExtensionName =
   | "nanoarrow"
   | "vortex"
+  | "spatial"
   | "sqlite"
   | "excel"
   | "zipfs"
@@ -142,6 +143,11 @@ const EXTENSION_SPECS: Record<
     installSql: "INSTALL vortex",
     errorPrefix:
       "Failed to load DuckDB 'vortex' extension for Vortex (.vortex) files (first open requires internet access to download it; prebuilt binaries are available on Linux, Apple Silicon macOS, and Windows x64)",
+  },
+  spatial: {
+    installSql: "INSTALL spatial",
+    errorPrefix:
+      "Failed to load DuckDB 'spatial' extension for geospatial CRS definitions (first open requires internet access to download it)",
   },
   sqlite: {
     installSql: "INSTALL sqlite",
@@ -229,6 +235,41 @@ export async function ensureDuckDBExtension(
   });
   inFlight.set(ext, loadPromise);
   await loadPromise;
+}
+
+export function isUnknownCrsError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return /unrecognized coordinate system|ignore_unknown_crs/i.test(msg);
+}
+
+/**
+ * Execute a Parquet/GeoParquet read operation and gracefully handle unknown CRS
+ * errors (e.g. `EPSG:4326`) by first attempting to load DuckDB's `spatial`
+ * extension, and falling back to `SET ignore_unknown_crs = true` if offline or
+ * still unrecognized.
+ */
+export async function runWithGeoCrsFallback<T>(
+  conn: DuckDBConnection,
+  loadedExtensions: Set<DuckDBExtensionName>,
+  fn: () => Promise<T>
+): Promise<T> {
+  try {
+    return await fn();
+  } catch (err) {
+    if (!isUnknownCrsError(err)) {
+      throw err;
+    }
+    try {
+      await ensureDuckDBExtension(conn, loadedExtensions, "spatial");
+      return await fn();
+    } catch (retryErr) {
+      if (!isUnknownCrsError(retryErr) && retryErr === err) {
+        throw retryErr;
+      }
+      await conn.run("SET ignore_unknown_crs = true");
+      return await fn();
+    }
+  }
 }
 
 const MYSQL_CLIENT_SSL = 0x0800;

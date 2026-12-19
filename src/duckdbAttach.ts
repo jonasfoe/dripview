@@ -6,6 +6,7 @@ import type { RemoteConnectionParams } from "./dataProvider";
 import {
   attachRemoteWithSecret,
   ensureDuckDBExtension,
+  runWithGeoCrsFallback,
   type DuckDBExtensionName,
 } from "./duckdbExtensions";
 import {
@@ -160,9 +161,14 @@ export async function applyAttachedSource(
         : opts.isRemotePrimary
           ? `CREATE OR REPLACE VIEW memory.main.${quoteIdent(src.alias)}`
           : `CREATE OR REPLACE VIEW ${quoteIdent(src.alias)}`;
-      await conn.run(
-        `${targetView} AS SELECT * FROM ${readerFn(src.filePath)}('${escaped}')`
-      );
+      const createSql = `${targetView} AS SELECT * FROM ${readerFn(src.filePath)}('${escaped}')`;
+      if (spec?.id === "parquet") {
+        await runWithGeoCrsFallback(conn, opts.loadedExtensions, () =>
+          conn.run(createSql)
+        );
+      } else {
+        await conn.run(createSql);
+      }
       break;
     }
     case "xlsx": {
@@ -232,9 +238,15 @@ export async function applyAttachedSource(
         const escapedUri = escapeSqlLiteral(zipUri);
         const qView = `${qAlias}.${quoteIdent(tableName)}`;
         try {
-          await conn.run(
-            `CREATE OR REPLACE VIEW ${qView} AS SELECT * FROM ${readerFn(memberPath)}('${escapedUri}')`
-          );
+          const memberSpec = findSingleFileFormatSpec(memberPath);
+          const createSql = `CREATE OR REPLACE VIEW ${qView} AS SELECT * FROM ${readerFn(memberPath)}('${escapedUri}')`;
+          if (memberSpec?.id === "parquet") {
+            await runWithGeoCrsFallback(conn, opts.loadedExtensions, () =>
+              conn.run(createSql)
+            );
+          } else {
+            await conn.run(createSql);
+          }
           createdCount++;
         } catch (err: unknown) {
           lastErr = err;

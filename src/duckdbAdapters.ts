@@ -11,6 +11,7 @@ import {
 import {
   attachRemoteWithSecret,
   ensureDuckDBExtension,
+  runWithGeoCrsFallback,
   type DuckDBExtensionName,
 } from "./duckdbExtensions";
 import {
@@ -158,9 +159,14 @@ export class SingleFileAdapter implements DuckDBSourceAdapter {
       }
       const escaped = escapeSqlLiteral(this.filePath);
       const scope = this.isShared ? "TEMP VIEW" : "VIEW";
-      await connection.run(
-        `CREATE OR REPLACE ${scope} data AS SELECT * FROM ${readerFn(this.filePath)}('${escaped}')`
-      );
+      const createSql = `CREATE OR REPLACE ${scope} data AS SELECT * FROM ${readerFn(this.filePath)}('${escaped}')`;
+      if (spec?.id === "parquet") {
+        await runWithGeoCrsFallback(connection, ctx.loadedExtensions, () =>
+          connection.run(createSql)
+        );
+      } else {
+        await connection.run(createSql);
+      }
       if (spec?.rowCountStrategy === "parquet-metadata") {
         try {
           const metaReader = await connection.runAndReadAll(
@@ -382,12 +388,18 @@ export class ZipContainerAdapter implements DuckDBSourceAdapter {
         const zipUri = buildZipfsMemberUri(this.filePath, memberPath);
         const escapedUri = escapeSqlLiteral(zipUri);
         try {
-          await connection.run(
-            `CREATE OR REPLACE ${scope} ${quoteIdent(tableName)} AS SELECT * FROM ${readerFn(memberPath)}('${escapedUri}')`
-          );
+          const memberSpec = findSingleFileFormatSpec(memberPath);
+          const createSql = `CREATE OR REPLACE ${scope} ${quoteIdent(tableName)} AS SELECT * FROM ${readerFn(memberPath)}('${escapedUri}')`;
+          if (memberSpec?.id === "parquet") {
+            await runWithGeoCrsFallback(connection, ctx.loadedExtensions, () =>
+              connection.run(createSql)
+            );
+          } else {
+            await connection.run(createSql);
+          }
           this.orderedTables.push(tableName);
           createdCount++;
-          if (getLogicalExtension(memberPath) === ".parquet") {
+          if (memberSpec?.rowCountStrategy === "parquet-metadata") {
             parquetUris.push(zipUri);
             parquetMemberToTable.set(memberPath, tableName);
           } else {
@@ -659,8 +671,10 @@ export class FolderDatasetAdapter implements DuckDBSourceAdapter {
 
         case "hive-parquet": {
           const escapedGlob = escapeSqlLiteral(detected.globPattern);
-          await connection.run(
-            `CREATE OR REPLACE ${scope} data AS SELECT * FROM read_parquet('${escapedGlob}', hive_partitioning = true, union_by_name = true)`
+          await runWithGeoCrsFallback(connection, ctx.loadedExtensions, () =>
+            connection.run(
+              `CREATE OR REPLACE ${scope} data AS SELECT * FROM read_parquet('${escapedGlob}', hive_partitioning = true, union_by_name = true)`
+            )
           );
           this.orderedTables = ["data"];
           if (
@@ -692,8 +706,10 @@ export class FolderDatasetAdapter implements DuckDBSourceAdapter {
           const fileList = detected.parquetFiles
             .map((f) => `'${escapeSqlLiteral(f)}'`)
             .join(", ");
-          await connection.run(
-            `CREATE OR REPLACE ${scope} data AS SELECT * FROM read_parquet([${fileList}], union_by_name = true)`
+          await runWithGeoCrsFallback(connection, ctx.loadedExtensions, () =>
+            connection.run(
+              `CREATE OR REPLACE ${scope} data AS SELECT * FROM read_parquet([${fileList}], union_by_name = true)`
+            )
           );
           this.orderedTables = ["data"];
           if (detected.parquetFiles.length <= 200) {
@@ -731,9 +747,16 @@ export class FolderDatasetAdapter implements DuckDBSourceAdapter {
                 );
               }
               const escaped = escapeSqlLiteral(entry.filePath);
-              await connection.run(
-                `CREATE OR REPLACE ${scope} ${quoteIdent(entry.tableName)} AS SELECT * FROM ${entry.readerFn}('${escaped}')`
-              );
+              const createSql = `CREATE OR REPLACE ${scope} ${quoteIdent(entry.tableName)} AS SELECT * FROM ${entry.readerFn}('${escaped}')`;
+              if (entry.formatId === "parquet") {
+                await runWithGeoCrsFallback(
+                  connection,
+                  ctx.loadedExtensions,
+                  () => connection.run(createSql)
+                );
+              } else {
+                await connection.run(createSql);
+              }
               this.orderedTables.push(entry.tableName);
               createdCount++;
               if (entry.formatId === "parquet") {

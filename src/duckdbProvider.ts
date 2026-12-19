@@ -1,6 +1,7 @@
 import * as path from "path";
 import {
   DuckDBDateValue,
+  DuckDBGeometryValue,
   DuckDBTypeId,
   JSDuckDBValueConverter,
   dateFromDateValue,
@@ -29,6 +30,7 @@ import {
   buildZipfsMemberUri,
   extractColumns,
   findSingleFileFormatSpec,
+  formatBlob,
   isMzPeakFile,
   isSqliteFile,
   isTacoZipFile,
@@ -66,6 +68,7 @@ import {
   isDirectoryPath,
   isShardedParquetSet,
 } from "./folderDataset";
+import { formatWkbAsWkt } from "./wkb";
 import {
   MAX_QUERY_ROWS,
   PAGE_SIZE,
@@ -107,6 +110,7 @@ export {
   isUncPath,
   buildSqliteImmutableUri,
   safeJsonStringify,
+  formatWkbAsWkt,
 };
 
 export type { ColumnInfo, SchemaInfo, SchemaTable, SchemaColumn, XlsxSheetMeta };
@@ -141,6 +145,18 @@ const safeJsValueConverter: DuckDBValueConverter<JS> = (
       } catch {
         return String(value);
       }
+    }
+    case DuckDBTypeId.GEOMETRY: {
+      const bytes =
+        value instanceof DuckDBGeometryValue
+          ? value.bytes
+          : value instanceof Uint8Array
+            ? value
+            : null;
+      if (bytes) {
+        return formatWkbAsWkt(bytes) ?? formatBlob(bytes);
+      }
+      return String(value);
     }
     default:
       return JSDuckDBValueConverter(value, type, converter);

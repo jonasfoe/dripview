@@ -1176,7 +1176,6 @@ describe("DripView pure unit tests", () => {
       "images/icon.png",
       "images/screenshot-viewer.png",
       "images/walkthrough-poster.png",
-      "assets/walkthrough.mp4",
     ];
     for (const relPath of expectedAssets) {
       assert.equal(

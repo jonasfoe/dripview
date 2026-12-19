@@ -127,22 +127,6 @@ class DripViewWebEditorProvider
       "worker-src blob:",
     ].join("; ");
 
-    wv.html = renderViewerDocumentHtml({
-      filePath: document.uri.toString(true),
-      displayLabel: fileName,
-      styleHref: String(styleUri),
-      scriptHref: String(scriptUri),
-      editorHref: String(editorUri),
-      preScripts: [String(runtimeUri)],
-      bodyDataAttrs: {
-        "wasm-url": String(wasmUri),
-        "worker-url": String(workerUri),
-      },
-      nonce,
-      csp: `${csp};`,
-      modKey,
-    });
-
     const post = (msg: WebHostToRuntimeMsg): void => {
       void wv.postMessage(msg);
     };
@@ -326,6 +310,23 @@ class DripViewWebEditorProvider
     webviewPanel.onDidDispose(() => {
       msgSub.dispose();
       cfgSub.dispose();
+    });
+
+    // Assign HTML only after message/config listeners are attached so webHostReady is never dropped.
+    wv.html = renderViewerDocumentHtml({
+      filePath: document.uri.toString(true),
+      displayLabel: fileName,
+      styleHref: String(styleUri),
+      scriptHref: String(scriptUri),
+      editorHref: String(editorUri),
+      preScripts: [String(runtimeUri)],
+      bodyDataAttrs: {
+        "wasm-url": String(wasmUri),
+        "worker-url": String(workerUri),
+      },
+      nonce,
+      csp: `${csp};`,
+      modKey,
     });
   }
 }

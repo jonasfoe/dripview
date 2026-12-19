@@ -79,7 +79,14 @@ function copyWebWasmAssets() {
     if (!fs.existsSync(src)) {
       throw new Error(`Missing DuckDB-Wasm asset: ${src}`);
     }
-    fs.copyFileSync(src, dst);
+    if (file.endsWith(".js")) {
+      const code = fs
+        .readFileSync(src, "utf8")
+        .replace(/\r?\n?\/\/# sourceMappingURL=[^\r\n]+\s*$/, "");
+      fs.writeFileSync(dst, code, "utf8");
+    } else {
+      fs.copyFileSync(src, dst);
+    }
   }
 }
 

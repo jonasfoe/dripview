@@ -647,7 +647,7 @@ export class DuckDBWasmProvider implements IDataProvider {
         } else if (meta.kind === "parquet" && meta.vfsPath) {
           try {
             const cntRes = await this.runArrowQuery(
-              `SELECT COALESCE(SUM(num_rows), 0)::BIGINT FROM parquet_metadata('${escapeSqlLiteral(meta.vfsPath)}')`
+              `SELECT COALESCE(SUM(num_rows), 0)::BIGINT FROM parquet_file_metadata('${escapeSqlLiteral(meta.vfsPath)}')`
             );
             const n = Number(cntRes.rows[0]?.[0] ?? 0);
             if (Number.isFinite(n) && n >= 0) {

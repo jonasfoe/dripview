@@ -30,6 +30,14 @@ declare global {
   const wasmUrl = document.body.dataset.wasmUrl ?? "";
   const workerUrl = document.body.dataset.workerUrl ?? "";
 
+  const showBootLoading = (): void => {
+    const loadingEl = document.getElementById("loading");
+    if (loadingEl) {
+      loadingEl.style.display = "flex";
+    }
+  };
+  showBootLoading();
+
   const uiListeners = new Set<(msg: WebviewIncomingMessage) => void>();
   const pendingToUi: WebviewIncomingMessage[] = [];
 
@@ -112,6 +120,7 @@ declare global {
     if (!isWebHostToRuntimeMsg(data)) return;
     switch (data.type) {
       case "initFile":
+        showBootLoading();
         void session.initFile({
           fileName: data.fileName,
           filePath: data.filePath,

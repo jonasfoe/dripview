@@ -62,6 +62,7 @@ export interface WebviewElements {
   chartViewBtn: HTMLElement;
   diffViewBtn: HTMLElement;
   gitUnifiedDiffBtn: HTMLButtonElement;
+  sparklinesBtn: HTMLButtonElement;
   snapshotBtn: HTMLElement;
   compareBtn: HTMLElement;
   chartPanel: HTMLElement;
@@ -145,6 +146,7 @@ export function getElements(): WebviewElements {
     chartViewBtn: $("chart-view-btn"),
     diffViewBtn: $("diff-view-btn"),
     gitUnifiedDiffBtn: $("git-unified-diff-btn") as HTMLButtonElement,
+    sparklinesBtn: $("sparklines-btn") as HTMLButtonElement,
     snapshotBtn: $("snapshot-btn"),
     compareBtn: $("compare-btn"),
     chartPanel: $("chart-panel"),
@@ -310,6 +312,7 @@ export function createUiChrome(
       activeOutsideClickListener = null;
     }
     document.querySelectorAll(".context-menu").forEach((el) => el.remove());
+    els.sparklinesBtn.setAttribute("aria-expanded", "false");
   }
 
   function closeTransientPopovers(): void {

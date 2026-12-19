@@ -1,4 +1,5 @@
 import {
+  SPARKLINE_TOP_VALUES_LIMIT,
   getColumnTypeFamily,
   type ColumnFilterOp,
   type ColumnHistogramBin,
@@ -304,6 +305,30 @@ export function createInspectorController(deps: {
     }
 
     if (summary.topValues && (summary.topValues.length > 0 || summary.nullCount > 0)) {
+      let catBarHtml = "";
+      if (summary.topValues.length > 0 && total > 0) {
+        let topBarSum = 0;
+        const barSegs = summary.topValues
+          .slice(0, SPARKLINE_TOP_VALUES_LIMIT)
+          .map((item, idx) => {
+            topBarSum += item.count;
+            if (item.count <= 0) return "";
+            const displayVal = item.value === "" ? '"" (empty)' : item.value;
+            const w = (item.count / total) * 100;
+            return `<button type="button" class="inspector-cat-seg sparkline-cat-c${idx}" data-top-idx="${idx}" style="width:${w.toFixed(2)}%" title="${esc(displayVal)}: ${item.count.toLocaleString()} (${formatPct(item.count, total)}) — click to filter" aria-label="Filter ${esc(summary.column)} = ${esc(displayVal)}"></button>`;
+          })
+          .join("");
+        const otherBarCount = Math.max(0, summary.nonNullCount - topBarSum);
+        const otherSeg =
+          otherBarCount > 0
+            ? `<div class="inspector-cat-seg sparkline-cat-other" style="width:${((otherBarCount / total) * 100).toFixed(2)}%" title="Other values: ${otherBarCount.toLocaleString()} (${formatPct(otherBarCount, total)})"></div>`
+            : "";
+        const nullSeg =
+          summary.nullCount > 0
+            ? `<div class="inspector-cat-seg inspector-cat-null" style="width:${((summary.nullCount / total) * 100).toFixed(2)}%" title="NULL: ${summary.nullCount.toLocaleString()} (${formatPct(summary.nullCount, total)})"></div>`
+            : "";
+        catBarHtml = `<div class="inspector-cat-bar">${barSegs}${otherSeg}${nullSeg}</div>`;
+      }
       const maxTop = Math.max(
         1,
         ...summary.topValues.map((v) => v.count),
@@ -313,10 +338,15 @@ export function createInspectorController(deps: {
         .map((item, idx) => {
           const barW = Math.max(2, (item.count / maxTop) * 100);
           const displayVal = item.value === "" ? '"" (empty)' : item.value;
+          const swatchHtml =
+            total > 0
+              ? `<span class="inspector-top-swatch ${idx < SPARKLINE_TOP_VALUES_LIMIT ? `sparkline-cat-c${idx}` : "sparkline-cat-other"}" aria-hidden="true"></span>`
+              : "";
           return (
             `<div class="inspector-top-row">` +
             `<button type="button" class="inspector-top-btn" data-top-idx="${idx}" title="Filter ${esc(summary.column)} = ${esc(item.value)}">` +
             `<span class="inspector-top-fill" style="width:${barW.toFixed(1)}%"></span>` +
+            swatchHtml +
             `<span class="inspector-top-label">${esc(displayVal)}</span>` +
             `<span class="inspector-top-count">${formatNumber(item.count)} · ${formatPct(item.count, total)}</span>` +
             `</button>` +
@@ -332,6 +362,7 @@ export function createInspectorController(deps: {
       parts.push(
         `<div class="inspector-section">` +
           `<div class="inspector-section-title"><span>Top Values</span></div>` +
+          catBarHtml +
           `<div class="inspector-top-list">${rowsHtml}${otherHtml}</div>` +
           `</div>`
       );

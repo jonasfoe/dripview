@@ -8,7 +8,13 @@ import type {
   AiRunQueryResult,
   AiSessionContext,
 } from "./aiTypes";
+import { computeTableColumnSparklines } from "./columnSparklines";
 import { computeTableColumnSummary } from "./columnSummary";
+import { isRemoteDatasetUri } from "./remoteDatasetUri";
+import {
+  resolveCellImageForValue,
+  resolveColumnSparklines,
+} from "./sessionHelpers";
 import {
   createProviderForUri,
   inspectRemoteEngineSwitch,
@@ -62,9 +68,7 @@ import {
   collectPageImageBadges,
   computeColumnSummaryInMemory,
   decodeImageDataUrl,
-  detectImageInString,
   extractHighlightSearch,
-  extractImageFromRawCell,
   filterRowsByColumnFilters,
   formatRangeAsTsv,
   imageMimeLabel,
@@ -73,9 +77,7 @@ import {
   normalizePageSize,
   resolveSchemaTargetMode,
   sortRowsByColumn,
-  toCellImagePreview,
   truncatePageRows,
-  type CellImagePreview,
   type ChartDataMsg,
   type ColumnFilter,
   type ColumnInfo,
@@ -103,6 +105,7 @@ type SessionInitState =
   | { kind: "error"; gen: number; message: string };
 
 export { getViewerHtml };
+export { computeTableColumnSparklines };
 export { computeTableColumnSummary };
 export {
   buildWrappedQuerySql,
@@ -169,6 +172,7 @@ export class DripViewSession implements vscode.Disposable {
   private disposed = false;
   private navGen = 0;
   private summaryGen = 0;
+  private sparklineGen = 0;
   private engineOverride?: "duckdb" | "native";
   private readonly attachedSourceAliases = new Map<string, string>();
   private activeResult: {
@@ -267,6 +271,7 @@ export class DripViewSession implements vscode.Disposable {
     return {
       semanticTypeColoring: cfg.get<boolean>("semanticTypeColoring", true),
       columnHoverHighlight: cfg.get<boolean>("columnHoverHighlight", true),
+      columnSparklines: cfg.get<boolean>("columnSparklines", true),
       maxAutoColumnWidth: normalizeMaxAutoColWidth(
         cfg.get<number>("maxAutoColumnWidth")
       ),
@@ -427,6 +432,29 @@ export class DripViewSession implements vscode.Disposable {
       this.sourceUri.scheme === "dripdb" ||
       Boolean(this.provider?.dialect)
     );
+  }
+
+  private getSparklinesAutoPaused(
+    source: ActiveResultSource,
+    pageRowCount: number,
+    totalRows: number,
+    hasMore?: boolean
+  ): "remote" | "native" | undefined {
+    if (source.kind !== "table") return undefined;
+    const allRowsLoaded =
+      !hasMore && totalRows >= 0 && totalRows <= pageRowCount;
+    if (allRowsLoaded) return undefined;
+    if (!this.provider || this.provider.engineKind === "native") {
+      return "native";
+    }
+    const isRemoteDataset =
+      isRemoteDatasetUri(this.sourceUri.toString()) ||
+      (this.provider instanceof DuckDBProvider &&
+        isRemoteDatasetUri(this.provider.filePath));
+    if (this.provider.dialect !== undefined || isRemoteDataset) {
+      return "remote";
+    }
+    return undefined;
   }
 
   private applyLazySchemaUpdateInMemory(
@@ -888,6 +916,7 @@ export class DripViewSession implements vscode.Disposable {
     );
 
     this.diffCtrl.clearTransientOnQueryResult();
+    this.sparklineGen++;
     const cellImageByRow = buildCellImageRowMap(result.rows, result.cellImages);
     this.activeResult = {
       id,
@@ -909,6 +938,12 @@ export class DripViewSession implements vscode.Disposable {
       : displayRows;
     const imageCells = collectPageImageBadges(pageRows, cellImageByRow);
     const { rows: wireRows, truncatedCells } = truncatePageRows(pageRows);
+    const sparklinesAutoPaused = this.getSparklinesAutoPaused(
+      opts.source,
+      pageRows.length,
+      totalRows,
+      result.hasMore
+    );
 
     const msg: QueryResultMsg = {
       type: "queryResult",
@@ -921,6 +956,7 @@ export class DripViewSession implements vscode.Disposable {
       truncated: truncated || undefined,
       truncatedCells: truncatedCells.length > 0 ? truncatedCells : undefined,
       imageCells: imageCells.length > 0 ? imageCells : undefined,
+      ...(sparklinesAutoPaused ? { sparklinesAutoPaused } : {}),
       timeMs: result.timeMs,
       table: opts.source.kind === "table" ? opts.source.table : undefined,
       contextTable:
@@ -2047,69 +2083,24 @@ export class DripViewSession implements vscode.Disposable {
           const storedImg = rowArr
             ? this.activeResult.cellImageByRow.get(rowArr)?.get(msg.col)
             : undefined;
-          let image: CellImagePreview | undefined;
-          let imageOmittedReason: string | undefined;
-
-          if (storedImg) {
-            if (storedImg.bytes) {
-              image = toCellImagePreview(storedImg) ?? undefined;
-              if (!image && storedImg.byteLength > MAX_IMAGE_PREVIEW_BYTES) {
-                imageOmittedReason =
-                  "Image exceeds the 10 MB inline preview limit.";
-              }
-            } else if (storedImg.byteLength > MAX_IMAGE_PREVIEW_BYTES) {
-              imageOmittedReason =
-                "Image exceeds the 10 MB inline preview limit.";
-            } else if (
-              this.activeResult.source.kind === "table" &&
-              this.provider &&
-              this.provider.engineKind === "duckdb"
-            ) {
-              const colInfo = this.activeResult.columns[msg.col];
-              if (colInfo) {
-                try {
-                  const tbl = this.activeResult.source.table;
-                  const ref = quoteTableRef(tbl, this.cachedSchema?.tables);
-                  const whereSql = buildWhereClauseSql(
-                    this.activeResult.source.filters,
-                    { dialect: "duckdb" }
-                  );
-                  const orderSql = this.activeResult.source.sortColumn
-                    ? ` ORDER BY "${this.activeResult.source.sortColumn.replace(/"/g, '""')}" ${this.activeResult.source.sortDir === "DESC" ? "DESC" : "ASC"}`
-                    : "";
-                  const offset =
-                    this.activeResult.page * this.currentPageSize + msg.row;
-                  const qCol = `"${colInfo.name.replace(/"/g, '""')}"`;
-                  const singleRes = await this.provider.runQuery(
-                    `SELECT ${qCol} FROM ${ref}${whereSql ? ` ${whereSql}` : ""}${orderSql} LIMIT 1 OFFSET ${offset}`,
-                    1
-                  );
-                  const fetched = singleRes.cellImages?.get("0:0");
-                  if (fetched?.bytes) {
-                    image = toCellImagePreview(fetched) ?? undefined;
-                  } else {
-                    const fallback = extractImageFromRawCell(
-                      singleRes.rows[0]?.[0]
-                    );
-                    if (fallback) {
-                      image = toCellImagePreview(fallback) ?? undefined;
-                    }
+          const { image, imageOmittedReason } = await resolveCellImageForValue({
+            storedImg,
+            rawValue: val,
+            provider: this.provider,
+            tableSource:
+              this.activeResult.source.kind === "table"
+                ? {
+                    table: this.activeResult.source.table,
+                    filters: this.activeResult.source.filters,
+                    sortColumn: this.activeResult.source.sortColumn,
+                    sortDir: this.activeResult.source.sortDir,
+                    offset:
+                      this.activeResult.page * this.currentPageSize + msg.row,
                   }
-                } catch {
-                  /* fall through to omitted notice */
-                }
-              }
-              if (!image) {
-                imageOmittedReason =
-                  "Image data was not buffered because this result exceeded the 64 MB image cache.";
-              }
-            } else {
-              imageOmittedReason =
-                "Image data was not buffered because this result exceeded the 64 MB image cache.";
-            }
-          } else if (typeof val === "string") {
-            image = detectImageInString(val) ?? undefined;
-          }
+                : undefined,
+            columnName: this.activeResult.columns[msg.col]?.name,
+            schemaTables: this.cachedSchema?.tables,
+          });
 
           await this.webview.postMessage({
             type: "cellValue",
@@ -2616,6 +2607,61 @@ export class DripViewSession implements vscode.Disposable {
           }
           break;
         }
+        case "getColumnSparklines": {
+          if (!this.activeResult) break;
+          if (
+            msg.resultId !== undefined &&
+            this.activeResult.id !== msg.resultId
+          ) {
+            break;
+          }
+          const resultId = this.activeResult.id;
+          const mySparklineGen = ++this.sparklineGen;
+          const isStale = () =>
+            this.disposed ||
+            this.sparklineGen !== mySparklineGen ||
+            this.activeResult?.id !== resultId;
+
+          const isRemoteDataset =
+            isRemoteDatasetUri(this.sourceUri.toString()) ||
+            (this.provider instanceof DuckDBProvider &&
+              isRemoteDatasetUri(this.provider.filePath));
+          const isRemote =
+            !this.provider ||
+            this.provider.dialect !== undefined ||
+            isRemoteDataset;
+
+          await resolveColumnSparklines({
+            sourceKind: this.activeResult.source.kind,
+            table:
+              this.activeResult.source.kind === "table"
+                ? this.activeResult.source.table
+                : undefined,
+            filters: this.activeResult.source.filters,
+            columns: this.activeResult.columns,
+            rows: this.activeResult.rows,
+            totalRows: this.activeResult.totalRows,
+            totalRowsEstimated: this.activeResult.totalRowsEstimated,
+            hasMore: this.activeResult.hasMore,
+            requestedColumns: Array.isArray(msg.columns)
+              ? msg.columns
+              : undefined,
+            allowRemoteScan: Boolean(msg.allowRemoteScan),
+            mode: msg.mode ?? "auto",
+            isRemote,
+            provider: this.provider,
+            schemaTables: this.cachedSchema?.tables,
+            isStale,
+            postBatch: async (sparklines) => {
+              await this.webview.postMessage({
+                type: "columnSparklines",
+                resultId,
+                sparklines,
+              });
+            },
+          });
+          break;
+        }
       }
     } catch (err: unknown) {
       if (this.disposed || (opGen !== undefined && this.navGen !== opGen)) {
@@ -2803,6 +2849,7 @@ export class DripViewSession implements vscode.Disposable {
   dispose(): void {
     this.disposed = true;
     this.navGen++;
+    this.sparklineGen++;
     this.prefetchedInitial = null;
     this.activeResult = null;
     this.diffCtrl.clearAll();

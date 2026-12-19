@@ -263,6 +263,7 @@ export function createDefaultMockState() {
     maxQueryRows: undefined,
     semanticTypeColoring: undefined,
     columnHoverHighlight: undefined,
+    columnSparklines: undefined,
     defaultPageSize: undefined,
     maxAutoColumnWidth: undefined,
     configListeners: [],
@@ -624,6 +625,9 @@ export function createMockVscode(state = createDefaultMockState()) {
             if (key === "columnHoverHighlight") {
               return state.columnHoverHighlight ?? fallback;
             }
+            if (key === "columnSparklines") {
+              return state.columnSparklines ?? fallback;
+            }
             if (key === "defaultPageSize") {
               return state.defaultPageSize ?? fallback;
             }
@@ -901,7 +905,7 @@ export async function loadTestEnv() {
           contents: `
             export { validateReadOnlySql } from "./src/aiSqlGuard";
             export { ensureAiNoticeAcknowledged, AI_PRIVACY_NOTICE_KEY } from "./src/aiNotice";
-            export { DripViewSession, computeTableColumnSummary, getViewerHtml } from "./src/viewerSession";
+            export { DripViewSession, computeTableColumnSummary, computeTableColumnSparklines, getViewerHtml } from "./src/viewerSession";
             export { DripViewPanel } from "./src/webviewPanel";
             export {
               DripViewEditorProvider,

@@ -462,6 +462,11 @@
           "default": true,
           "description": "Highlight the active column header when hovering over cells in that column."
         },
+        "dripview.columnSparklines": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show compact inline mini-histograms and null-proportion bars underneath column headers. Can also be toggled per tab from the toolbar."
+        },
         "dripview.defaultPageSize": {
           "type": "integer",
           "enum": [

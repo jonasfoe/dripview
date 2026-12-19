@@ -1,4 +1,8 @@
 import { computeTableColumnSummary } from "../columnSummary";
+import {
+  resolveCellImageForValue,
+  resolveColumnSparklines,
+} from "../sessionHelpers";
 import type { IDataProvider, IQueryResult } from "../dataProvider";
 import {
   DEFAULT_DIFF_CACHE_TABLE_NAME,
@@ -26,26 +30,21 @@ import {
 import {
   CHART_MAX_ROWS,
   DEFAULT_VIEWER_SETTINGS,
-  MAX_IMAGE_PREVIEW_BYTES,
   MAX_QUERY_ROWS,
   PAGE_SIZE,
   alignDiffColumns,
   buildCellImageRowMap,
-  buildWhereClauseSql,
   collectPageImageBadges,
   computeColumnSummaryInMemory,
   computeTableDiff,
   decodeImageDataUrl,
-  detectImageInString,
   detectInMemoryAutoKey,
   filterRowsByColumnFilters,
   formatRangeAsTsv,
   imageMimeToExt,
   normalizePageSize,
   sortRowsByColumn,
-  toCellImagePreview,
   truncatePageRows,
-  type CellImagePreview,
   type ChartDataMsg,
   type ColumnFilter,
   type ColumnInfo,
@@ -60,6 +59,7 @@ import {
   type QueryResultMsg,
   type SchemaInfo,
   type SortDir,
+  type SparklineScanMode,
   type StoredCellImage,
   type ViewerSettings,
   type WebviewIncomingMessage,
@@ -212,6 +212,9 @@ export class WebSessionController {
   private initPromise: Promise<void> | null = null;
   private nextResultId = 1;
   private navGen = 0;
+  private sparklineGen = 0;
+  private isRemotePrimary = false;
+  private readonly remoteAttachedAliases = new Set<string>();
   private activeResult: ActiveResultState | null = null;
   private snapshot: MemorySnapshot | null = null;
   private activeDiff: ActiveWebDiff | null = null;
@@ -246,6 +249,9 @@ export class WebSessionController {
       this.provider = null;
     }
     this.cachedSchema = null;
+    this.sparklineGen++;
+    this.isRemotePrimary = Boolean(payload.remoteUrl);
+    this.remoteAttachedAliases.clear();
     this.activeResult = null;
     this.snapshot = null;
     this.activeDiff = null;
@@ -322,6 +328,7 @@ export class WebSessionController {
         base,
         remoteUrl
       );
+      this.remoteAttachedAliases.add(alias);
       const schema = await this.provider.getSchema({ lazyCounts: true });
       this.cachedSchema = schema;
       this.postToUi({ type: "schemaLoaded", schema });
@@ -534,6 +541,14 @@ export class WebSessionController {
           break;
         case "getColumnSummary":
           await this.handleGetColumnSummary(msg.column, msg.resultId);
+          break;
+        case "getColumnSparklines":
+          await this.handleGetColumnSparklines(
+            msg.columns,
+            msg.resultId,
+            Boolean(msg.allowRemoteScan),
+            msg.mode ?? "auto"
+          );
           break;
         case "openAiChat":
         case "searchInDripGrep":
@@ -864,56 +879,23 @@ export class WebSessionController {
     const storedImg = rowArr
       ? active.cellImageByRow?.get(rowArr)?.get(colIdx)
       : undefined;
-    let image: CellImagePreview | undefined;
-    let imageOmittedReason: string | undefined;
-
-    if (storedImg) {
-      if (storedImg.bytes) {
-        image = toCellImagePreview(storedImg) ?? undefined;
-        if (!image && storedImg.byteLength > MAX_IMAGE_PREVIEW_BYTES) {
-          imageOmittedReason = "Image exceeds the 10 MB inline preview limit.";
-        }
-      } else if (storedImg.byteLength > MAX_IMAGE_PREVIEW_BYTES) {
-        imageOmittedReason = "Image exceeds the 10 MB inline preview limit.";
-      } else if (active.source.kind === "table" && this.provider) {
-        const colInfo = active.columns[colIdx];
-        if (colInfo) {
-          try {
-            const ref = quoteTableRef(
-              active.source.table,
-              this.cachedSchema?.tables
-            );
-            const whereSql = buildWhereClauseSql(active.filters, {
-              dialect: "duckdb",
-            });
-            const orderSql = active.sortColumn
-              ? ` ORDER BY "${active.sortColumn.replace(/"/g, '""')}" ${active.sortDir === "DESC" ? "DESC" : "ASC"}`
-              : "";
-            const offset = active.page * active.pageSize + rowIdx;
-            const qCol = `"${colInfo.name.replace(/"/g, '""')}"`;
-            const singleRes = await this.provider.runQuery(
-              `SELECT ${qCol} FROM ${ref}${whereSql ? ` ${whereSql}` : ""}${orderSql} LIMIT 1 OFFSET ${offset}`,
-              1
-            );
-            const fetched = singleRes.cellImages?.get("0:0");
-            if (fetched?.bytes) {
-              image = toCellImagePreview(fetched) ?? undefined;
+    const { image, imageOmittedReason } = await resolveCellImageForValue({
+      storedImg,
+      rawValue: raw,
+      provider: this.provider,
+      tableSource:
+        active.source.kind === "table"
+          ? {
+              table: active.source.table,
+              filters: active.filters,
+              sortColumn: active.sortColumn,
+              sortDir: active.sortDir,
+              offset: active.page * active.pageSize + rowIdx,
             }
-          } catch {
-            /* fall through */
-          }
-        }
-        if (!image) {
-          imageOmittedReason =
-            "Image data was not buffered because this result exceeded the 64 MB image cache.";
-        }
-      } else {
-        imageOmittedReason =
-          "Image data was not buffered because this result exceeded the 64 MB image cache.";
-      }
-    } else if (typeof raw === "string") {
-      image = detectImageInString(raw) ?? undefined;
-    }
+          : undefined,
+      columnName: active.columns[colIdx]?.name,
+      schemaTables: this.cachedSchema?.tables,
+    });
 
     this.postToUi({
       type: "cellValue",
@@ -1435,6 +1417,64 @@ export class WebSessionController {
     });
   }
 
+  private isRemoteTableName(tableName: string): boolean {
+    return (
+      this.isRemotePrimary ||
+      this.remoteAttachedAliases.has(tableName) ||
+      Boolean(
+        this.cachedSchema?.tables.some(
+          (t) =>
+            t.name === tableName &&
+            t.catalog &&
+            this.remoteAttachedAliases.has(t.catalog)
+        )
+      )
+    );
+  }
+
+  private async handleGetColumnSparklines(
+    columns?: string[],
+    resultId?: number,
+    allowRemoteScan = false,
+    mode: SparklineScanMode = "auto"
+  ): Promise<void> {
+    const active = this.activeResult;
+    if (!active) return;
+    if (resultId !== undefined && active.resultId !== resultId) return;
+    const mySparklineGen = ++this.sparklineGen;
+    const isStale = () =>
+      this.disposed ||
+      this.sparklineGen !== mySparklineGen ||
+      this.activeResult?.resultId !== active.resultId;
+
+    const tableName =
+      active.source.kind === "table" ? active.source.table : undefined;
+    await resolveColumnSparklines({
+      sourceKind: active.source.kind,
+      table: tableName,
+      filters: active.filters,
+      columns: active.columns,
+      rows: active.rows,
+      totalRows: active.totalRows,
+      totalRowsEstimated: active.totalRowsEstimated,
+      hasMore: active.hasMore,
+      requestedColumns: Array.isArray(columns) ? columns : undefined,
+      allowRemoteScan,
+      mode,
+      isRemote: tableName ? this.isRemoteTableName(tableName) : false,
+      provider: this.provider,
+      schemaTables: this.cachedSchema?.tables,
+      isStale,
+      postBatch: (sparklines) => {
+        this.postToUi({
+          type: "columnSparklines",
+          resultId: active.resultId,
+          sparklines,
+        });
+      },
+    });
+  }
+
   private postQueryResultMessage(
     active: ActiveResultState,
     pageRows: unknown[][]
@@ -1447,6 +1487,16 @@ export class WebSessionController {
     );
     const imageCells = collectPageImageBadges(pageRows, active.cellImageByRow);
     const { rows, truncatedCells } = truncatePageRows(pageRows);
+    const allRowsLoaded =
+      !active.hasMore &&
+      active.totalRows >= 0 &&
+      active.totalRows <= active.rows.length;
+    const sparklinesAutoPaused =
+      active.source.kind === "table" &&
+      !allRowsLoaded &&
+      this.isRemoteTableName(active.source.table)
+        ? ("remote" as const)
+        : undefined;
     const msg: QueryResultMsg = {
       type: "queryResult",
       resultId: active.resultId,
@@ -1458,6 +1508,7 @@ export class WebSessionController {
       ...(active.truncated ? { truncated: true } : {}),
       ...(truncatedCells.length > 0 ? { truncatedCells } : {}),
       ...(imageCells.length > 0 ? { imageCells } : {}),
+      ...(sparklinesAutoPaused ? { sparklinesAutoPaused } : {}),
       timeMs: active.timeMs,
       table: active.source.kind === "table" ? active.source.table : undefined,
       contextTable:
@@ -1496,6 +1547,7 @@ export class WebSessionController {
   public dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.sparklineGen++;
     this.provider?.dispose();
     this.provider = null;
   }

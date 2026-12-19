@@ -12,12 +12,14 @@ import {
   type CellRange,
   type ColumnFilter,
   type ColumnInfo,
+  type ColumnSparklineData,
   type ColumnSummaryStats,
   type DiffTableOption,
   type HighlightSearch,
   type QueryResultMsg,
   type SchemaTable,
   type SortDir,
+  type SparklineScanMode,
   type SqlDialect,
   type ViewerSettings,
 } from "../shared/types";
@@ -129,6 +131,20 @@ export interface InspectorState {
   error: string | null;
 }
 
+export interface SparklinesState {
+  visible: boolean;
+  userOverridden: boolean;
+  autoPaused: "remote" | "native" | null;
+  allowRemoteScan: boolean;
+  scanMode: SparklineScanMode;
+  activeScope: ColumnSparklineData["scope"] | null;
+  activeRowCount: number | null;
+  loading: boolean;
+  resultId: number | null;
+  byColumn: Map<string, ColumnSparklineData>;
+  requestedColumns: Set<string>;
+}
+
 export interface ViewerState {
   source: ViewSource;
   pendingTable: string | null;
@@ -165,6 +181,7 @@ export interface ViewerState {
   layout: GridLayoutState;
   preview: PreviewState;
   inspector: InspectorState;
+  sparklines: SparklinesState;
   chart: ChartState;
   diff: {
     hasSnapshot: boolean;
@@ -235,6 +252,19 @@ export function createInitialState(): ViewerState {
       loading: false,
       summary: null,
       error: null,
+    },
+    sparklines: {
+      visible: DEFAULT_VIEWER_SETTINGS.columnSparklines,
+      userOverridden: false,
+      autoPaused: null,
+      allowRemoteScan: false,
+      scanMode: "auto",
+      activeScope: null,
+      activeRowCount: null,
+      loading: false,
+      resultId: null,
+      byColumn: new Map<string, ColumnSparklineData>(),
+      requestedColumns: new Set<string>(),
     },
     chart: {
       type: "bar",
@@ -385,6 +415,18 @@ export function applyQueryResultToState(
   const nextCanExport = result.canExport ?? Boolean(result.exportSql);
   const nextTruncated = Boolean(result.truncated);
   const nextResultId = result.resultId ?? null;
+
+  if (state.sparklines.resultId !== nextResultId) {
+    state.sparklines.resultId = nextResultId;
+    state.sparklines.byColumn.clear();
+    state.sparklines.requestedColumns.clear();
+    state.sparklines.allowRemoteScan = false;
+    state.sparklines.scanMode = "auto";
+    state.sparklines.activeScope = null;
+    state.sparklines.activeRowCount = null;
+    state.sparklines.loading = false;
+  }
+  state.sparklines.autoPaused = result.sparklinesAutoPaused ?? null;
 
   const nextFilters = result.filters ? result.filters.map((f) => ({ ...f })) : [];
 

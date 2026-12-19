@@ -1068,7 +1068,7 @@ export class DuckDBWasmProvider implements IDataProvider {
     const schemaEntry = this.cachedSchema?.tables.find((t) => t.name === table);
     const declaredTypes = schemaEntry?.columns.map((c) => c.type);
     const dataRes = this.runArrowQuerySync(
-      `SELECT * FROM ${ref}${whereSql}${orderSql} LIMIT ${pageSize} OFFSET ${offset}`,
+      `SELECT * FROM ${ref}${whereSql}${orderSql} LIMIT ${pageSize + 1} OFFSET ${offset}`,
       declaredTypes
     );
     if (isStale?.()) {
@@ -1080,36 +1080,57 @@ export class DuckDBWasmProvider implements IDataProvider {
       };
     }
 
+    const hasMore = dataRes.rows.length > pageSize;
+    const rows = hasMore ? dataRes.rows.slice(0, pageSize) : dataRes.rows;
+    let cellImages = dataRes.cellImages;
+    if (hasMore && cellImages) {
+      const filtered = new Map<string, StoredCellImage>();
+      for (const [k, v] of cellImages) {
+        const r = Number(k.slice(0, k.indexOf(":")));
+        if (r < pageSize) filtered.set(k, v);
+      }
+      cellImages = filtered.size > 0 ? filtered : undefined;
+    }
+
     const descCols = this.fetchExactTypesForRelation(ref);
     const columns =
       descCols.length === dataRes.columns.length ? descCols : dataRes.columns;
 
-    let totalRows = -1;
-    let totalRowsEstimated = false;
-    if (whereClauses.length === 0) {
-      const cached = this.rowCountCache.get(table);
-      if (cached) {
-        totalRows = cached.count;
-        totalRowsEstimated = cached.estimated;
-      } else if (schemaEntry && schemaEntry.rowCount >= 0) {
-        totalRows = schemaEntry.rowCount;
-        totalRowsEstimated = Boolean(schemaEntry.rowCountEstimated);
+    let totalRows: number;
+    let totalRowsEstimated: boolean;
+    const cached = whereClauses.length === 0 ? this.rowCountCache.get(table) : undefined;
+
+    if (!hasMore) {
+      totalRows = offset + rows.length;
+      totalRowsEstimated = false;
+      if (whereClauses.length === 0) {
+        this.rowCountCache.set(table, { count: totalRows, estimated: false });
       }
-    } else {
+    } else if (whereClauses.length > 0) {
       const cntRes = this.runArrowQuerySync(
         `SELECT COUNT(*)::BIGINT FROM ${ref}${whereSql}`
       );
       totalRows = Number(cntRes.rows[0]?.[0] ?? 0);
+      totalRowsEstimated = false;
+    } else if (cached) {
+      totalRows = cached.count;
+      totalRowsEstimated = cached.estimated;
+    } else if (schemaEntry && schemaEntry.rowCount >= 0) {
+      totalRows = schemaEntry.rowCount;
+      totalRowsEstimated = Boolean(schemaEntry.rowCountEstimated);
+    } else {
+      totalRows = -1;
+      totalRowsEstimated = true;
     }
 
     return {
       columns,
-      rows: dataRes.rows,
+      rows,
       totalRows,
       ...(totalRowsEstimated ? { totalRowsEstimated: true } : {}),
-      hasMore: totalRows < 0 ? dataRes.rows.length === pageSize : undefined,
+      hasMore,
       timeMs: Math.round(performance.now() - start),
-      ...(dataRes.cellImages ? { cellImages: dataRes.cellImages } : {}),
+      ...(cellImages ? { cellImages } : {}),
     };
   }
 

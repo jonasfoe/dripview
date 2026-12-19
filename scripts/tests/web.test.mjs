@@ -871,4 +871,57 @@ describe("web extension foundation", () => {
       rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it("sets totalRowsEstimated on uncounted multi-page CSV and resolves exact count on single-page CSV", async () => {
+    const duckdb = require("@duckdb/duckdb-wasm/blocking");
+    const distDir = join(REPO_ROOT, "node_modules/@duckdb/duckdb-wasm/dist");
+    const sharedDb = await duckdb.createDuckDB(
+      {
+        mvp: {
+          mainModule: join(distDir, "duckdb-mvp.wasm"),
+          mainWorker: join(distDir, "duckdb-node-mvp.worker.cjs"),
+        },
+        eh: {
+          mainModule: join(distDir, "duckdb-eh.wasm"),
+          mainWorker: join(distDir, "duckdb-node-eh.worker.cjs"),
+        },
+      },
+      new duckdb.VoidLogger(),
+      duckdb.NODE_RUNTIME
+    );
+    await sharedDb.instantiate();
+    sharedDb.open({});
+
+    // 15 rows -> pageSize 10 triggers hasMore=true, unknown total (-1) with totalRowsEstimated=true
+    const csvLines = ["id,val", ...Array.from({ length: 15 }, (_, i) => `${i},${i * 2}`)];
+    const bytes = new TextEncoder().encode(csvLines.join("\n"));
+    const provider = new webMods.DuckDBWasmProvider({
+      fileName: "items.csv",
+      filePath: "items.csv",
+      bytes,
+      getSharedDb: async () => sharedDb,
+    });
+    try {
+      await provider.connect();
+      const schema = await provider.getSchema({ lazyCounts: true });
+      const tbl = schema.tables[0].name;
+      // Clear rowCountCache / schema rowCount to simulate lazy uncounted remote CSV
+      schema.tables[0].rowCount = -1;
+      schema.tables[0].rowCountEstimated = true;
+      const p0 = await provider.getTableData(tbl, 0, undefined, undefined, undefined, 10);
+      assert.equal(p0.hasMore, true);
+      assert.equal(p0.rows.length, 10);
+      if (p0.totalRows < 0) {
+        assert.equal(p0.totalRowsEstimated, true);
+      }
+      // Last page discovers exact count
+      const p1 = await provider.getTableData(tbl, 1, undefined, undefined, undefined, 10);
+      assert.equal(p1.hasMore, false);
+      assert.equal(p1.rows.length, 5);
+      assert.equal(p1.totalRows, 15);
+      assert.equal(p1.totalRowsEstimated, undefined);
+    } finally {
+      provider.dispose();
+    }
+  });
 });

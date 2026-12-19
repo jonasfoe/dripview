@@ -17,12 +17,14 @@ import {
   type SortDir,
 } from "./primitives";
 import type { CellImageBadge, CellImagePreview } from "./imagePreview";
+import type { ColumnSparklineData, SparklineScanMode } from "./sparklines";
 import type { ColumnSummaryStats } from "./summary";
 
 export * from "./primitives";
 export * from "./filters";
 export * from "./diff";
 export * from "./summary";
+export * from "./sparklines";
 export * from "./imagePreview";
 
 export interface GitRevisionContext {
@@ -43,12 +45,14 @@ export const MAX_AUTO_COL_WIDTH = 1200;
 export interface ViewerSettings {
   semanticTypeColoring: boolean;
   columnHoverHighlight: boolean;
+  columnSparklines: boolean;
   maxAutoColumnWidth: number;
 }
 
 export const DEFAULT_VIEWER_SETTINGS: ViewerSettings = {
   semanticTypeColoring: true,
   columnHoverHighlight: true,
+  columnSparklines: true,
   maxAutoColumnWidth: DEFAULT_MAX_AUTO_COL_WIDTH,
 };
 
@@ -581,6 +585,13 @@ export type ExtensionMessage =
   | { type: "searchInDripGrep"; column: string; value?: string }
   | { type: "searchColumnInDripGrep"; column: string }
   | { type: "getColumnSummary"; column: string; resultId?: number }
+  | {
+      type: "getColumnSparklines";
+      resultId?: number;
+      columns?: string[];
+      allowRemoteScan?: boolean;
+      mode?: SparklineScanMode;
+    }
   | { type: "switchEngine"; target: "duckdb" | "native" }
   | { type: "selectDatasetSnapshot"; snapshotId: string | null };
 
@@ -595,6 +606,7 @@ export interface QueryResultMsg {
   truncated?: boolean;
   truncatedCells?: [number, number][];
   imageCells?: CellImageBadge[];
+  sparklinesAutoPaused?: "remote" | "native";
   timeMs: number;
   table?: string;
   contextTable?: string;
@@ -730,6 +742,12 @@ export interface ColumnSummaryMsg {
   error?: string;
 }
 
+export interface ColumnSparklinesMsg {
+  type: "columnSparklines";
+  resultId: number;
+  sparklines: ColumnSparklineData[];
+}
+
 export interface EngineStateMsg {
   type: "engineState";
   engineKind: "duckdb" | "native";
@@ -774,6 +792,7 @@ export type WebviewIncomingMessage =
   | CapabilitiesMsg
   | SettingsUpdatedMsg
   | ColumnSummaryMsg
+  | ColumnSparklinesMsg
   | EngineStateMsg
   | DatasetStateMsg
   | GitContextMsg;

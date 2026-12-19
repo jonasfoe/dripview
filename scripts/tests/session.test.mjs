@@ -779,6 +779,7 @@ describe("DripViewSession host behavior and single-source-of-truth", () => {
     env.mockState.defaultPageSize = 100;
     env.mockState.semanticTypeColoring = false;
     env.mockState.columnHoverHighlight = false;
+    env.mockState.columnSparklines = false;
     env.mockState.maxAutoColumnWidth = 260;
 
     const mockContext = createMockContext(env.mockVscode);
@@ -796,6 +797,7 @@ describe("DripViewSession host behavior and single-source-of-truth", () => {
       assert.deepEqual(initSettings.settings, {
         semanticTypeColoring: false,
         columnHoverHighlight: false,
+        columnSparklines: false,
         maxAutoColumnWidth: 260,
       });
 
@@ -805,6 +807,7 @@ describe("DripViewSession host behavior and single-source-of-truth", () => {
 
       env.mockState.semanticTypeColoring = true;
       env.mockState.columnHoverHighlight = true;
+      env.mockState.columnSparklines = true;
       env.mockState.maxAutoColumnWidth = 420;
       const beforeChangeIdx = postedMessages.length;
       env.mockState.fireConfigurationChange("dripview");
@@ -815,6 +818,7 @@ describe("DripViewSession host behavior and single-source-of-truth", () => {
       assert.deepEqual(updatedMsg.settings, {
         semanticTypeColoring: true,
         columnHoverHighlight: true,
+        columnSparklines: true,
         maxAutoColumnWidth: 420,
       });
     } finally {
@@ -822,6 +826,7 @@ describe("DripViewSession host behavior and single-source-of-truth", () => {
       env.mockState.defaultPageSize = undefined;
       env.mockState.semanticTypeColoring = undefined;
       env.mockState.columnHoverHighlight = undefined;
+      env.mockState.columnSparklines = undefined;
       env.mockState.maxAutoColumnWidth = undefined;
     }
   });
@@ -2099,6 +2104,200 @@ describe("DripViewSession host behavior and single-source-of-truth", () => {
       env.mockState.largeRemoteMode = savedLargeRemoteMode;
     }
   });
+
+  it("computes batched column sparklines on local tables and avoids scanning remote DBs", async () => {
+    const { DripViewSession, computeTableColumnSparklines } = env.exports.ai;
+    const { DuckDBProvider } = env.exports;
+
+    // Multi-page DuckDB table (> 500 rows) to force the SQL batched path
+    const bigDbPath = join(sessionDir, "sparklines_test.duckdb");
+    const inst = await DuckDBInstance.create(bigDbPath);
+    const conn = await inst.connect();
+    await conn.run(
+      `CREATE TABLE events AS
+       SELECT i::INTEGER AS id,
+              (i % 100)::DOUBLE AS metric,
+              CASE WHEN i % 10 = 0 THEN NULL ELSE ('cat_' || (i % 4)) END AS category,
+              (i % 3 = 0) AS flag,
+              DATE '2025-01-01' + (i % 30)::INTEGER AS event_date
+       FROM range(0, 620) t(i)`
+    );
+    conn.closeSync();
+    inst.closeSync();
+
+    // Direct helper test with filter
+    const prov = new DuckDBProvider(bigDbPath);
+    try {
+      await prov.connect();
+      const batches = [];
+      const results = await computeTableColumnSparklines({
+        provider: prov,
+        table: "events",
+        columns: [
+          { name: "metric", type: "DOUBLE" },
+          { name: "category", type: "VARCHAR" },
+          { name: "flag", type: "BOOLEAN" },
+          { name: "event_date", type: "DATE" },
+        ],
+        filters: [{ id: "f1", column: "flag", op: "eq", value: "true" }],
+        totalRows: 207,
+        onBatch: (b) => batches.push(b),
+      });
+      assert.equal(batches.length, 1);
+      assert.equal(results.length, 4);
+      const metric = results.find((r) => r.column === "metric");
+      assert.equal(metric.scope, "filtered_table");
+      assert.equal(metric.bins.length, 10);
+      assert.ok(metric.totalRows > 0 && metric.totalRows < 620);
+      const cat = results.find((r) => r.column === "category");
+      assert.ok(cat.nullCount > 0);
+      assert.ok(cat.topValues && cat.topValues.length > 0);
+      assert.ok(!cat.distinctEstimated, "small table should use exact COUNT(DISTINCT)");
+
+      // Explicit mode: "sampled" forces sampled scope
+      const sampledRes = await computeTableColumnSparklines({
+        provider: prov,
+        table: "events",
+        columns: [{ name: "category", type: "VARCHAR" }],
+        totalRows: 620,
+        mode: "sampled",
+      });
+      assert.equal(sampledRes[0].scope, "sampled");
+      assert.ok(!sampledRes[0].distinctEstimated, "sampled scan should use exact COUNT(DISTINCT)");
+      assert.ok(
+        sampledRes[0].topValues && sampledRes[0].topValues.length > 0,
+        "sampled scan should populate topValues for low-cardinality text"
+      );
+
+      // Explicit mode: "full" forces unsampled full-table scope even when totalRows > 100K
+      const fullRes = await computeTableColumnSparklines({
+        provider: prov,
+        table: "events",
+        columns: [{ name: "category", type: "VARCHAR" }],
+        totalRows: 250_000,
+        mode: "full",
+      });
+      assert.equal(fullRes[0].scope, "table");
+      assert.ok(!fullRes[0].distinctEstimated);
+
+      // Wide numeric table (>8 numeric columns in a 12-col chunk): EVERY column gets a histogram
+      const wideDbPath = join(sessionDir, "sparklines_wide.duckdb");
+      const wInst = await DuckDBInstance.create(wideDbPath);
+      const wConn = await wInst.connect();
+      const wideColsSql = Array.from({ length: 12 }, (_, i) => `(i + ${i})::DOUBLE AS c${i}`).join(", ");
+      await wConn.run(`CREATE TABLE wide_nums AS SELECT ${wideColsSql} FROM range(0, 50) t(i)`);
+      wConn.closeSync();
+      wInst.closeSync();
+
+      const wProv = new DuckDBProvider(wideDbPath);
+      try {
+        await wProv.connect();
+        const wideCols = Array.from({ length: 12 }, (_, i) => ({ name: `c${i}`, type: "DOUBLE" }));
+        const wideRes = await computeTableColumnSparklines({
+          provider: wProv,
+          table: "wide_nums",
+          columns: wideCols,
+          totalRows: 50,
+        });
+        assert.equal(wideRes.length, 12);
+        for (const col of wideRes) {
+          assert.equal(col.bins?.length, 10, `expected 10-bin histogram on ${col.column}`);
+        }
+      } finally {
+        wProv.dispose();
+      }
+    } finally {
+      prov.dispose();
+    }
+
+    // Session getColumnSparklines on multi-page local table
+    const mockContext = createMockContext(env.mockVscode);
+    const { webview, postedMessages, dispatch } = createMockWebview();
+    const session = new DripViewSession(
+      mockContext,
+      webview,
+      env.mockVscode.Uri.file(bigDbPath)
+    );
+    try {
+      await session.initialize();
+      await dispatch({ type: "ready" });
+      const qr = postedMessages.find((m) => m.type === "queryResult");
+      assert.ok(qr, "expected initial queryResult");
+      await dispatch({
+        type: "getColumnSparklines",
+        resultId: qr.resultId,
+      });
+      const sparkMsg = postedMessages.find((m) => m.type === "columnSparklines");
+      assert.ok(sparkMsg, "expected columnSparklines message");
+      assert.equal(sparkMsg.resultId, qr.resultId);
+      assert.equal(sparkMsg.sparklines.length, 5);
+      const metricSpark = sparkMsg.sparklines.find((s) => s.column === "metric");
+      assert.equal(metricSpark.scope, "table");
+      assert.equal(metricSpark.totalRows, 620);
+      assert.equal(metricSpark.bins.length, 10);
+
+      // Query result uses in-memory query scope
+      await dispatch({
+        type: "runQuery",
+        sql: "SELECT id, metric FROM events LIMIT 10",
+      });
+      const qr2 = postedMessages.filter((m) => m.type === "queryResult").at(-1);
+      await dispatch({ type: "getColumnSparklines", resultId: qr2.resultId });
+      const sparkMsg2 = postedMessages
+        .filter((m) => m.type === "columnSparklines")
+        .at(-1);
+      assert.equal(sparkMsg2.resultId, qr2.resultId);
+      assert.equal(sparkMsg2.sparklines[0].scope, "query");
+    } finally {
+      session.dispose();
+    }
+
+    // Remote DripDB session summarizes loaded page in memory (no remote background SQL)
+    const savedRemoteEngine = env.mockState.remoteEngine;
+    const savedLargeRemoteMode = env.mockState.largeRemoteMode;
+    env.mockState.remoteEngine = "native";
+    env.mockState.largeRemoteMode = true;
+    try {
+      const mockContext = createMockContext(env.mockVscode);
+      const { webview, postedMessages, dispatch } = createMockWebview();
+      const remoteSession = new DripViewSession(
+        mockContext,
+        webview,
+        env.mockVscode.Uri.parse("dripdb://mysql/conn-1")
+      );
+      try {
+        await remoteSession.initialize();
+        await dispatch({ type: "ready" });
+        const schemaMsg = postedMessages.find((m) => m.type === "schemaLoaded");
+        assert.ok(schemaMsg?.schema?.tables?.length > 0);
+        const firstTable = schemaMsg.schema.tables[0].name;
+        await dispatch({ type: "selectTable", table: firstTable, page: 0 });
+        const qrRemote = postedMessages.filter((m) => m.type === "queryResult").at(-1);
+        assert.ok(qrRemote);
+        assert.equal(
+          qrRemote.sparklinesAutoPaused,
+          "native",
+          "remote native multi-page table should auto-pause sparklines"
+        );
+        const countBefore = postedMessages.length;
+        await dispatch({
+          type: "getColumnSparklines",
+          resultId: qrRemote.resultId,
+        });
+        assert.equal(
+          postedMessages.slice(countBefore).some((m) => m.type === "columnSparklines"),
+          false,
+          "native multi-page table must not emit misleading page-only sparklines"
+        );
+      } finally {
+        remoteSession.dispose();
+      }
+    } finally {
+      env.mockState.remoteEngine = savedRemoteEngine;
+      env.mockState.largeRemoteMode = savedLargeRemoteMode;
+    }
+  });
+
   it("emits imageCells badges and returns full PNG data URLs from getCellValue", async () => {
     const { DripViewSession } = env.exports.ai;
     const pngB64 =
@@ -2176,6 +2375,30 @@ describe("DripViewSession host behavior and single-source-of-truth", () => {
       });
       const cvSorted = postedMessages.filter((m) => m.type === "cellValue").at(-1);
       assert.equal(cvSorted?.image?.dataUrl, `data:image/png;base64,${pngB64}`);
+
+      // Host-routed saveImage writes exact PNG bytes and ignores cancel
+      const savedImgPath = join(sessionDir, "saved_pixel.png");
+      env.mockState.saveDialogUri = env.mockVscode.Uri.file(savedImgPath);
+      await dispatch({
+        type: "saveImage",
+        fileName: "pixel.png",
+        dataUrl: `data:image/png;base64,${pngB64}`,
+      });
+      assert.deepEqual(
+        Array.from(readFileSync(savedImgPath)),
+        Array.from(Buffer.from(pngB64, "base64"))
+      );
+      env.mockState.saveDialogUri = undefined;
+      const beforeCancel = postedMessages.length;
+      await dispatch({
+        type: "saveImage",
+        fileName: "pixel.png",
+        dataUrl: `data:image/png;base64,${pngB64}`,
+      });
+      assert.equal(
+        postedMessages.slice(beforeCancel).some((m) => m.type === "error"),
+        false
+      );
     } finally {
       session.dispose();
     }

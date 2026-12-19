@@ -13,6 +13,7 @@ import type { CellPreviewController } from "./cellPreview";
 import { esc, formatTime, type UiChrome, type WebviewElements } from "./dom";
 import type { EditorController } from "./editor";
 import type { SelectionController } from "./selection";
+import type { SparklinesController } from "./sparklines";
 import {
   VIRTUAL_ROW_HEIGHT,
   VIRTUAL_THRESHOLD,
@@ -48,6 +49,7 @@ import {
 export interface GridController {
   applySettings(settings: ViewerSettings): void;
   renderGrid(): void;
+  rerenderPreservingScroll(): void;
   renderStatusBar(): void;
   renderPagination(): void;
   shouldShowPagination(): boolean;
@@ -75,6 +77,7 @@ export function createGridController(deps: {
   ui: UiChrome;
   selection: SelectionController;
   cellPreview: CellPreviewController;
+  sparklines: SparklinesController;
   onSelectTable: (table: string) => void;
   onRunQuery: () => void;
   onApplyFilter: (filter: {
@@ -101,6 +104,7 @@ export function createGridController(deps: {
     ui,
     selection,
     cellPreview,
+    sparklines,
     onSelectTable,
     onRunQuery,
     onApplyFilter,
@@ -125,6 +129,16 @@ export function createGridController(deps: {
   let cachedRowOffset = 0;
   let scrollRafId: number | null = null;
   let pendingHighlightScroll = false;
+
+  function rerenderPreservingScroll(): void {
+    if (state.columns.length > 0 && state.activeView === "table") {
+      const prevTop = els.gridContainer.scrollTop;
+      const prevLeft = els.gridContainer.scrollLeft;
+      renderGrid();
+      els.gridContainer.scrollTop = prevTop;
+      els.gridContainer.scrollLeft = prevLeft;
+    }
+  }
 
   function setHoveredColumn(nextIdx: number | null): void {
     if (nextIdx === hoveredColIdx) return;
@@ -214,7 +228,14 @@ export function createGridController(deps: {
   function applySettings(settings: ViewerSettings): void {
     const widthChanged =
       state.settings.maxAutoColumnWidth !== settings.maxAutoColumnWidth;
+    const sparklinesChanged =
+      !state.sparklines.userOverridden &&
+      state.sparklines.visible !== settings.columnSparklines;
     state.settings = { ...settings };
+    if (!state.sparklines.userOverridden) {
+      state.sparklines.visible = settings.columnSparklines;
+      sparklines.syncButton();
+    }
     els.dataGrid.classList.toggle(
       "no-type-coloring",
       !settings.semanticTypeColoring
@@ -222,8 +243,15 @@ export function createGridController(deps: {
     if (!settings.columnHoverHighlight) {
       setHoveredColumn(null);
     }
-    if (widthChanged && state.columns.length > 0 && state.activeView === "table") {
-      renderGrid();
+    if (
+      (widthChanged || sparklinesChanged) &&
+      state.columns.length > 0 &&
+      state.activeView === "table"
+    ) {
+      rerenderPreservingScroll();
+      if (sparklinesChanged && sparklines.isEffectiveVisible()) {
+        sparklines.requestForCurrentResult();
+      }
     }
   }
 
@@ -320,6 +348,7 @@ export function createGridController(deps: {
             );
             state.layout.currentColWidths[parsedIdx] = newWidth;
             updateGridTotalWidth();
+            sparklines.updateNarrowClass(th, newWidth);
             if (colName) {
               state.layout.manualColWidths.set(
                 getColWidthKey(state.source, colName),
@@ -356,6 +385,7 @@ export function createGridController(deps: {
         els.dataGrid.style.setProperty(`--col-w-${colIdxAttr}`, `${fitted}px`);
         state.layout.currentColWidths[idx] = fitted;
         updateGridTotalWidth();
+        sparklines.updateNarrowClass(th, fitted);
         state.layout.manualColWidths.set(
           getColWidthKey(state.source, col.name),
           fitted
@@ -891,6 +921,7 @@ export function createGridController(deps: {
   }
 
   function scheduleVirtualUpdate(): void {
+    sparklines.scheduleVisibleCheck();
     if (scrollRafId !== null) return;
     scrollRafId = requestAnimationFrame(() => {
       scrollRafId = null;
@@ -1166,21 +1197,27 @@ export function createGridController(deps: {
       html += `<th class="${sortClass}${sortedClass}${filteredClass}${highlightClass}" data-col-idx="${i}" title="${thTitle}">`;
       html += `<div class="th-top"><span class="col-name">${esc(col.name)}</span>${filterIcon}${arrow}${inspectBtn}</div>`;
       html += `<span class="col-type col-type-${typeFamily}"><span class="col-type-dot" aria-hidden="true"></span>${esc(col.type)}</span>`;
+      if (sparklines.isEffectiveVisible()) {
+        html += sparklines.renderHeaderCellHtml(col, i);
+      }
       html += `<div class="col-resizer" data-col="${i}"></div>`;
       html += "</th>";
     });
     html += '<th class="col-spacer" aria-hidden="true"></th>';
     html += "</tr></thead><tbody>";
 
+    els.dataGrid.classList.toggle("has-sparklines", sparklines.isEffectiveVisible());
+
     const highlightRow = state.highlight?.row ?? null;
     const viewportHeight = els.gridContainer.clientHeight;
+    const headerEstimate = sparklines.isEffectiveVisible() ? 74 : 44;
     const initialScrollTop =
       highlightRow !== null && state.rows.length > VIRTUAL_THRESHOLD
         ? computeRowCenterScrollTop(
             highlightRow,
             state.rows.length,
             viewportHeight,
-            44
+            headerEstimate
           )
         : 0;
 
@@ -1202,6 +1239,8 @@ export function createGridController(deps: {
     initSortHeaders();
     initColumnHeaderContextMenu();
     initColumnInspectButtons();
+    sparklines.initButtons();
+    sparklines.syncButton();
     selection.bindGridSelection();
     if (state.selection.anchor || state.selection.focus) {
       selection.applySelectionVisuals();
@@ -1226,7 +1265,7 @@ export function createGridController(deps: {
     const resultTruncated = isTruncatedSource(state.source);
 
     let rowSummary: string;
-    if (state.totalRowsEstimated && activeTable) {
+    if ((state.totalRowsEstimated || state.totalRows < 0) && activeTable) {
       const countLabel =
         state.totalRows >= 0
           ? `~${state.totalRows.toLocaleString()} rows`
@@ -1235,6 +1274,8 @@ export function createGridController(deps: {
         `<span class="status-item" title="Estimated row count to avoid expensive COUNT(*) scans on large tables">` +
         `${countLabel} <button type="button" class="status-link-btn" id="exact-count-btn" title="Run SELECT COUNT(*) on this table">Exact count</button>` +
         `</span>`;
+    } else if (state.totalRows < 0) {
+      rowSummary = `<span class="status-item">${state.rows.length.toLocaleString()}${state.hasMore ? "+" : ""} rows</span>`;
     } else {
       rowSummary = `<span class="status-item">${state.totalRows.toLocaleString()} row${state.totalRows !== 1 ? "s" : ""}</span>`;
     }
@@ -1259,7 +1300,7 @@ export function createGridController(deps: {
     }
     els.statusBar.innerHTML = parts.join('<span style="opacity:0.3">|</span>');
 
-    if (state.totalRowsEstimated && activeTable) {
+    if ((state.totalRowsEstimated || state.totalRows < 0) && activeTable) {
       const tbl = activeTable;
       const rid = resultId ?? undefined;
       document
@@ -1498,6 +1539,7 @@ export function createGridController(deps: {
   return {
     applySettings,
     renderGrid,
+    rerenderPreservingScroll,
     renderStatusBar,
     renderPagination,
     shouldShowPagination,

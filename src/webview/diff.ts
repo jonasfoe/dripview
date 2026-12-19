@@ -434,6 +434,7 @@ export function createDiffController(deps: {
     els.tableViewBtn.classList.remove("active");
     els.chartViewBtn.classList.remove("active");
     els.diffViewBtn.classList.add("active");
+    els.sparklinesBtn.style.display = "none";
     ui.setViewControlsVisible(true);
     onRenderPagination();
     onDiffTablesUpdated?.();

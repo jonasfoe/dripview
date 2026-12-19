@@ -23,6 +23,7 @@ import {
 } from "./inspector";
 import { createSelectionController } from "./selection";
 import { createSidebarController, type SidebarController } from "./sidebar";
+import { createSparklinesController } from "./sparklines";
 import {
   applyQueryResultToState,
   buildMirroredTableSql,
@@ -398,6 +399,15 @@ inspector = createInspectorController({
   onInspectorChanged: () => grid.syncInspectedColumnHeader(),
 });
 
+const sparklines = createSparklinesController({
+  state,
+  els,
+  bridge,
+  ui,
+  onInspectColumn: (colName) => inspector.openColumn(colName),
+  onRerenderGrid: () => grid.rerenderPreservingScroll(),
+});
+
 grid = createGridController({
   state,
   els,
@@ -406,6 +416,7 @@ grid = createGridController({
   ui,
   selection,
   cellPreview,
+  sparklines,
   onSelectTable: (table) => selectTable(table),
   onRunQuery: () => runQuery(),
   onApplyFilter: handleApplyFilterInput,
@@ -705,6 +716,7 @@ function renderResult(result: QueryResultMsg): void {
     els.chartPanel.style.display = "flex";
     els.diffPanel.style.display = "none";
     els.diffViewBtn.classList.remove("active");
+    sparklines.syncButton();
     charts.populateChartControls();
     charts.ensureChartData();
   } else if (state.activeView === "diff") {
@@ -723,6 +735,7 @@ function renderResult(result: QueryResultMsg): void {
     els.chartPanel.style.display = "none";
     els.diffPanel.style.display = "none";
     grid.renderGrid();
+    sparklines.requestForCurrentResult();
   }
 
   grid.renderPagination();
@@ -763,6 +776,7 @@ function switchView(view: "table" | "chart" | "diff"): void {
     charts.ensureChartData();
   }
   sidebar.syncSidebarActiveState();
+  sparklines.syncTableView();
   grid.renderPagination();
 }
 
@@ -1021,6 +1035,9 @@ bridge.onMessage((msg: WebviewIncomingMessage) => {
     case "columnSummary":
       inspector.handleColumnSummary(msg);
       break;
+    case "columnSparklines":
+      sparklines.handleMessage(msg);
+      break;
     case "snapshotSaved":
       diff.handleSnapshotSaved(msg);
       break;
@@ -1249,6 +1266,10 @@ els.cancelQueryBtn.addEventListener("click", () => {
 els.tableViewBtn.addEventListener("click", () => switchView("table"));
 els.chartViewBtn.addEventListener("click", () => switchView("chart"));
 els.diffViewBtn.addEventListener("click", () => switchView("diff"));
+els.sparklinesBtn.addEventListener("click", (e) => {
+  e.stopPropagation();
+  sparklines.openMenu();
+});
 els.gitUnifiedDiffBtn.addEventListener("click", () => {
   bridge.postMessage({ type: "openUnifiedGitDiff" });
 });

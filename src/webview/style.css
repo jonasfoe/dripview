@@ -1068,6 +1068,180 @@ body.vscode-high-contrast-light .btn-ai {
   background: color-mix(in srgb, var(--vscode-descriptionForeground) 55%, transparent);
 }
 
+/* ─── Inline Column-Header Sparklines ─── */
+
+.sparklines-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.sparklines-caret {
+  font-size: 9px;
+  opacity: 0.8;
+  margin-left: 1px;
+}
+
+.sparklines-menu {
+  min-width: 210px;
+}
+
+.sparklines-menu-header {
+  padding: 5px 10px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--vscode-descriptionForeground);
+  white-space: nowrap;
+}
+
+.sparklines-toggle-btn.active {
+  background: color-mix(in srgb, var(--vscode-focusBorder, #007fd4) 18%, var(--vscode-button-secondaryBackground));
+  color: var(--vscode-editor-foreground);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--vscode-focusBorder, #007fd4) 45%, transparent);
+}
+
+.col-sparkline {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  gap: 2px;
+  height: 26px;
+  margin-top: 4px;
+  padding: 2px 2px 1px;
+  border-radius: 3px;
+  cursor: pointer;
+  transition: background-color 0.12s ease;
+  overflow: hidden;
+}
+
+.col-sparkline:hover {
+  background: color-mix(in srgb, var(--vscode-focusBorder, #007fd4) 14%, transparent);
+}
+
+.sparkline-svg {
+  display: block;
+  width: 100%;
+  height: 16px;
+  flex-shrink: 0;
+}
+
+.sparkline-bar-number {
+  fill: color-mix(in srgb, var(--vscode-charts-blue, #3794ff) 72%, transparent);
+}
+
+.sparkline-bar-date {
+  fill: color-mix(in srgb, var(--vscode-charts-purple, #b180d7) 72%, transparent);
+}
+
+.sparkline-bar-zero {
+  fill: color-mix(in srgb, var(--vscode-descriptionForeground) 18%, transparent);
+}
+
+.col-sparkline:hover .sparkline-bar-number {
+  fill: var(--vscode-charts-blue, #3794ff);
+}
+
+.col-sparkline:hover .sparkline-bar-date {
+  fill: var(--vscode-charts-purple, #b180d7);
+}
+
+.sparkline-null-track {
+  display: flex;
+  width: 100%;
+  height: 2px;
+  border-radius: 1px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--vscode-descriptionForeground) 18%, transparent);
+  flex-shrink: 0;
+}
+
+.sparkline-null-track-thick {
+  height: 3px;
+}
+
+.sparkline-null-fill {
+  height: 100%;
+  background: color-mix(in srgb, var(--vscode-charts-blue, #3794ff) 48%, var(--vscode-descriptionForeground));
+}
+
+.sparkline-null-gap {
+  height: 100%;
+  background: color-mix(in srgb, var(--vscode-charts-orange, #d18616) 72%, transparent);
+}
+
+.sparkline-cat-bar {
+  display: flex;
+  width: 100%;
+  height: 6px;
+  gap: 1px;
+  border-radius: 2px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--vscode-descriptionForeground) 16%, transparent);
+  flex-shrink: 0;
+}
+
+.sparkline-cat-seg {
+  height: 100%;
+  min-width: 1px;
+}
+
+.sparkline-cat-c0 {
+  background: color-mix(in srgb, var(--vscode-charts-blue, #3794ff) 78%, transparent);
+}
+
+.sparkline-cat-c1 {
+  background: color-mix(in srgb, var(--vscode-charts-green, #89d185) 75%, transparent);
+}
+
+.sparkline-cat-c2 {
+  background: color-mix(in srgb, var(--vscode-charts-purple, #b180d7) 75%, transparent);
+}
+
+.sparkline-cat-c3 {
+  background: color-mix(in srgb, var(--vscode-charts-orange, #d18616) 72%, transparent);
+}
+
+.sparkline-cat-c4 {
+  background: color-mix(in srgb, var(--vscode-charts-yellow, #cca700) 72%, transparent);
+}
+
+.sparkline-cat-other {
+  background: color-mix(in srgb, var(--vscode-descriptionForeground) 40%, transparent);
+}
+
+.sparkline-meta {
+  display: block;
+  font-size: 9px;
+  line-height: 11px;
+  font-weight: 400;
+  color: color-mix(in srgb, var(--vscode-descriptionForeground) 82%, transparent);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+
+.sparkline-meta-null {
+  color: var(--vscode-charts-orange, #d18616);
+}
+
+.col-sparkline-narrow .sparkline-meta {
+  display: none;
+}
+
+.col-sparkline-loading {
+  width: 100%;
+  height: 10px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--vscode-descriptionForeground) 12%, transparent);
+  animation: sparkline-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes sparkline-pulse {
+  0%, 100% { opacity: 0.45; }
+  50% { opacity: 0.9; }
+}
+
 .col-type-number .col-type-dot {
   background: var(--vscode-debugTokenExpression-number, var(--vscode-charts-green, #4ec9b0));
 }
@@ -2788,6 +2962,48 @@ button.inspector-stat-item:hover {
   text-overflow: ellipsis;
   white-space: nowrap;
   user-select: text;
+}
+
+.inspector-cat-bar {
+  display: flex;
+  width: 100%;
+  height: 7px;
+  gap: 1px;
+  border-radius: 4px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--vscode-descriptionForeground) 16%, transparent);
+  margin-bottom: 2px;
+}
+
+.inspector-cat-seg {
+  height: 100%;
+  min-width: 2px;
+  border: none;
+  padding: 0;
+  margin: 0;
+  display: block;
+}
+
+button.inspector-cat-seg {
+  cursor: pointer;
+  transition: filter 0.1s ease;
+}
+
+button.inspector-cat-seg:hover {
+  filter: brightness(1.18);
+}
+
+.inspector-cat-null {
+  background: transparent;
+}
+
+.inspector-top-swatch {
+  position: relative;
+  z-index: 1;
+  width: 7px;
+  height: 7px;
+  border-radius: 2px;
+  flex-shrink: 0;
 }
 
 .inspector-top-list {

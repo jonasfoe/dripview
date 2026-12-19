@@ -56,6 +56,10 @@ function readViewerSettings(): {
         "columnHoverHighlight",
         DEFAULT_VIEWER_SETTINGS.columnHoverHighlight
       ),
+      columnSparklines: cfg.get<boolean>(
+        "columnSparklines",
+        DEFAULT_VIEWER_SETTINGS.columnSparklines
+      ),
       maxAutoColumnWidth: normalizeMaxAutoColWidth(
         cfg.get<number>(
           "maxAutoColumnWidth",

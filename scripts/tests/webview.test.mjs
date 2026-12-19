@@ -644,6 +644,21 @@ describe("DripView webview DOM smoke tests", () => {
         "score"
       );
       assert.ok(document.querySelector("#inspector-body svg"));
+      const catSeg = document.querySelector(".inspector-cat-bar button.inspector-cat-seg.sparkline-cat-c0[data-top-idx=\"0\"]");
+      assert.ok(catSeg, "expected clickable categorical proportion bar segment");
+      assert.ok(
+        document.querySelector(".inspector-top-btn .inspector-top-swatch.sparkline-cat-c0"),
+        "expected matching color swatch on top-value row"
+      );
+      const postedBeforeCatFilter = posted.length;
+      catSeg.click();
+      const catFilterMsg = posted
+        .slice(postedBeforeCatFilter)
+        .find((m) => m.type === "selectTable");
+      assert.ok(catFilterMsg, "expected clicking proportion bar segment to trigger filter");
+      assert.equal(catFilterMsg.filters?.[0]?.column, "score");
+      assert.equal(catFilterMsg.filters?.[0]?.op, "eq");
+      assert.equal(catFilterMsg.filters?.[0]?.value, "20");
 
       document.dispatchEvent(
         new win.KeyboardEvent("keydown", {
@@ -749,6 +764,165 @@ describe("DripView webview DOM smoke tests", () => {
       await view?.close();
     }
   });
+
+  it("renders inline column-header sparklines, toggles visibility, and opens inspector on click without sorting", async () => {
+    const view = mountWebview();
+    try {
+      const { document, posted, send } = view;
+      send({
+        type: "queryResult",
+        resultId: 42,
+        columns: [
+          { name: "score", type: "DOUBLE" },
+          { name: "status", type: "VARCHAR" },
+        ],
+        rows: [
+          [10, "open"],
+          [20, "closed"],
+          [null, "open"],
+        ],
+        totalRows: 3,
+        timeMs: 2,
+        table: "items",
+        page: 0,
+        pageSize: 500,
+      });
+
+      await waitFor(
+        () => document.querySelectorAll("#data-grid thead .col-sparkline").length === 2,
+        2000,
+        "sparkline placeholders in headers"
+      );
+
+      // Webview requests sparklines for the rendered result
+      const reqMsg = posted.find((m) => m.type === "getColumnSparklines");
+      assert.ok(reqMsg, "expected getColumnSparklines request");
+      assert.equal(reqMsg.resultId, 42);
+
+      // Host sends sparkline data
+      send({
+        type: "columnSparklines",
+        resultId: 42,
+        sparklines: [
+          {
+            column: "score",
+            typeFamily: "number",
+            scope: "table",
+            totalRows: 3,
+            nonNullCount: 2,
+            nullCount: 1,
+            distinctCount: 2,
+            min: "10",
+            max: "20",
+            bins: [1, 0, 0, 0, 0, 0, 0, 0, 0, 1],
+          },
+          {
+            column: "status",
+            typeFamily: "text",
+            scope: "table",
+            totalRows: 3,
+            nonNullCount: 3,
+            nullCount: 0,
+            distinctCount: 2,
+            topValues: [
+              { value: "open", count: 2, pct: 66.7 },
+              { value: "closed", count: 1, pct: 33.3 },
+            ],
+          },
+        ],
+      });
+
+      assert.ok(
+        document.querySelector('th[data-col-idx="0"] .sparkline-svg'),
+        "numeric column should render SVG histogram"
+      );
+      assert.ok(
+        document.querySelector('th[data-col-idx="1"] .sparkline-cat-bar'),
+        "low-cardinality text column should render stacked category bar"
+      );
+
+      // Clicking sparkline opens Column Inspector without triggering column sort
+      const postedBeforeClick = posted.length;
+      const sparkEl = document.querySelector('th[data-col-idx="0"] .col-sparkline');
+      sparkEl.click();
+      const afterClick = posted.slice(postedBeforeClick);
+      assert.ok(
+        afterClick.some((m) => m.type === "getColumnSummary" && m.column === "score"),
+        "expected getColumnSummary when clicking sparkline"
+      );
+      assert.equal(
+        afterClick.some((m) => m.type === "selectTable" || m.type === "sortQueryResult"),
+        false,
+        "clicking sparkline must not trigger sort"
+      );
+
+      // Toolbar dropdown menu hides and restores sparklines with no data reload
+      const toggleBtn = document.getElementById("sparklines-btn");
+      assert.equal(toggleBtn.getAttribute("aria-pressed"), "true");
+      assert.ok(
+        toggleBtn.textContent?.includes("· 3"),
+        `expected exact row count badge on button, got: ${toggleBtn.textContent}`
+      );
+      toggleBtn.click();
+      const offItem = Array.from(document.querySelectorAll(".sparklines-menu .dropdown-item")).find(
+        (el) => el.textContent?.includes("Off (Hide sparklines)")
+      );
+      assert.ok(offItem, "expected Off item in sparklines menu");
+      offItem.click();
+      assert.equal(toggleBtn.getAttribute("aria-pressed"), "false");
+      assert.equal(
+        document.querySelectorAll("#data-grid thead .col-sparkline").length,
+        0
+      );
+      toggleBtn.click();
+      const fullItem = Array.from(document.querySelectorAll(".sparklines-menu .dropdown-item")).find(
+        (el) => el.textContent?.includes("Full table")
+      );
+      assert.ok(fullItem, "expected Full table item in sparklines menu");
+      fullItem.click();
+      assert.equal(toggleBtn.getAttribute("aria-pressed"), "true");
+      assert.equal(
+        document.querySelectorAll("#data-grid thead .col-sparkline").length,
+        2
+      );
+
+      // Fresh mount respects settingsUpdated columnSparklines: false
+      const view2 = mountWebview();
+      try {
+        view2.send({
+          type: "settingsUpdated",
+          settings: {
+            semanticTypeColoring: true,
+            columnHoverHighlight: true,
+            columnSparklines: false,
+            maxAutoColumnWidth: 380,
+          },
+        });
+        view2.send({
+          type: "queryResult",
+          resultId: 1,
+          columns: [{ name: "x", type: "INTEGER" }],
+          rows: [[1]],
+          totalRows: 1,
+          timeMs: 1,
+          table: "t",
+        });
+        assert.equal(
+          view2.document.querySelectorAll("#data-grid thead .col-sparkline").length,
+          0
+        );
+        assert.equal(
+          view2.posted.some((m) => m.type === "getColumnSparklines"),
+          false
+        );
+      } finally {
+        await view2.close();
+      }
+    } finally {
+      await view.close();
+    }
+  });
+
   it("includes img-src data: CSP, renders grid image pills, and opens inline image preview for non-truncated blob cells", async () => {
     const pngB64 =
       "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
@@ -841,6 +1015,227 @@ describe("DripView webview DOM smoke tests", () => {
       document.getElementById("cell-preview-close").click();
       assert.equal(document.getElementById("cell-preview-media")?.style.display, "none");
       assert.equal(document.getElementById("cell-preview-download")?.style.display, "none");
+    } finally {
+      await view.close();
+    }
+  });
+
+  it("never shows -1 rows, auto-pauses sparklines on remote/native tables, and labels sampled scope", async () => {
+    const view = mountWebview();
+    try {
+      const { document, posted, send } = view;
+      // Remote multi-page table with unknown row count (-1)
+      send({
+        type: "queryResult",
+        resultId: 10,
+        columns: [{ name: "label", type: "BIGINT" }],
+        rows: Array.from({ length: 50 }, () => [0]),
+        totalRows: -1,
+        totalRowsEstimated: true,
+        hasMore: true,
+        sparklinesAutoPaused: "remote",
+        timeMs: 12,
+        table: "diamonds",
+        page: 0,
+        pageSize: 50,
+      });
+
+      const statusText = document.getElementById("status-bar")?.textContent ?? "";
+      assert.equal(statusText.includes("-1 rows"), false, `status bar must never show -1 rows: ${statusText}`);
+      assert.ok(statusText.includes("50+ rows"), `expected 50+ rows, got: ${statusText}`);
+      assert.ok(document.getElementById("exact-count-btn"), "expected Exact count button");
+
+      // Sparklines auto-paused on open -> no auto request, button shows paused & enabled
+      assert.equal(document.querySelectorAll("#data-grid thead .col-sparkline").length, 0);
+      assert.equal(posted.some((m) => m.type === "getColumnSparklines"), false);
+      const btn = document.getElementById("sparklines-btn");
+      assert.equal(btn.disabled, false);
+      assert.equal(btn.getAttribute("aria-pressed"), "false");
+      assert.ok(btn.textContent?.includes("paused"), `expected paused label, got: ${btn.textContent}`);
+
+      // Receiving columnSummary while paused must NOT inject sparkline headers
+      send({
+        type: "columnSummary",
+        resultId: 10,
+        column: "label",
+        summary: {
+          column: "label",
+          columnType: "BIGINT",
+          typeFamily: "number",
+          scope: "table",
+          totalRows: 100,
+          nonNullCount: 100,
+          nullCount: 0,
+          distinctCount: 2,
+          min: "0",
+          max: "1",
+        },
+      });
+      assert.equal(document.querySelectorAll("#data-grid thead .col-sparkline").length, 0);
+
+      // Open menu and pick Sampled (50K rows) -> sends allowRemoteScan: true, mode: "sampled"
+      btn.click();
+      const sampledItem = Array.from(document.querySelectorAll(".sparklines-menu .dropdown-item")).find(
+        (el) => el.textContent?.includes("Sampled (50K rows)")
+      );
+      assert.ok(sampledItem, "expected Sampled (50K rows) menu item");
+      sampledItem.click();
+      const optInReq = posted.find((m) => m.type === "getColumnSparklines" && m.resultId === 10);
+      assert.ok(optInReq, "expected opt-in getColumnSparklines");
+      assert.equal(optInReq.allowRemoteScan, true);
+      assert.equal(optInReq.mode, "sampled");
+
+      // Sampled response transparently updates button label
+      send({
+        type: "columnSparklines",
+        resultId: 10,
+        sparklines: [
+          {
+            column: "label",
+            typeFamily: "number",
+            scope: "sampled",
+            totalRows: 50000,
+            nonNullCount: 50000,
+            nullCount: 0,
+            distinctCount: 2,
+            min: "0",
+            max: "1",
+            bins: [25000, 0, 0, 0, 0, 0, 0, 0, 0, 25000],
+          },
+        ],
+      });
+      assert.ok(btn.textContent?.includes("50K sample"), `expected 50K sample label, got: ${btn.textContent}`);
+
+      // Opening the column inspector / receiving columnSummary must NOT overwrite header sparklines
+      const sparkEl = document.querySelector("#data-grid thead .col-sparkline");
+      assert.ok(sparkEl, "expected rendered .col-sparkline");
+      const sparkHtmlBefore = sparkEl.innerHTML;
+      const sparkTitleBefore = sparkEl.getAttribute("title");
+      send({
+        type: "columnSummary",
+        resultId: 10,
+        column: "label",
+        summary: {
+          column: "label",
+          columnType: "BIGINT",
+          typeFamily: "number",
+          scope: "table",
+          totalRows: 1200,
+          nonNullCount: 1100,
+          nullCount: 100,
+          distinctCount: 10,
+          min: "0",
+          max: "10",
+          histogramKind: "numeric",
+          histogram: [
+            { low: 0, high: 5, count: 900, lowLabel: "0", highLabel: "5" },
+            { low: 5, high: 10, count: 200, lowLabel: "5", highLabel: "10" },
+          ],
+        },
+      });
+      assert.equal(sparkEl.innerHTML, sparkHtmlBefore);
+      assert.equal(sparkEl.getAttribute("title"), sparkTitleBefore);
+
+      // Switch to Full table (exact) -> sends mode: "full", allowRemoteScan: true
+      const postedBeforeFull = posted.length;
+      btn.click();
+      const fullExactItem = Array.from(document.querySelectorAll(".sparklines-menu .dropdown-item")).find(
+        (el) => el.textContent?.includes("Full table (exact)")
+      );
+      assert.ok(fullExactItem, "expected Full table (exact) menu item");
+      fullExactItem.click();
+      const fullReq = posted.slice(postedBeforeFull).find((m) => m.type === "getColumnSparklines");
+      assert.ok(fullReq, "expected full scan getColumnSparklines");
+      assert.equal(fullReq.mode, "full");
+      assert.equal(fullReq.allowRemoteScan, true);
+
+      // Native auto-paused disables the toggle button
+      send({
+        type: "queryResult",
+        resultId: 11,
+        columns: [{ name: "id", type: "INT" }],
+        rows: [[1]],
+        totalRows: 1000,
+        hasMore: true,
+        sparklinesAutoPaused: "native",
+        timeMs: 5,
+        table: "users",
+      });
+      assert.equal(btn.disabled, true);
+      assert.equal(btn.getAttribute("aria-pressed"), "false");
+    } finally {
+      await view.close();
+    }
+  });
+
+  it("hides sparklines button on Chart/Diff views and syncs Table headers when switching back", async () => {
+    const view = mountWebview();
+    try {
+      const { document, send } = view;
+      send({
+        type: "queryResult",
+        resultId: 20,
+        columns: [{ name: "score", type: "DOUBLE" }],
+        rows: [[1], [2]],
+        totalRows: 2,
+        timeMs: 1,
+        table: "scores",
+      });
+
+      const btn = document.getElementById("sparklines-btn");
+      assert.equal(btn.style.display, "");
+      assert.equal(document.querySelectorAll("#data-grid thead .col-sparkline").length, 1);
+
+      // Hide button on Chart view
+      document.getElementById("chart-view-btn").click();
+      assert.equal(btn.style.display, "none");
+
+      // Change setting while on Chart view (DOM table is not currently active)
+      send({
+        type: "settingsUpdated",
+        settings: {
+          semanticTypeColoring: true,
+          columnHoverHighlight: true,
+          columnSparklines: false,
+          maxAutoColumnWidth: 380,
+        },
+      });
+
+      // Returning to Table restores button and immediately syncs sparkline header removal
+      document.getElementById("table-view-btn").click();
+      assert.equal(btn.style.display, "");
+      assert.equal(document.querySelectorAll("#data-grid thead .col-sparkline").length, 0);
+
+      // Re-enable sparklines while on Diff view, then switch back to Table -> renders immediately
+      send({
+        type: "diffResult",
+        columns: [{ name: "score", type: "DOUBLE", changed: false }],
+        rows: [],
+        totalRows: 0,
+        page: 0,
+        pageSize: 500,
+        summary: { added: 0, removed: 0, changed: 0, unchanged: 0 },
+        snapshotLabel: "A",
+        currentLabel: "B",
+        snapshotTruncated: false,
+        currentTruncated: false,
+        onlyChanges: false,
+      });
+      assert.equal(btn.style.display, "none");
+
+      send({
+        type: "settingsUpdated",
+        settings: {
+          semanticTypeColoring: true,
+          columnHoverHighlight: true,
+          columnSparklines: true,
+          maxAutoColumnWidth: 380,
+        },
+      });
+
+      document.getElementById("table-view-btn").click();
+      assert.equal(btn.style.display, "");
+      assert.equal(document.querySelectorAll("#data-grid thead .col-sparkline").length, 1);
     } finally {
       await view.close();
     }

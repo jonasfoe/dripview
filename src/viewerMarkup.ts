@@ -179,6 +179,15 @@ ${bodyPrefixBlock}  <div class="app">
         <button type="button" class="git-diff-launch-btn" id="git-unified-diff-btn" style="display:none" title="Open unified DripView tabular diff against Working Tree">Unified Diff ⇄</button>
         <button type="button" class="engine-mode-btn" id="engine-mode-btn" style="display:none"></button>
         <div class="view-toggle-right" id="view-toggle-right" style="display:none">
+          <button type="button" class="btn btn-secondary btn-sm sparklines-toggle-btn active" id="sparklines-btn" aria-pressed="true" aria-haspopup="menu" aria-expanded="false" title="Configure inline column-header sparklines">
+            <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+              <rect x="1" y="9" width="2.5" height="6" rx="0.5"/>
+              <rect x="5" y="4" width="2.5" height="11" rx="0.5"/>
+              <rect x="9" y="6" width="2.5" height="9" rx="0.5"/>
+              <rect x="13" y="2" width="2.5" height="13" rx="0.5"/>
+            </svg>
+            Sparklines <span class="sparklines-caret" aria-hidden="true">▾</span>
+          </button>
           <button class="btn btn-secondary btn-sm" id="snapshot-btn" title="Save a snapshot of the current view to compare against another query or attached file/table (use + in Schema to attach files)">Snapshot</button>
           <button class="btn btn-secondary btn-sm" id="compare-btn" style="display:none">Compare</button>
         </div>

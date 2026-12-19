@@ -2705,6 +2705,84 @@ describe("DripView pure unit tests", () => {
       true
     );
   });
+
+  it("computes in-memory column sparklines", () => {
+    const {
+      computeColumnSparklinesInMemory,
+      SPARKLINE_BINS,
+    } = env.exports;
+
+    const cols = [
+      { name: "score", type: "DOUBLE" },
+      { name: "created_at", type: "TIMESTAMP" },
+      { name: "active", type: "BOOLEAN" },
+      { name: "status", type: "VARCHAR" },
+      { name: "user_id", type: "VARCHAR" },
+      { name: "empty_col", type: "INTEGER" },
+      { name: "const_col", type: "INTEGER" },
+    ];
+    const rows = Array.from({ length: 20 }, (_, i) => [
+      i === 19 ? null : i * 5,
+      i === 0 ? null : new Date(Date.UTC(2025, 0, 1 + i)).toISOString(),
+      i % 4 === 0 ? null : i % 2 === 0,
+      i % 3 === 0 ? "open" : i % 3 === 1 ? "closed" : "pending",
+      `u_${i}`,
+      null,
+      42,
+    ]);
+
+    const sparks = computeColumnSparklinesInMemory(rows, cols, { scope: "query" });
+    assert.equal(sparks.length, cols.length);
+
+    const score = sparks.find((s) => s.column === "score");
+    assert.equal(score.typeFamily, "number");
+    assert.equal(score.scope, "query");
+    assert.equal(score.totalRows, 20);
+    assert.equal(score.nonNullCount, 19);
+    assert.equal(score.nullCount, 1);
+    assert.equal(score.min, "0");
+    assert.equal(score.max, "90");
+    assert.equal(score.bins.length, SPARKLINE_BINS);
+    assert.equal(
+      score.bins.reduce((a, b) => a + b, 0),
+      19
+    );
+
+    const created = sparks.find((s) => s.column === "created_at");
+    assert.equal(created.typeFamily, "date");
+    assert.equal(created.nullCount, 1);
+    assert.equal(created.bins.length, SPARKLINE_BINS);
+    assert.equal(
+      created.bins.reduce((a, b) => a + b, 0),
+      19
+    );
+
+    const active = sparks.find((s) => s.column === "active");
+    assert.equal(active.typeFamily, "bool");
+    assert.equal(active.nullCount, 5);
+    assert.ok(active.topValues && active.topValues.length === 2);
+
+    const status = sparks.find((s) => s.column === "status");
+    assert.equal(status.distinctCount, 3);
+    assert.equal(status.topValues.length, 3);
+    assert.equal(status.topValues[0].value, "closed");
+
+    const userId = sparks.find((s) => s.column === "user_id");
+    assert.equal(userId.distinctCount, 20);
+    assert.equal(userId.topValues, undefined);
+
+    const emptyCol = sparks.find((s) => s.column === "empty_col");
+    assert.equal(emptyCol.nonNullCount, 0);
+    assert.equal(emptyCol.nullCount, 20);
+    assert.equal(emptyCol.bins, undefined);
+
+    const constCol = sparks.find((s) => s.column === "const_col");
+    assert.equal(constCol.distinctCount, 1);
+    assert.equal(constCol.bins, undefined);
+    assert.equal(constCol.min, "42");
+    assert.equal(constCol.max, "42");
+  });
+
   it("sniffs image bytes, extracts struct images, and detects base64/data-URI strings", () => {
     const {
       sniffImageBytes,

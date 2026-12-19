@@ -17,6 +17,7 @@ on:
           - linux-arm64
           - darwin-arm64
           - darwin-x64
+          - web
       republish_tag:
         description: "Existing release tag (e.g. v0.1.0) to re-publish VSIX assets from GitHub Releases without rebuilding"
         required: false
@@ -81,6 +82,7 @@ jobs:
               {"target": "darwin-arm64", "os": "macos-15"},
               {"target": "darwin-x64", "os": "macos-15-intel"},
               {"target": "win32-x64", "os": "windows-latest"},
+              {"target": "web", "os": "ubuntu-latest"},
           ]
           sel = os.environ["TARGET"]
           items = full if sel == "all" else [m for m in full if m["target"] == sel]
@@ -108,28 +110,47 @@ jobs:
 
       - run: npm ci
       - run: npm run typecheck
-      - run: npm run build
-      - run: npx --yes @vscode/vsce package --target ${{ matrix.target }}
+      - name: Build and package desktop VSIX
+        if: matrix.target != 'web'
+        run: |
+          npm run build
+          npx --yes @vscode/vsce package --target ${{ matrix.target }}
+      - name: Build and package web VSIX
+        if: matrix.target == 'web'
+        run: npm run package:web
 
       - name: Verify required runtime assets and native DuckDB binding in VSIX
+        if: matrix.target != 'web'
         shell: bash
         run: |
           vsix=$(ls -1 *.vsix | head -n 1)
           echo "Checking $vsix for required runtime assets and @duckdb/node-bindings-${{ matrix.target }}/duckdb.node"
           python3 -c '
-          import sys, zipfile
+          import json, sys, zipfile
           z = zipfile.ZipFile(sys.argv[1])
           names = set(z.namelist())
           required = [
               "extension/dist/extension.js",
               "extension/dist/webview.js",
+              "extension/dist/editor.js",
               "extension/src/webview/style.css",
               "extension/skills/dripview/SKILL.md",
               "extension/images/icon.png",
           ]
           missing = [r for r in required if r not in names]
           hits = [n for n in names if "node-bindings-${{ matrix.target }}/duckdb.node" in n]
-          forbidden = [n for n in names if n.lower().endswith(".mp4") or n.startswith("extension/assets/")]
+          forbidden = [
+              n for n in names
+              if n.lower().endswith(".mp4")
+              or n.startswith("extension/assets/")
+              or "dist/web/" in n
+              or n.endswith(".wasm")
+              or n == "extension/tsconfig.web.json"
+          ]
+          pkg = json.loads(z.read("extension/package.json"))
+          if pkg.get("main") != "./dist/extension.js" or "browser" in pkg:
+              print("Unexpected desktop package.json entrypoints:", pkg.get("main"), pkg.get("browser"))
+              sys.exit(1)
           if missing:
               print("Missing required assets:", missing)
               sys.exit(1)
@@ -137,9 +158,54 @@ jobs:
               print("Missing native DuckDB binding for ${{ matrix.target }}")
               sys.exit(1)
           if forbidden:
-              print("Unexpected repo-only assets in VSIX:", forbidden)
+              print("Unexpected assets in desktop VSIX:", forbidden)
               sys.exit(1)
-          print("Verified runtime assets and native binding:", hits)
+          print("Verified desktop runtime assets and native binding:", hits)
+          ' "$vsix"
+
+      - name: Verify required web runtime assets and WASM engine in VSIX
+        if: matrix.target == 'web'
+        shell: bash
+        run: |
+          vsix=$(ls -1 *.vsix | head -n 1)
+          echo "Checking $vsix for required web runtime assets and DuckDB-Wasm"
+          python3 -c '
+          import json, sys, zipfile
+          z = zipfile.ZipFile(sys.argv[1])
+          names = set(z.namelist())
+          required = [
+              "extension/dist/web/extension.js",
+              "extension/dist/web/runtime.js",
+              "extension/dist/web/wasm/duckdb-eh.wasm",
+              "extension/dist/web/wasm/duckdb-browser-eh.worker.js",
+              "extension/dist/webview.js",
+              "extension/dist/editor.js",
+              "extension/src/webview/style.css",
+              "extension/skills/dripview/SKILL.md",
+              "extension/images/icon.png",
+          ]
+          missing = [r for r in required if r not in names]
+          forbidden = [
+              n for n in names
+              if n == "extension/dist/extension.js"
+              or "node_modules/" in n
+              or n.endswith(".map")
+              or n.endswith(".node")
+              or n == "extension/tsconfig.web.json"
+              or n.lower().endswith(".mp4")
+              or n.startswith("extension/assets/")
+          ]
+          pkg = json.loads(z.read("extension/package.json"))
+          if pkg.get("browser") != "./dist/web/extension.js" or "main" in pkg:
+              print("Unexpected web package.json entrypoints:", pkg.get("main"), pkg.get("browser"))
+              sys.exit(1)
+          if missing:
+              print("Missing required web assets:", missing)
+              sys.exit(1)
+          if forbidden:
+              print("Unexpected assets in web VSIX:", forbidden)
+              sys.exit(1)
+          print("Verified web runtime assets and WASM engine:", len(names), "entries")
           ' "$vsix"
 
       - uses: actions/upload-artifact@v7

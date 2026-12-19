@@ -60,6 +60,7 @@ Forked from [caioricciuti/vs-duckdb-viewer](https://github.com/caioricciuti/vs-d
 - **Git diff & key-column compare** — Inspect SCM `git:` revisions or launch unified Git, snapshot, and table-to-table diffs with schema badges and key-column matching.
 - **Safe browsing, copy & export** — Paginated host-side browsing with cell truncation on large values, spreadsheet-ready TSV range copy, and CSV/Parquet/JSON file export.
 - **Databases, DripGrep & `/dripview` AI** — Attach files or live MySQL/PostgreSQL databases (via DripDB) for cross-source joins, trace cells in DripGrep, and query with `/dripview` in VS Code Chat.
+- **VS Code for the Web** — Dedicated `--target web` DuckDB-Wasm build for `vscode.dev` and GitLab Web IDE (Parquet, CSV/TSV, JSON, DuckDB, Arrow).
 
 > **Note on DuckDB extensions:** Vortex (`.vortex`), Arrow/Feather (`nanoarrow`), SQLite, Excel (`.xlsx`), `.mzpeak`/`.tacozip`/`.zip` (`zipfs`), and Delta/Iceberg/Lance folder datasets load their DuckDB extension lazily on first open (requires internet access once to download and cache locally).
 
@@ -109,9 +110,10 @@ npm run package:linux-arm64
 npm run package:darwin-arm64
 npm run package:darwin-x64
 npm run package:win32-x64
+npm run package:web
 ```
 
-Platform-specific `.vsix` targets are built in CI via `.github/workflows/release.yml` so `@duckdb/node-bindings-<target>` is bundled for every OS/architecture.
+Platform-specific `.vsix` targets are built in CI via `.github/workflows/release.yml` so `@duckdb/node-bindings-<target>` is bundled for every desktop OS/architecture, while `--target web` ships a separate DuckDB-Wasm browser VSIX with zero impact on desktop builds.
 
 ## Keyboard shortcuts
 

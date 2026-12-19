@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - **GeoParquet (`.geoparquet`) support & WKT rendering:** Registered `*.geoparquet` files alongside `.parquet` (including Explorer/SCM menus, folder datasets, and containers) and rendered DuckDB 2.0 `GEOMETRY` / GeoParquet spatial columns as readable WKT strings instead of raw WKB hex blobs, with automatic `spatial` extension / `ignore_unknown_crs` fallback for unrecognized CRS codes.
+- **VS Code for the Web / Open VSX (`--target web`) support:** Added a dedicated DuckDB-Wasm browser build for VS Code for the Web, GitLab Web IDE, and `vscode.dev` supporting Parquet/GeoParquet, CSV, TSV, JSON/JSONL, DuckDB, and Arrow/Feather files entirely in-browser (zero impact on desktop builds).
 
 ### Changed
 - **Materialized `TEMP TABLE` diff caching:** DuckDB diff sessions now materialize `FULL OUTER JOIN` results into a hidden, connection-scoped `TEMP TABLE` so page navigation and **Only changes** toggles read directly from the cache without re-running the join (automatically re-materializing after idle-close reconnects).

@@ -1,0 +1,27 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ES2022",
+    "moduleResolution": "bundler",
+    "lib": ["ES2022", "DOM", "WebWorker"],
+    "strict": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "forceConsistentCasingInFileNames": true,
+    "declaration": false,
+    "sourceMap": true
+  },
+  "include": [
+    "src/web/**/*.ts",
+    "src/shared/**/*.ts",
+    "src/resultState.ts",
+    "src/wkb.ts",
+    "src/columnSummary.ts",
+    "src/duckdbDiff.ts",
+    "src/duckdbFormatSpecs.ts",
+    "src/viewerMarkup.ts",
+    "src/dataProvider.ts",
+    "src/remoteDbProvider.ts"
+  ],
+  "exclude": ["node_modules", "dist"]
+}

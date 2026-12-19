@@ -1,5 +1,5 @@
 import type { IQueryResult } from "./dataProvider";
-import { DIFF_CACHE_TABLE_PREFIX } from "./duckdbFormats";
+import { DIFF_CACHE_TABLE_PREFIX } from "./duckdbFormatSpecs";
 import {
   alignDiffColumns,
   diffValuesEqual,

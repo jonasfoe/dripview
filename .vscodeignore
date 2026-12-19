@@ -15,8 +15,10 @@ node_modules/**/README.md
 .git/**
 tsconfig.json
 tsconfig.webview.json
+tsconfig.web.json
 esbuild.config.js
 assets/**
 **/*.mp4
+*:Zone.Identifier
 CLAUDE.md
 .claude/**

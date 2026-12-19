@@ -340,6 +340,36 @@
       }
     ],
     "menus": {
+      "commandPalette": [
+        {
+          "command": "dripview.openFolder",
+          "when": "!isWeb"
+        },
+        {
+          "command": "dripview.openAt",
+          "when": "!isWeb"
+        },
+        {
+          "command": "dripview.openDatabase",
+          "when": "!isWeb"
+        },
+        {
+          "command": "dripview.attachDatabase",
+          "when": "!isWeb"
+        },
+        {
+          "command": "dripview.diffWithGitHead",
+          "when": "!isWeb"
+        },
+        {
+          "command": "dripview.diffWithGitRevision",
+          "when": "!isWeb"
+        },
+        {
+          "command": "dripview.askAi",
+          "when": "!isWeb"
+        }
+      ],
       "explorer/context": [
         {
           "command": "dripview.openFile",
@@ -348,48 +378,48 @@
         },
         {
           "command": "dripview.diffWithGitHead",
-          "when": "resourceExtname == .db || resourceExtname == .duckdb || resourceExtname == .ddb || resourceExtname == .sqlite || resourceExtname == .sqlite3 || resourceExtname == .xlsx || resourceExtname == .csv || resourceExtname == .tsv || resourceExtname == .parquet || resourceExtname == .geoparquet || resourceExtname == .vortex || resourceExtname == .arrow || resourceExtname == .arrows || resourceExtname == .ipc || resourceExtname == .feather || resourceExtname == .json || resourceExtname == .jsonl || resourceExtname == .ndjson || resourceExtname == .mzpeak || resourceExtname == .tacozip || resourceExtname == .zip || resourceFilename =~ /\\.(csv|tsv|json|jsonl|ndjson)\\.(gz|zst)$/i",
+          "when": "!isWeb && (resourceExtname == .db || resourceExtname == .duckdb || resourceExtname == .ddb || resourceExtname == .sqlite || resourceExtname == .sqlite3 || resourceExtname == .xlsx || resourceExtname == .csv || resourceExtname == .tsv || resourceExtname == .parquet || resourceExtname == .geoparquet || resourceExtname == .vortex || resourceExtname == .arrow || resourceExtname == .arrows || resourceExtname == .ipc || resourceExtname == .feather || resourceExtname == .json || resourceExtname == .jsonl || resourceExtname == .ndjson || resourceExtname == .mzpeak || resourceExtname == .tacozip || resourceExtname == .zip || resourceFilename =~ /\\.(csv|tsv|json|jsonl|ndjson)\\.(gz|zst)$/i)",
           "group": "navigation@2"
         },
         {
           "command": "dripview.diffWithGitRevision",
-          "when": "resourceExtname == .db || resourceExtname == .duckdb || resourceExtname == .ddb || resourceExtname == .sqlite || resourceExtname == .sqlite3 || resourceExtname == .xlsx || resourceExtname == .csv || resourceExtname == .tsv || resourceExtname == .parquet || resourceExtname == .geoparquet || resourceExtname == .vortex || resourceExtname == .arrow || resourceExtname == .arrows || resourceExtname == .ipc || resourceExtname == .feather || resourceExtname == .json || resourceExtname == .jsonl || resourceExtname == .ndjson || resourceExtname == .mzpeak || resourceExtname == .tacozip || resourceExtname == .zip || resourceFilename =~ /\\.(csv|tsv|json|jsonl|ndjson)\\.(gz|zst)$/i",
+          "when": "!isWeb && (resourceExtname == .db || resourceExtname == .duckdb || resourceExtname == .ddb || resourceExtname == .sqlite || resourceExtname == .sqlite3 || resourceExtname == .xlsx || resourceExtname == .csv || resourceExtname == .tsv || resourceExtname == .parquet || resourceExtname == .geoparquet || resourceExtname == .vortex || resourceExtname == .arrow || resourceExtname == .arrows || resourceExtname == .ipc || resourceExtname == .feather || resourceExtname == .json || resourceExtname == .jsonl || resourceExtname == .ndjson || resourceExtname == .mzpeak || resourceExtname == .tacozip || resourceExtname == .zip || resourceFilename =~ /\\.(csv|tsv|json|jsonl|ndjson)\\.(gz|zst)$/i)",
           "group": "navigation@3"
         },
         {
           "command": "dripview.openFolder",
-          "when": "explorerResourceIsFolder",
+          "when": "!isWeb && explorerResourceIsFolder",
           "group": "navigation"
         }
       ],
       "scm/resourceState/context": [
         {
           "command": "dripview.diffWithGitHead",
-          "when": "scmProvider == git && (resourceExtname == .db || resourceExtname == .duckdb || resourceExtname == .ddb || resourceExtname == .sqlite || resourceExtname == .sqlite3 || resourceExtname == .xlsx || resourceExtname == .csv || resourceExtname == .tsv || resourceExtname == .parquet || resourceExtname == .geoparquet || resourceExtname == .vortex || resourceExtname == .arrow || resourceExtname == .arrows || resourceExtname == .ipc || resourceExtname == .feather || resourceExtname == .json || resourceExtname == .jsonl || resourceExtname == .ndjson || resourceExtname == .mzpeak || resourceExtname == .tacozip || resourceExtname == .zip || resourceFilename =~ /\\.(csv|tsv|json|jsonl|ndjson)\\.(gz|zst)$/i)",
+          "when": "!isWeb && scmProvider == git && (resourceExtname == .db || resourceExtname == .duckdb || resourceExtname == .ddb || resourceExtname == .sqlite || resourceExtname == .sqlite3 || resourceExtname == .xlsx || resourceExtname == .csv || resourceExtname == .tsv || resourceExtname == .parquet || resourceExtname == .geoparquet || resourceExtname == .vortex || resourceExtname == .arrow || resourceExtname == .arrows || resourceExtname == .ipc || resourceExtname == .feather || resourceExtname == .json || resourceExtname == .jsonl || resourceExtname == .ndjson || resourceExtname == .mzpeak || resourceExtname == .tacozip || resourceExtname == .zip || resourceFilename =~ /\\.(csv|tsv|json|jsonl|ndjson)\\.(gz|zst)$/i)",
           "group": "navigation"
         },
         {
           "command": "dripview.diffWithGitRevision",
-          "when": "scmProvider == git && (resourceExtname == .db || resourceExtname == .duckdb || resourceExtname == .ddb || resourceExtname == .sqlite || resourceExtname == .sqlite3 || resourceExtname == .xlsx || resourceExtname == .csv || resourceExtname == .tsv || resourceExtname == .parquet || resourceExtname == .geoparquet || resourceExtname == .vortex || resourceExtname == .arrow || resourceExtname == .arrows || resourceExtname == .ipc || resourceExtname == .feather || resourceExtname == .json || resourceExtname == .jsonl || resourceExtname == .ndjson || resourceExtname == .mzpeak || resourceExtname == .tacozip || resourceExtname == .zip || resourceFilename =~ /\\.(csv|tsv|json|jsonl|ndjson)\\.(gz|zst)$/i)",
+          "when": "!isWeb && scmProvider == git && (resourceExtname == .db || resourceExtname == .duckdb || resourceExtname == .ddb || resourceExtname == .sqlite || resourceExtname == .sqlite3 || resourceExtname == .xlsx || resourceExtname == .csv || resourceExtname == .tsv || resourceExtname == .parquet || resourceExtname == .geoparquet || resourceExtname == .vortex || resourceExtname == .arrow || resourceExtname == .arrows || resourceExtname == .ipc || resourceExtname == .feather || resourceExtname == .json || resourceExtname == .jsonl || resourceExtname == .ndjson || resourceExtname == .mzpeak || resourceExtname == .tacozip || resourceExtname == .zip || resourceFilename =~ /\\.(csv|tsv|json|jsonl|ndjson)\\.(gz|zst)$/i)",
           "group": "navigation@2"
         }
       ],
       "editor/title": [
         {
           "command": "dripview.diffWithGitHead",
-          "when": "activeCustomEditorId == dripview.dataViewer || activeCustomEditorId == dripview.textDataViewer",
+          "when": "!isWeb && (activeCustomEditorId == dripview.dataViewer || activeCustomEditorId == dripview.textDataViewer)",
           "group": "navigation"
         }
       ],
       "editor/title/context": [
         {
           "command": "dripview.diffWithGitHead",
-          "when": "activeCustomEditorId == dripview.dataViewer || activeCustomEditorId == dripview.textDataViewer",
+          "when": "!isWeb && (activeCustomEditorId == dripview.dataViewer || activeCustomEditorId == dripview.textDataViewer)",
           "group": "navigation"
         },
         {
           "command": "dripview.diffWithGitRevision",
-          "when": "activeCustomEditorId == dripview.dataViewer || activeCustomEditorId == dripview.textDataViewer",
+          "when": "!isWeb && (activeCustomEditorId == dripview.dataViewer || activeCustomEditorId == dripview.textDataViewer)",
           "group": "navigation@2"
         }
       ]
@@ -447,9 +477,10 @@
   },
   "scripts": {
     "build": "node esbuild.config.js",
+    "build:web": "node esbuild.config.js --web",
     "watch": "node esbuild.config.js --watch",
-    "typecheck": "tsc --noEmit && tsc -p tsconfig.webview.json --noEmit",
-    "smoke-test": "node --test scripts/tests/unit.test.mjs scripts/tests/formats.test.mjs scripts/tests/ai.test.mjs scripts/tests/session.test.mjs scripts/tests/tls.test.mjs scripts/tests/diff.test.mjs scripts/tests/webview.test.mjs",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.webview.json --noEmit && tsc -p tsconfig.web.json --noEmit",
+    "smoke-test": "node --test scripts/tests/unit.test.mjs scripts/tests/formats.test.mjs scripts/tests/ai.test.mjs scripts/tests/session.test.mjs scripts/tests/tls.test.mjs scripts/tests/diff.test.mjs scripts/tests/webview.test.mjs scripts/tests/web.test.mjs",
     "test:unit": "node --test scripts/tests/unit.test.mjs",
     "test:formats": "node --test scripts/tests/formats.test.mjs",
     "test:ai": "node --test scripts/tests/ai.test.mjs",
@@ -457,11 +488,13 @@
     "test:tls": "node --test scripts/tests/tls.test.mjs",
     "test:diff": "node --test scripts/tests/diff.test.mjs",
     "test:webview": "node --test scripts/tests/webview.test.mjs",
+    "test:web": "node --test scripts/tests/web.test.mjs",
     "test:integration": "node scripts/run-db-integration.mjs all",
     "test:integration:mysql": "node scripts/run-db-integration.mjs mysql",
     "test:integration:mariadb": "node scripts/run-db-integration.mjs mariadb",
     "test:integration:postgres": "node scripts/run-db-integration.mjs postgres",
     "package": "npm run build && npx --yes @vscode/vsce package",
+    "package:web": "node scripts/package-web.mjs",
     "package:darwin-arm64": "npm run build && npx --yes @vscode/vsce package --target darwin-arm64",
     "package:darwin-x64": "npm run build && npx --yes @vscode/vsce package --target darwin-x64",
     "package:linux-x64": "npm run build && npx --yes @vscode/vsce package --target linux-x64",
@@ -481,6 +514,7 @@
     "@codemirror/search": "^6.7.3",
     "@codemirror/state": "^6.6.0",
     "@codemirror/view": "^6.44.3",
+    "@duckdb/duckdb-wasm": "1.32.0",
     "@types/node": "^25.5.2",
     "@types/vscode": "^1.100.0",
     "esbuild": "^0.28.2",

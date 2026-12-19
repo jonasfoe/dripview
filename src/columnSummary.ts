@@ -1,5 +1,5 @@
 import type { IDataProvider } from "./dataProvider";
-import { quoteTableRef } from "./duckdbFormats";
+import { quoteTableRef } from "./duckdbFormatSpecs";
 import { quoteRemoteTable } from "./remoteDbProvider";
 import {
   buildWhereClauseSql,

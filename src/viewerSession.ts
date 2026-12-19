@@ -20,6 +20,11 @@ import { DuckDBProvider } from "./duckdbProvider";
 import { formatVirtualDisplayLabel } from "./gitSupport";
 import { quoteRemoteTable } from "./remoteDbProvider";
 import {
+  SCRATCHPAD_URI_SCHEME,
+  formatScratchpadLabel,
+  isSchemaMutatingSql,
+} from "./scratchpadUri";
+import {
   buildWrappedQuerySql,
   buildWrappedSortedSql,
   deriveActiveResultSql,
@@ -271,9 +276,11 @@ export class DripViewSession implements vscode.Disposable {
         : sourceUri.toString();
     const displayLabel = gitDiffConfig
       ? `${path.basename(gitDiffConfig.workingFilePath)} (${gitDiffConfig.baseDisplayRef} ↔ Working Tree)`
-      : sourceUri.scheme !== "file"
-        ? formatVirtualDisplayLabel(sourceUri)
-        : undefined;
+      : sourceUri.scheme.toLowerCase() === SCRATCHPAD_URI_SCHEME
+        ? formatScratchpadLabel(sourceUri)
+        : sourceUri.scheme !== "file"
+          ? formatVirtualDisplayLabel(sourceUri)
+          : undefined;
     this.webview.html = getViewerHtml(
       this.webview,
       this.context.extensionUri,
@@ -1719,6 +1726,22 @@ export class DripViewSession implements vscode.Disposable {
                 ? { colIdx: sortColIdx, dir: sortDir }
                 : undefined,
           });
+          if (
+            isSchemaMutatingSql(msg.sql) &&
+            this.provider.engineKind === "duckdb" &&
+            !isStale()
+          ) {
+            const refreshedSchema = await this.provider.getSchema({
+              lazyCounts: true,
+            });
+            if (!isStale()) {
+              this.cachedSchema = refreshedSchema;
+              await this.webview.postMessage({
+                type: "schemaLoaded",
+                schema: refreshedSchema,
+              });
+            }
+          }
           break;
         }
         case "cancelQuery": {
@@ -2511,6 +2534,7 @@ export class DripViewSession implements vscode.Disposable {
         if (!this.provider) {
           throw new Error("DripView session is not initialized yet.");
         }
+        const hadNoTables = (this.cachedSchema?.tables.length ?? 0) === 0;
         const updatedSchema = await this.provider.getSchema({
           lazyCounts: true,
         });
@@ -2519,6 +2543,13 @@ export class DripViewSession implements vscode.Disposable {
           type: "schemaLoaded",
           schema: updatedSchema,
         });
+        if (
+          hadNoTables &&
+          !this.activeResult &&
+          updatedSchema.tables.length > 0
+        ) {
+          await this.applyTarget({ table: updatedSchema.tables[0].name });
+        }
         return updatedSchema;
       },
       postError: async (message: string) => {

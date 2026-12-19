@@ -253,7 +253,18 @@ export async function queryAttachedSchemaTables(
 
   const tempAttachNames = new Set(
     attachedSources
-      .filter((s) => s.kind === "file" && s.useTempView)
+      .filter(
+        (s) =>
+          (s.kind === "file" && s.useTempView) ||
+          (s.kind === "remote-url" && !s.isAttachedDb && s.useTempView)
+      )
+      .map((s) => s.alias)
+  );
+  const remoteTempNames = new Set(
+    attachedSources
+      .filter(
+        (s) => s.kind === "remote-url" && !s.isAttachedDb && s.useTempView
+      )
       .map((s) => s.alias)
   );
   if (tempAttachNames.size > 0) {
@@ -289,7 +300,7 @@ export async function queryAttachedSchemaTables(
       if (cached) {
         rowCount = cached.count;
         if (cached.estimated) rowCountEstimated = true;
-      } else if (!lazyCounts) {
+      } else if (!lazyCounts && !remoteTempNames.has(tableName)) {
         rowCount = await countTableExact(conn, ctx, tableName);
       }
       tables.push({
@@ -305,8 +316,16 @@ export async function queryAttachedSchemaTables(
   }
 
   for (const src of attachedSources) {
-    if (src.kind === "file") continue;
-    const isRemote = src.kind === "mysql" || src.kind === "postgres";
+    if (
+      src.kind === "file" ||
+      (src.kind === "remote-url" && !src.isAttachedDb)
+    ) {
+      continue;
+    }
+    const isRemote =
+      src.kind === "mysql" ||
+      src.kind === "postgres" ||
+      src.kind === "remote-url";
     const schemaFilter =
       src.kind === "mysql"
         ? `table_schema = '${escapeSqlLiteral(src.params.database)}'`

@@ -14,6 +14,7 @@ import {
 import type { DataConnectionSummary, IDataProvider } from "./dataProvider";
 import { stripDataExtension } from "./duckdbFormats";
 import { DuckDBProvider } from "./duckdbProvider";
+import { promptRemoteDatasetUri } from "./remoteUrlPrompt";
 import {
   ATTACHABLE_DATA_EXTENSIONS,
   DATABASE_FILE_EXTENSIONS,
@@ -189,6 +190,7 @@ export async function showAttachPicker(
       action?:
         | "dataFile"
         | "localDb"
+        | "remoteUrl"
         | "remote"
         | "addRemote"
         | "installDripDb";
@@ -209,6 +211,13 @@ export async function showAttachPicker(
       description: ".duckdb, .ddb, .sqlite, .sqlite3, .db",
       action: "localDb",
     });
+    if (typeof host.provider.attachRemoteUrl === "function") {
+      items.push({
+        label: "$(globe) Attach Remote Dataset / URL…",
+        description: "hf://, s3://, gs://, https://, or MotherDuck (md:)",
+        action: "remoteUrl",
+      });
+    }
 
     if (connections.length > 0 || hasProvider) {
       items.push({
@@ -256,6 +265,26 @@ export async function showAttachPicker(
       case "localDb":
         await attachLocalDatabaseDialog(host);
         break;
+      case "remoteUrl": {
+        if (!host.provider.attachRemoteUrl) break;
+        const pickedRemote = await promptRemoteDatasetUri({
+          title: "Attach Remote Dataset / URL",
+          placeHolder:
+            "Paste a custom URI or pick a public dataset to attach",
+        });
+        if (!pickedRemote) break;
+        const actualAlias = await host.provider.attachRemoteUrl(
+          pickedRemote.parsed.normalizedUri,
+          pickedRemote.parsed.tableName,
+          pickedRemote.motherDuckToken
+        );
+        host.attachedSourceAliases.set(
+          `remote-url:${pickedRemote.parsed.normalizedUri}`,
+          actualAlias
+        );
+        await host.refreshAttachedSchema();
+        break;
+      }
       case "remote":
         if (picked.conn) {
           await attachRemoteConnection(host, picked.conn);

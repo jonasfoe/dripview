@@ -27,11 +27,9 @@ import {
   materializeGitFile,
   parseGitUri,
 } from "./gitSupport";
-import {
-  PUBLIC_REMOTE_DATASETS,
-  isRemoteDatasetUri,
-  parseRemoteDatasetUri,
-} from "./remoteDatasetUri";
+import { parseRemoteDatasetUri } from "./remoteDatasetUri";
+import { promptRemoteDatasetUri } from "./remoteUrlPrompt";
+import { createScratchpadUriString } from "./scratchpadUri";
 import { sessionRegistry } from "./sessionRegistry";
 import {
   DATABASE_FILE_EXTENSIONS,
@@ -496,79 +494,40 @@ export function activate(context: vscode.ExtensionContext): DripViewApi {
   );
 
   const openRemoteUrl = async (rawArg?: string): Promise<void> => {
-    let rawUri = typeof rawArg === "string" ? rawArg.trim() : "";
-    if (!rawUri) {
-      type RemotePick = vscode.QuickPickItem & { uri?: string; custom?: boolean };
-      const items: RemotePick[] = [
-        {
-          label: "$(link) Enter custom URL / URI…",
-          description: "hf://, s3://, gs://, https://, or md:",
-          detail: "Open any remote dataset directly via DuckDB httpfs or MotherDuck",
-          custom: true,
-        },
-        ...PUBLIC_REMOTE_DATASETS.map((preset) => ({
-          label: `$(globe) ${preset.label}`,
-          description: preset.format,
-          detail: `${preset.uri} — ${preset.description}`,
-          uri: preset.uri,
-        })),
-      ];
-      const picked = await vscode.window.showQuickPick(items, {
-        title: "DripView: Open Remote Dataset / URL",
-        placeHolder: "Paste a custom URI or pick a public dataset",
-        matchOnDescription: true,
-        matchOnDetail: true,
-      });
-      if (!picked) return;
-      if (picked.custom) {
-        const entered = await vscode.window.showInputBox({
-          title: "Open Remote Dataset / URL",
-          prompt: "Enter an hf://, s3://, gs://, https://, or MotherDuck (md:) URI",
-          placeHolder:
-            "hf://datasets/nyu-mll/glue/sst2/validation-00000-of-00001.parquet",
-          ignoreFocusOut: true,
-          validateInput: (val) => {
-            const trimmed = val.trim();
-            if (!trimmed) return "Enter a remote URI";
-            if (!isRemoteDatasetUri(trimmed)) {
-              return "URI must start with hf://, s3://, gs://, r2://, https://, http://, or md:";
-            }
-            try {
-              parseRemoteDatasetUri(trimmed);
-              return null;
-            } catch (err) {
-              return err instanceof Error ? err.message : String(err);
-            }
-          },
-        });
-        if (!entered) return;
-        rawUri = entered.trim();
-      } else if (picked.uri) {
-        rawUri = picked.uri;
-      }
-    }
-
+    const directUri = typeof rawArg === "string" ? rawArg.trim() : "";
     let parsed;
-    try {
-      parsed = parseRemoteDatasetUri(rawUri);
-    } catch (err) {
-      void vscode.window.showErrorMessage(
-        err instanceof Error ? err.message : String(err)
-      );
-      return;
+    let motherDuckToken: string | undefined;
+
+    if (directUri) {
+      try {
+        parsed = parseRemoteDatasetUri(directUri);
+      } catch (err) {
+        void vscode.window.showErrorMessage(
+          err instanceof Error ? err.message : String(err)
+        );
+        return;
+      }
+      if (parsed.isMotherDuck && !process.env.MOTHERDUCK_TOKEN) {
+        const token = await vscode.window.showInputBox({
+          title: "MotherDuck Token",
+          prompt: `Enter your MotherDuck access token for ${parsed.displayLabel} (kept in memory only)`,
+          password: true,
+          ignoreFocusOut: true,
+        });
+        if (token === undefined) return;
+        if (token.trim()) {
+          motherDuckToken = token.trim();
+        }
+      }
+    } else {
+      const picked = await promptRemoteDatasetUri();
+      if (!picked) return;
+      parsed = picked.parsed;
+      motherDuckToken = picked.motherDuckToken;
     }
 
-    if (parsed.isMotherDuck && !process.env.MOTHERDUCK_TOKEN) {
-      const token = await vscode.window.showInputBox({
-        title: "MotherDuck Token",
-        prompt: `Enter your MotherDuck access token for ${parsed.displayLabel} (kept in memory only)`,
-        password: true,
-        ignoreFocusOut: true,
-      });
-      if (token === undefined) return;
-      if (token.trim()) {
-        setTransientMotherDuckToken(parsed.normalizedUri, token.trim());
-      }
+    if (motherDuckToken) {
+      setTransientMotherDuckToken(parsed.normalizedUri, motherDuckToken);
     }
 
     await DripViewPanel.createOrShow(
@@ -577,9 +536,22 @@ export function activate(context: vscode.ExtensionContext): DripViewApi {
     );
   };
 
+  let scratchpadCounter = 0;
+  const newScratchpad = async (): Promise<void> => {
+    scratchpadCounter += 1;
+    await DripViewPanel.createOrShow(
+      context,
+      vscode.Uri.parse(createScratchpadUriString(scratchpadCounter))
+    );
+  };
+
   const openRemoteUrlCmd = vscode.commands.registerCommand(
     "dripview.openRemoteUrl",
     openRemoteUrl
+  );
+  const newScratchpadCmd = vscode.commands.registerCommand(
+    "dripview.newScratchpad",
+    newScratchpad
   );
 
   const aiToolDisposables = registerDripViewTools(context);
@@ -591,6 +563,7 @@ export function activate(context: vscode.ExtensionContext): DripViewApi {
     openFolderCmd,
     openAtCmd,
     openRemoteUrlCmd,
+    newScratchpadCmd,
     diffGitHeadCmd,
     diffGitRevCmd,
     openDbCmd,

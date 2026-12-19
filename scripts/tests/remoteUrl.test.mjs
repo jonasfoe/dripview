@@ -14,7 +14,8 @@ async function loadModules() {
     stdin: {
       contents: `
         export * from "./src/remoteDatasetUri";
-        export { createDuckDBSourceAdapter, RemoteUrlAdapter } from "./src/duckdbAdapters";
+        export * from "./src/scratchpadUri";
+        export { createDuckDBSourceAdapter, RemoteUrlAdapter, ScratchpadAdapter } from "./src/duckdbAdapters";
         export { DuckDBProvider } from "./src/duckdbProvider";
       `,
       resolveDir: REPO_ROOT,
@@ -169,6 +170,54 @@ describe("remoteDatasetUri parsing and browser URL resolution", () => {
     } finally {
       provider.dispose();
       await new Promise((resolve) => server.close(resolve));
+    }
+  });
+
+  it("supports ScratchpadAdapter sessions, DDL schema updates, and attaching local/remote sources", async () => {
+    const mod = await loadModules();
+    assert.equal(mod.isSchemaMutatingSql("CREATE TABLE t AS SELECT 1"), true);
+    assert.equal(mod.isSchemaMutatingSql("  -- note\n/* block */ ATTACH 'x' AS y"), true);
+    assert.equal(mod.isSchemaMutatingSql("DROP VIEW IF EXISTS v"), true);
+    assert.equal(mod.isSchemaMutatingSql("SELECT * FROM t"), false);
+    assert.equal(mod.formatScratchpadLabel("dripview-scratchpad://session/1"), "SQL Scratchpad");
+    assert.equal(mod.formatScratchpadLabel("dripview-scratchpad://session/3"), "SQL Scratchpad 3");
+
+    const uri = mod.createScratchpadUriString(1);
+    const adapter = mod.createDuckDBSourceAdapter(uri);
+    assert.equal(adapter.kind, "scratchpad");
+    assert.equal(adapter.holdsFileLock(), false);
+    assert.equal(adapter.isInMemoryDataSource, true);
+
+    const provider = new mod.DuckDBProvider(uri);
+    try {
+      await provider.connect();
+      const emptySchema = await provider.getSchema({ lazyCounts: true });
+      assert.equal(emptySchema.tables.length, 0);
+
+      await provider.runQuery("CREATE TABLE notes AS SELECT 1 AS id, 'hello' AS msg");
+      const afterCreate = await provider.getSchema({ lazyCounts: true });
+      assert.deepEqual(
+        afterCreate.tables.map((t) => t.name),
+        ["notes"]
+      );
+
+      // Attaching a local file must preserve user-created scratchpad tables.
+      const sampleCsv = join(REPO_ROOT, "test", "sample.csv");
+      const alias = await provider.attachFile(sampleCsv, "sample");
+      const afterAttach = await provider.getSchema({ lazyCounts: true });
+      const names = afterAttach.tables.map((t) => t.name);
+      assert.ok(names.includes("notes"), "notes table preserved after attach");
+      assert.ok(names.includes(alias), `attached ${alias} visible in schema`);
+
+      const joined = await provider.runQuery(
+        `SELECT n.msg, COUNT(*)::BIGINT AS cnt FROM notes n CROSS JOIN "${alias}" GROUP BY n.msg`
+      );
+      assert.equal(joined.rows.length, 1);
+      assert.equal(joined.rows[0][0], "hello");
+      assert.ok(Number(joined.rows[0][1]) > 0);
+      assert.equal(typeof provider.attachRemoteUrl, "function");
+    } finally {
+      provider.dispose();
     }
   });
 });

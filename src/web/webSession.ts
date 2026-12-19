@@ -10,6 +10,7 @@ import {
   type DuckDbDiffPlan,
 } from "../duckdbDiff";
 import { quoteTableRef, stripDataExtension } from "../duckdbFormatSpecs";
+import { isSchemaMutatingSql } from "../scratchpadUri";
 import {
   buildWrappedQuerySql,
   deriveActiveResultSql,
@@ -75,6 +76,11 @@ export interface WebDataProvider extends IDataProvider {
     alias: string,
     bytes: Uint8Array
   ): Promise<string>;
+  attachRemoteUrl?(
+    fileName: string,
+    alias: string,
+    remoteUrl: string
+  ): Promise<string>;
   exportQueryToBytes(
     sql: string,
     format: "csv" | "parquet" | "json"
@@ -87,6 +93,7 @@ export interface WebSessionInitPayload {
   filePath: string;
   bytes?: Uint8Array;
   remoteUrl?: string;
+  scratchpad?: boolean;
   settings?: ViewerSettings;
   history?: string[];
   defaultPageSize?: number;
@@ -258,6 +265,7 @@ export class WebSessionController {
   ): Promise<void> {
     if (this.disposed || !this.provider) return;
     try {
+      const hadNoTables = (this.cachedSchema?.tables.length ?? 0) === 0;
       const base = stripDataExtension(
         fileName.replace(/\\/g, "/").split("/").pop() || fileName
       );
@@ -269,6 +277,44 @@ export class WebSessionController {
         type: "copied",
         message: `Attached ${fileName} as "${alias}"`,
       });
+      if (hadNoTables && !this.activeResult && schema.tables.length > 0) {
+        await this.loadTable(schema.tables[0].name, 0);
+      }
+    } catch (err) {
+      this.postError(err);
+    }
+  }
+
+  public async attachRemoteUrl(
+    fileName: string,
+    remoteUrl: string,
+    displayLabel?: string
+  ): Promise<void> {
+    if (this.disposed || !this.provider) return;
+    if (!this.provider.attachRemoteUrl) {
+      this.postError("Attaching remote URLs is not supported by this provider.");
+      return;
+    }
+    try {
+      const hadNoTables = (this.cachedSchema?.tables.length ?? 0) === 0;
+      const base = stripDataExtension(
+        fileName.replace(/\\/g, "/").split("/").pop() || fileName
+      );
+      const alias = await this.provider.attachRemoteUrl(
+        fileName,
+        base,
+        remoteUrl
+      );
+      const schema = await this.provider.getSchema({ lazyCounts: true });
+      this.cachedSchema = schema;
+      this.postToUi({ type: "schemaLoaded", schema });
+      this.postToUi({
+        type: "copied",
+        message: `Attached ${displayLabel || fileName} as "${alias}"`,
+      });
+      if (hadNoTables && !this.activeResult && schema.tables.length > 0) {
+        await this.loadTable(schema.tables[0].name, 0);
+      }
     } catch (err) {
       this.postError(err);
     }
@@ -600,6 +646,14 @@ export class WebSessionController {
 
     const pageRows = res.rows.slice(0, pageSize);
     this.postQueryResultMessage(this.activeResult, pageRows);
+
+    if (isSchemaMutatingSql(sql) && !this.disposed && this.navGen === opGen) {
+      const refreshedSchema = await provider.getSchema({ lazyCounts: true });
+      if (!this.disposed && this.navGen === opGen) {
+        this.cachedSchema = refreshedSchema;
+        this.postToUi({ type: "schemaLoaded", schema: refreshedSchema });
+      }
+    }
   }
 
   private handleGetQueryPage(

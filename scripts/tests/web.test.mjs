@@ -637,6 +637,114 @@ describe("web extension foundation", () => {
     win.happyDOM.close();
   });
 
+  it("supports DuckDBWasmProvider scratchpad DDL schema refresh and auto-load on attach", async () => {
+    const duckdb = require("@duckdb/duckdb-wasm/dist/duckdb-node-blocking.cjs");
+    const distDir = join(REPO_ROOT, "node_modules/@duckdb/duckdb-wasm/dist");
+    const bundles = {
+      mvp: {
+        mainModule: join(distDir, "duckdb-mvp.wasm"),
+        mainWorker: join(distDir, "duckdb-node-mvp.worker.cjs"),
+      },
+      eh: {
+        mainModule: join(distDir, "duckdb-eh.wasm"),
+        mainWorker: join(distDir, "duckdb-node-eh.worker.cjs"),
+      },
+    };
+    const sharedDb = await duckdb.createDuckDB(
+      bundles,
+      new duckdb.VoidLogger(),
+      duckdb.NODE_RUNTIME
+    );
+    await sharedDb.instantiate();
+    sharedDb.open({});
+
+    const messages = [];
+    const session = new webMods.WebSessionController({
+      postToUi: (msg) => messages.push(msg),
+      hostActions: {
+        requestReload: () => {},
+        requestAttachFile: () => {},
+        saveExport: () => {},
+        writeClipboard: () => {},
+        saveHistory: () => {},
+        notify: () => {},
+      },
+      createProvider: (init) =>
+        new webMods.DuckDBWasmProvider({
+          fileName: init.fileName,
+          filePath: init.filePath,
+          bytes: init.bytes,
+          remoteUrl: init.remoteUrl,
+          scratchpad: init.scratchpad,
+          getSharedDb: async () => sharedDb,
+        }),
+    });
+    try {
+      await session.handleUiMessage({ type: "ready" });
+      await session.initFile({
+        fileName: "SQL Scratchpad",
+        filePath: "dripview-scratchpad://session/1",
+        scratchpad: true,
+      });
+
+      const initialSchema = messages.find((m) => m.type === "schemaLoaded");
+      assert.ok(initialSchema, "initial schemaLoaded emitted");
+      assert.equal(initialSchema.schema.tables.length, 0);
+
+      messages.length = 0;
+      await session.handleUiMessage({
+        type: "runQuery",
+        sql: "CREATE OR REPLACE TEMP TABLE pg_scratch_t AS SELECT 42 AS answer",
+      });
+      const afterDdl = messages.find((m) => m.type === "schemaLoaded");
+      assert.ok(afterDdl, "schemaLoaded emitted after CREATE TEMP TABLE");
+      assert.ok(
+        afterDdl.schema.tables.some((t) => t.name === "pg_scratch_t"),
+        "pg_scratch_t appears in scratchpad schema"
+      );
+
+      // Attach a CSV into a fresh scratchpad and verify it auto-loads as the active grid.
+      const attachMessages = [];
+      const freshSession = new webMods.WebSessionController({
+        postToUi: (msg) => attachMessages.push(msg),
+        hostActions: {
+          requestReload: () => {},
+          requestAttachFile: () => {},
+          saveExport: () => {},
+          writeClipboard: () => {},
+          saveHistory: () => {},
+          notify: () => {},
+        },
+        createProvider: (init) =>
+          new webMods.DuckDBWasmProvider({
+            fileName: init.fileName,
+            filePath: init.filePath,
+            bytes: init.bytes,
+            scratchpad: init.scratchpad,
+            getSharedDb: async () => sharedDb,
+          }),
+      });
+      try {
+        await freshSession.handleUiMessage({ type: "ready" });
+        await freshSession.initFile({
+          fileName: "SQL Scratchpad 2",
+          filePath: "dripview-scratchpad://session/2",
+          scratchpad: true,
+        });
+        attachMessages.length = 0;
+        const csvBytes = new TextEncoder().encode("id,name\n1,alice\n2,bob\n");
+        await freshSession.attachFileData("people.csv", csvBytes);
+        const queryMsg = attachMessages.find((m) => m.type === "queryResult");
+        assert.ok(queryMsg, "attaching into empty scratchpad auto-loads first table");
+        assert.equal(queryMsg.rows.length, 2);
+      } finally {
+        freshSession.dispose();
+      }
+    } finally {
+      session.dispose();
+    }
+  });
+
   it("produces expected web build artifacts when build:web has run", () => {
     const webDir = join(REPO_ROOT, "dist", "web");
     if (!existsSync(webDir)) {

@@ -414,6 +414,11 @@ describe("DripView Web Playground DOM & bridge", () => {
       mainMod.initPlayground({
         worker: fakeWorker,
         wasmUrl: "https://jonasfoe.github.io/dripview/wasm/duckdb-eh.wasm",
+        fetchImpl: async () => ({
+          ok: true,
+          status: 200,
+          arrayBuffer: async () => new ArrayBuffer(0),
+        }),
       });
       assert.equal(sent[0].kind, "initWasm");
       assert.equal(sent[1].kind, "openRemoteUrl");
@@ -422,6 +427,99 @@ describe("DripView Web Playground DOM & bridge", () => {
         win.document.getElementById("playground-sample-select").value,
         "remote:hf-sst2"
       );
+    } finally {
+      globalThis.window = prevGlobals.window;
+      globalThis.document = prevGlobals.document;
+      if (prevGlobals.navigatorDesc) {
+        Object.defineProperty(globalThis, "navigator", prevGlobals.navigatorDesc);
+      }
+      await win.happyDOM.close();
+    }
+  });
+
+  it("opens shared modal in attach mode on requestAttachFile and posts attachRemoteUrl", async () => {
+    const mainMod = await bundleNodeCjs(`
+      export { initPlayground } from "./src/playground/main";
+    `);
+
+    const win = new Window({ url: "https://jonasfoe.github.io/dripview/" });
+    win.document.write(`<!DOCTYPE html><html><head><title>DripView</title></head><body>
+      <div id="playground-url-modal" aria-hidden="true">
+        <h2 id="playground-url-modal-title">Open Remote Dataset</h2>
+        <div id="playground-attach-local-row" hidden>
+          <button id="playground-attach-local-btn" type="button">Choose Local File…</button>
+        </div>
+        <form id="playground-url-form">
+          <input id="playground-url-input" type="text" />
+          <button id="playground-url-submit-btn" type="submit">Open</button>
+        </form>
+      </div>
+      <div id="playground-toast"></div>
+    </body></html>`);
+
+    const prevGlobals = {
+      window: globalThis.window,
+      document: globalThis.document,
+      navigatorDesc: Object.getOwnPropertyDescriptor(globalThis, "navigator"),
+    };
+    globalThis.window = win;
+    globalThis.document = win.document;
+    Object.defineProperty(globalThis, "navigator", {
+      value: win.navigator,
+      configurable: true,
+    });
+
+    const sent = [];
+    const listeners = [];
+    const fakeWorker = {
+      postMessage(msg) {
+        sent.push(msg);
+      },
+      addEventListener(type, cb) {
+        if (type === "message") listeners.push(cb);
+      },
+    };
+
+    try {
+      mainMod.initPlayground({
+        worker: fakeWorker,
+        wasmUrl: "https://jonasfoe.github.io/dripview/wasm/duckdb-eh.wasm",
+        fetchImpl: async () => ({
+          ok: true,
+          status: 200,
+          arrayBuffer: async () => new ArrayBuffer(0),
+        }),
+      });
+
+      for (const cb of listeners) {
+        cb({ data: { kind: "requestAttachFile" } });
+      }
+      const modal = win.document.getElementById("playground-url-modal");
+      assert.equal(modal.classList.contains("open"), true);
+      assert.equal(
+        win.document.getElementById("playground-url-modal-title").textContent,
+        "Attach Data Source"
+      );
+      assert.equal(
+        win.document.getElementById("playground-url-submit-btn").textContent,
+        "Attach"
+      );
+      assert.equal(
+        win.document.getElementById("playground-attach-local-row").hidden,
+        false
+      );
+
+      const attachUri = "https://example.com/extra.parquet";
+      win.document.getElementById("playground-url-input").value = attachUri;
+      win.document
+        .getElementById("playground-url-form")
+        .dispatchEvent(new win.Event("submit", { cancelable: true }));
+
+      const attachMsg = sent.find((m) => m.kind === "attachRemoteUrl");
+      assert.ok(attachMsg, "submitting in attach mode posts attachRemoteUrl");
+      assert.equal(attachMsg.rawUri, attachUri);
+      assert.equal(modal.classList.contains("open"), false);
+      await new Promise((r) => setTimeout(r, 0));
     } finally {
       globalThis.window = prevGlobals.window;
       globalThis.document = prevGlobals.document;

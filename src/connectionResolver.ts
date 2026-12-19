@@ -19,6 +19,10 @@ import {
   isRemoteDatasetUri,
   parseRemoteDatasetUri,
 } from "./remoteDatasetUri";
+import {
+  SCRATCHPAD_URI_SCHEME,
+  formatScratchpadLabel,
+} from "./scratchpadUri";
 import { RemoteDbProvider } from "./remoteDbProvider";
 import type { ColumnFilter, SchemaInfo, SortDir, SqlDialect } from "./shared/types";
 
@@ -500,6 +504,13 @@ export async function createProviderForUri(
   }
 
   const uriStr = uri.toString(true);
+  if (uri.scheme.toLowerCase() === SCRATCHPAD_URI_SCHEME) {
+    const label = formatScratchpadLabel(uri);
+    return new DuckDBProvider(uriStr, undefined, undefined, {
+      sourceLabel: label,
+      sourceTooltip: `${label} (in-memory DuckDB)`,
+    });
+  }
   if (isRemoteDatasetUri(uriStr)) {
     const parsed = parseRemoteDatasetUri(uriStr);
     const motherDuckToken = consumeTransientMotherDuckToken(parsed.normalizedUri);

@@ -53,7 +53,8 @@ Forked from [caioricciuti/vs-duckdb-viewer](https://github.com/caioricciuti/vs-d
 
 - **Broad format support** — Open Parquet/GeoParquet, Vortex, Arrow/Feather, DuckDB, SQLite, Excel (`.xlsx`), `.mzpeak`/`.tacozip` containers (plus opt-in `.zip`), and plain or `.gz`/`.zst` CSV, TSV, and JSON/JSONL.
 - **Folder datasets** — Right-click any folder (**DripView: Open Folder as Dataset**) to inspect Delta Lake, Iceberg (with snapshot switching), Lance, Hive-partitioned/sharded Parquet, and multi-file QPX directories.
-- **Remote datasets** — Run **DripView: Open Remote Dataset / URL** to browse `hf://`, `s3://`, `gs://`, `https://`, and MotherDuck (`md:`) datasets directly via DuckDB `httpfs` or pick curated public examples.
+- **Remote datasets** — Open or attach `hf://`, `s3://`, `gs://`, `https://`, and MotherDuck (`md:`) datasets via **DripView: Open Remote Dataset / URL** or the schema `+` button.
+- **SQL scratchpad** — Launch **DripView: New SQL Scratchpad** for a blank in-memory DuckDB tab to run ad-hoc SQL or attach local, remote, and database sources.
 - **Plain-text friendly** — Binary and compressed formats open automatically; plain CSV, TSV, and JSON stay in your text editor with DripView available via **Open With…**.
 - **Fast & non-blocking** — Shares a single DuckDB engine across tabs, opens deep-links in native preview tabs, and idle-closes DB handles so open tabs never lock files.
 - **Schema sidebar** — Browse schemas, tables, columns, and types with live filtering and lazy row counts; click any column to highlight and center it in the grid.
@@ -63,7 +64,7 @@ Forked from [caioricciuti/vs-duckdb-viewer](https://github.com/caioricciuti/vs-d
 - **Git diff & key-column compare** — Inspect SCM `git:` revisions or launch unified Git, snapshot, and table-to-table diffs with schema badges and key-column matching.
 - **Safe browsing, copy & export** — Paginated host-side browsing with cell truncation on large values, spreadsheet-ready TSV range copy, and CSV/Parquet/JSON file export.
 - **Databases, DripGrep & `/dripview` AI** — Attach files or live MySQL/PostgreSQL databases (via DripDB) for cross-source joins, trace cells in DripGrep, and query with `/dripview` in VS Code Chat.
-- **VS Code for the Web** — Dedicated `--target web` DuckDB-Wasm build for `vscode.dev` and GitLab Web IDE (Parquet, CSV/TSV, JSON, DuckDB, Arrow).
+- **VS Code for the Web** — Dedicated `--target web` DuckDB-Wasm build for `vscode.dev` and GitLab Web IDE with local files, remote URLs, and SQL scratchpads.
 
 > **Note on DuckDB extensions:** Vortex (`.vortex`), Arrow/Feather (`nanoarrow`), SQLite, Excel (`.xlsx`), `.mzpeak`/`.tacozip`/`.zip` (`zipfs`), and Delta/Iceberg/Lance folder datasets load their DuckDB extension lazily on first open (requires internet access once to download and cache locally).
 

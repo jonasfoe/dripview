@@ -20,6 +20,10 @@ export interface WebviewElements {
   snapshotSelect: HTMLSelectElement;
   engineModeBtn: HTMLButtonElement;
   emptyState: HTMLElement;
+  emptyStateTitle: HTMLElement | null;
+  emptyStateHint: HTMLElement | null;
+  emptyStateActions: HTMLElement | null;
+  emptyAttachBtn: HTMLElement | null;
   gridWrapper: HTMLElement;
   gridContainer: HTMLElement;
   dataGrid: HTMLElement;
@@ -97,6 +101,10 @@ export function getElements(): WebviewElements {
     snapshotSelect: $("snapshot-select") as HTMLSelectElement,
     engineModeBtn: $("engine-mode-btn") as HTMLButtonElement,
     emptyState: $("empty-state"),
+    emptyStateTitle: document.getElementById("empty-state-title"),
+    emptyStateHint: document.getElementById("empty-state-hint"),
+    emptyStateActions: document.getElementById("empty-state-actions"),
+    emptyAttachBtn: document.getElementById("empty-attach-btn"),
     gridWrapper: $("grid-wrapper"),
     gridContainer: $("grid-container"),
     dataGrid: $("data-grid"),

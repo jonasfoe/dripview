@@ -203,6 +203,8 @@ export function initPlayground(opts: PlaygroundBootOptions = {}): {
     new URL("./wasm/duckdb-eh.wasm", window.location.href).href;
 
   const uiHandlers = new Set<(msg: WebviewIncomingMessage) => void>();
+  let urlModalMode: "open" | "attach" = "open";
+  let openUrlModalRef: ((mode: "open" | "attach") => void) | null = null;
   let activeSource:
     | { kind: "sample"; id: string }
     | { kind: "local"; fileName: string; bytes: Uint8Array }
@@ -335,6 +337,29 @@ export function initPlayground(opts: PlaygroundBootOptions = {}): {
     return true;
   };
 
+  const attachRemoteUrl = (rawUri: string) => {
+    const trimmed = rawUri.trim();
+    if (!trimmed) return false;
+    if (!isRemoteDatasetUri(trimmed)) {
+      showToast(
+        "error",
+        "URI must start with hf://, s3://, gs://, https://, or http://"
+      );
+      return false;
+    }
+    try {
+      parseRemoteDatasetUri(trimmed);
+    } catch (err) {
+      showToast("error", err instanceof Error ? err.message : String(err));
+      return false;
+    }
+    worker.postMessage({
+      kind: "attachRemoteUrl",
+      rawUri: trimmed,
+    });
+    return true;
+  };
+
   const loadLocalFile = async (file: File, mode: "open" | "attach") => {
     try {
       const bytes = new Uint8Array(await file.arrayBuffer());
@@ -386,6 +411,10 @@ export function initPlayground(opts: PlaygroundBootOptions = {}): {
         writeStoredHistory(data.history);
         break;
       case "requestAttachFile": {
+        if (openUrlModalRef && document.getElementById("playground-url-modal")) {
+          openUrlModalRef("attach");
+          break;
+        }
         const attachInput = document.getElementById(
           "playground-attach-input"
         ) as HTMLInputElement | null;
@@ -491,9 +520,17 @@ export function initPlayground(opts: PlaygroundBootOptions = {}): {
       });
     }
 
-    // Remote URL modal
+    // Remote URL modal (shared for Open Remote Dataset and + Attach Data Source)
     const urlBtn = document.getElementById("playground-url-btn");
     const urlModal = document.getElementById("playground-url-modal");
+    const urlModalTitle = document.getElementById("playground-url-modal-title");
+    const urlSubmitBtn = document.getElementById("playground-url-submit-btn");
+    const attachLocalRow = document.getElementById(
+      "playground-attach-local-row"
+    );
+    const attachLocalBtn = document.getElementById(
+      "playground-attach-local-btn"
+    );
     const urlCloseBtn = document.getElementById("playground-url-close-btn");
     const urlForm = document.getElementById(
       "playground-url-form"
@@ -506,19 +543,39 @@ export function initPlayground(opts: PlaygroundBootOptions = {}): {
       urlModal?.classList.remove("open");
       urlModal?.setAttribute("aria-hidden", "true");
     };
-    const openUrlModal = () => {
+    const openUrlModal = (mode: "open" | "attach" = "open") => {
       if (!urlModal) return;
+      urlModalMode = mode;
+      if (urlModalTitle) {
+        urlModalTitle.textContent =
+          mode === "attach" ? "Attach Data Source" : "Open Remote Dataset";
+      }
+      if (urlSubmitBtn) {
+        urlSubmitBtn.textContent = mode === "attach" ? "Attach" : "Open";
+      }
+      if (attachLocalRow) {
+        attachLocalRow.hidden = mode !== "attach";
+      }
       urlModal.classList.add("open");
       urlModal.setAttribute("aria-hidden", "false");
       if (urlInput) {
-        if (activeSource.kind === "remote") {
-          urlInput.value = activeSource.rawUri;
-        }
+        urlInput.value =
+          mode === "open" && activeSource.kind === "remote"
+            ? activeSource.rawUri
+            : "";
         window.setTimeout(() => urlInput.focus(), 0);
       }
     };
+    openUrlModalRef = openUrlModal;
 
-    urlBtn?.addEventListener("click", openUrlModal);
+    urlBtn?.addEventListener("click", () => openUrlModal("open"));
+    attachLocalBtn?.addEventListener("click", () => {
+      closeUrlModal();
+      if (attachInput) {
+        attachInput.value = "";
+        attachInput.click();
+      }
+    });
     urlCloseBtn?.addEventListener("click", closeUrlModal);
     urlModal?.addEventListener("click", (ev) => {
       if (ev.target === urlModal) closeUrlModal();
@@ -531,7 +588,11 @@ export function initPlayground(opts: PlaygroundBootOptions = {}): {
     urlForm?.addEventListener("submit", (ev) => {
       ev.preventDefault();
       if (!urlInput) return;
-      if (loadRemoteUrl(urlInput.value, true)) {
+      const ok =
+        urlModalMode === "attach"
+          ? attachRemoteUrl(urlInput.value)
+          : loadRemoteUrl(urlInput.value, true);
+      if (ok) {
         closeUrlModal();
       }
     });
@@ -540,7 +601,12 @@ export function initPlayground(opts: PlaygroundBootOptions = {}): {
       .forEach((btn) => {
         btn.addEventListener("click", () => {
           const uri = btn.getAttribute("data-remote-uri");
-          if (uri && loadRemoteUrl(uri, true)) {
+          if (!uri) return;
+          const ok =
+            urlModalMode === "attach"
+              ? attachRemoteUrl(uri)
+              : loadRemoteUrl(uri, true);
+          if (ok) {
             closeUrlModal();
           }
         });

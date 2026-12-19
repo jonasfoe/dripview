@@ -103,6 +103,7 @@ const session = new WebSessionController({
       filePath: init.filePath,
       bytes: init.bytes,
       remoteUrl: init.remoteUrl,
+      scratchpad: init.scratchpad,
       getSharedDb,
     });
   },
@@ -167,6 +168,28 @@ ctx.addEventListener(
         if (exceedsByteLimit(data.bytes)) return;
         void session.attachFileData(data.fileName, data.bytes);
         break;
+      case "attachRemoteUrl": {
+        let parsed;
+        try {
+          parsed = parseRemoteDatasetUri(data.rawUri);
+        } catch (err) {
+          session.handleHostError(
+            err instanceof Error ? err.message : String(err)
+          );
+          return;
+        }
+        const resolved = resolveBrowserRemoteUrl(parsed);
+        if (!resolved.ok) {
+          session.handleHostError(resolved.reason);
+          return;
+        }
+        void session.attachRemoteUrl(
+          resolved.fileName,
+          resolved.url,
+          parsed.displayLabel
+        );
+        break;
+      }
       case "reloadFile":
         if (exceedsByteLimit(data.bytes)) return;
         void session.reloadFile(data.fileName, data.bytes);

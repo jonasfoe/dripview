@@ -28,6 +28,7 @@ import {
   assignZipContainerTableNames,
   buildSqliteImmutableUri,
   buildZipfsMemberUri,
+  escapeSqlLiteral,
   extractColumns,
   findSingleFileFormatSpec,
   formatBlob,
@@ -69,6 +70,7 @@ import {
   isShardedParquetSet,
 } from "./folderDataset";
 import { formatWkbAsWkt } from "./wkb";
+import { parseRemoteDatasetUri } from "./remoteDatasetUri";
 import {
   MAX_QUERY_ROWS,
   PAGE_SIZE,
@@ -236,6 +238,7 @@ export class DuckDBProvider implements IDataProvider {
       refreshRemoteParams,
       options?.motherDuckToken
     );
+    this.useDedicatedInstance = this.adapter.kind === "scratchpad";
     if (remoteParams) {
       this.dialect = remoteParams.dialect;
       this.sourceLabel = options?.sourceLabel ?? remoteParams.name;
@@ -853,6 +856,65 @@ export class DuckDBProvider implements IDataProvider {
         alias: safeAlias,
       };
       await this.attachSource(activeConn, src);
+      return safeAlias;
+    });
+  }
+
+  async attachRemoteUrl(
+    rawUri: string,
+    alias?: string,
+    motherDuckToken?: string
+  ): Promise<string> {
+    const parsed = parseRemoteDatasetUri(rawUri);
+    const lowerFile = parsed.fileName.toLowerCase();
+    const isAttachedDb =
+      parsed.isMotherDuck ||
+      (!parsed.isGlob &&
+        (lowerFile.endsWith(".duckdb") || lowerFile.endsWith(".ddb")));
+    return this.withConnection(async (conn) => {
+      const activeConn = isAttachedDb
+        ? await this.ensureDedicatedConnection(conn)
+        : conn;
+      const existingDbs = await this.listExistingDatabaseNames(activeConn);
+      const safeAlias = this.allocateSafeAlias(
+        alias || parsed.tableName,
+        existingDbs
+      );
+      const useTempView =
+        !isAttachedDb &&
+        (!this.useDedicatedInstance ||
+          (!this.adapter.isInMemoryDataSource &&
+            this.adapter.kind !== "remote"));
+      const src: AttachedSource = {
+        kind: "remote-url",
+        parsed,
+        alias: safeAlias,
+        useTempView,
+        isAttachedDb,
+        motherDuckToken,
+      };
+      await this.attachSource(activeConn, src);
+
+      if (!isAttachedDb && !parsed.isGlob) {
+        const spec = findSingleFileFormatSpec(parsed.fileName);
+        if (!spec || spec.rowCountStrategy === "parquet-metadata") {
+          try {
+            const metaReader = await activeConn.runAndReadAll(
+              `SELECT num_rows FROM parquet_file_metadata('${escapeSqlLiteral(parsed.normalizedUri)}')`
+            );
+            const raw = metaReader.getRows()[0]?.[0];
+            const count = Number(raw);
+            if (Number.isFinite(count) && count >= 0) {
+              this.tableRowCountCache.set(safeAlias, {
+                count,
+                estimated: false,
+              });
+            }
+          } catch {
+            // Leave row count lazy on metadata errors to avoid full remote scans.
+          }
+        }
+      }
       return safeAlias;
     });
   }

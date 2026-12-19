@@ -478,6 +478,24 @@
   font-weight: 600;
 }
 
+.pg-attach-local-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--vscode-widget-border);
+}
+
+.pg-attach-local-row[hidden] {
+  display: none;
+}
+
+.pg-attach-local-or {
+  font-size: 12px;
+  color: var(--vscode-descriptionForeground);
+}
+
 .pg-url-form {
   display: flex;
   gap: 8px;

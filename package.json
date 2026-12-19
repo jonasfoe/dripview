@@ -204,6 +204,10 @@
         "title": "DripView: Open Remote Dataset / URL (hf://, s3://, https://, md:)"
       },
       {
+        "command": "dripview.newScratchpad",
+        "title": "DripView: New SQL Scratchpad"
+      },
+      {
         "command": "dripview.openAt",
         "title": "Open with DripView at Location"
       },
@@ -347,10 +351,6 @@
       "commandPalette": [
         {
           "command": "dripview.openFolder",
-          "when": "!isWeb"
-        },
-        {
-          "command": "dripview.openRemoteUrl",
           "when": "!isWeb"
         },
         {

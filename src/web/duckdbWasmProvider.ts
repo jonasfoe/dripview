@@ -329,6 +329,7 @@ export interface DuckDBWasmInitOptions {
   filePath: string;
   bytes?: Uint8Array;
   remoteUrl?: string;
+  scratchpad?: boolean;
   getSharedDb: () => Promise<duckdb.DuckDBBindings>;
 }
 
@@ -361,12 +362,14 @@ export class DuckDBWasmProvider implements IDataProvider {
     { count: number; estimated: boolean }
   >();
   private readonly attachedAliases = new Set<string>();
+  private readonly remoteAttachedAliases = new Set<string>();
   private readonly attachedCatalogs: AttachedCatalogEntry[] = [];
   private readonly ownedCatalogs = new Set<string>();
   private readonly ownedBackingTables = new Set<string>();
   private readonly registeredVfsFiles = new Set<string>();
   private currentBytes?: Uint8Array;
   private readonly remoteUrl?: string;
+  private readonly scratchpad: boolean;
   private readonly fileName: string;
   private readonly filePath: string;
   private readonly getSharedDb: () => Promise<duckdb.DuckDBBindings>;
@@ -379,11 +382,17 @@ export class DuckDBWasmProvider implements IDataProvider {
     this.filePath = opts.filePath;
     this.currentBytes = opts.bytes;
     this.remoteUrl = opts.remoteUrl;
+    this.scratchpad = Boolean(opts.scratchpad);
     this.getSharedDb = opts.getSharedDb;
-    this.sourceLabel = baseName(opts.fileName || opts.filePath);
-    this.sourceTooltip = opts.remoteUrl
-      ? `${opts.filePath} (DuckDB-Wasm HTTP)`
-      : `${opts.filePath} (DuckDB-Wasm)`;
+    if (this.scratchpad) {
+      this.sourceLabel = opts.fileName || "SQL Scratchpad";
+      this.sourceTooltip = `${this.sourceLabel} (in-memory DuckDB-Wasm)`;
+    } else {
+      this.sourceLabel = baseName(opts.fileName || opts.filePath);
+      this.sourceTooltip = opts.remoteUrl
+        ? `${opts.filePath} (DuckDB-Wasm HTTP)`
+        : `${opts.filePath} (DuckDB-Wasm)`;
+    }
   }
 
   public updateBytes(_fileName: string, bytes: Uint8Array): void {
@@ -392,6 +401,14 @@ export class DuckDBWasmProvider implements IDataProvider {
 
   async connect(): Promise<void> {
     if (this.conn) return;
+
+    if (this.scratchpad) {
+      const db = await this.getSharedDb();
+      if (this.disposed) return;
+      this.db = db;
+      this.conn = db.connect();
+      return;
+    }
 
     const classified = classifyWebFileFormat(this.fileName, this.currentBytes);
     if (!classified.supported) {
@@ -418,6 +435,31 @@ export class DuckDBWasmProvider implements IDataProvider {
     }
   }
 
+  private async fetchRemoteBytesWithGuard(
+    remoteUrl: string,
+    corsHint: string
+  ): Promise<Uint8Array> {
+    try {
+      const resp = await fetch(remoteUrl);
+      if (!resp.ok) {
+        throw new Error(`HTTP ${resp.status} ${resp.statusText}`);
+      }
+      const buf = await resp.arrayBuffer();
+      if (buf.byteLength > WEB_MAX_FILE_BYTES) {
+        const mb = Math.round(buf.byteLength / (1024 * 1024));
+        const limitMb = Math.round(WEB_MAX_FILE_BYTES / (1024 * 1024));
+        throw new Error(
+          `Remote file is ${mb} MiB, exceeding the ${limitMb} MiB in-browser memory limit. Open it in DripView Desktop for streaming access.`
+        );
+      }
+      return new Uint8Array(buf);
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      if (detail.includes("in-browser memory limit")) throw err;
+      throw new Error(`${corsHint} (${detail})`);
+    }
+  }
+
   private async mountRemoteUrl(
     kind: WebFileKind,
     fileName: string,
@@ -430,26 +472,7 @@ export class DuckDBWasmProvider implements IDataProvider {
       "Could not fetch remote URL from the browser (the remote server may not send CORS headers or allow Range requests). Try a CORS-enabled URL (e.g. Hugging Face or GitHub Raw), or open the same URI in DripView Desktop for unrestricted access.";
 
     if (kind === "duckdb" || kind === "arrow") {
-      let bytes: Uint8Array;
-      try {
-        const resp = await fetch(remoteUrl);
-        if (!resp.ok) {
-          throw new Error(`HTTP ${resp.status} ${resp.statusText}`);
-        }
-        const buf = await resp.arrayBuffer();
-        if (buf.byteLength > WEB_MAX_FILE_BYTES) {
-          const mb = Math.round(buf.byteLength / (1024 * 1024));
-          const limitMb = Math.round(WEB_MAX_FILE_BYTES / (1024 * 1024));
-          throw new Error(
-            `Remote file is ${mb} MiB, exceeding the ${limitMb} MiB in-browser memory limit. Open it in DripView Desktop for streaming access.`
-          );
-        }
-        bytes = new Uint8Array(buf);
-      } catch (err) {
-        const detail = err instanceof Error ? err.message : String(err);
-        if (detail.includes("in-browser memory limit")) throw err;
-        throw new Error(`${corsHint} (${detail})`);
-      }
+      const bytes = await this.fetchRemoteBytesWithGuard(remoteUrl, corsHint);
       this.mountPrimaryFile(kind, fileName, bytes);
       return;
     }
@@ -488,6 +511,7 @@ export class DuckDBWasmProvider implements IDataProvider {
     this.primaryEntries.clear();
     this.rowCountCache.clear();
     this.attachedAliases.clear();
+    this.remoteAttachedAliases.clear();
     this.attachedCatalogs.length = 0;
     this.primaryCatalog = null;
     this.primaryFileKind = null;
@@ -822,14 +846,14 @@ export class DuckDBWasmProvider implements IDataProvider {
       }
     }
 
-    // Include any attached temp views from attachFileBuffer
+    // Include any attached temp views from attachFileBuffer / attachRemoteUrl
     for (const alias of this.attachedAliases) {
       if (tables.some((t) => t.name === alias)) continue;
       const relSql = `${quoteIdent("temp")}.${quoteIdent("main")}.${quoteIdent(alias)}`;
       const cols = this.fetchExactTypesForRelation(relSql);
       const cached = this.rowCountCache.get(alias);
       let rowCount = cached?.count ?? -1;
-      if (!cached && !lazyCounts) {
+      if (!cached && !lazyCounts && !this.remoteAttachedAliases.has(alias)) {
         rowCount = this.countTableRowsInternal({
           name: alias,
           catalog: "temp",
@@ -848,6 +872,55 @@ export class DuckDBWasmProvider implements IDataProvider {
         ...(cached?.estimated ? { rowCountEstimated: true } : {}),
         columns: cols,
       });
+    }
+
+    // Include user-created tables/views in scratchpad sessions
+    if (this.scratchpad) {
+      try {
+        const userRes = this.runArrowQuerySync(`
+          SELECT table_catalog, table_name, column_name, data_type
+          FROM information_schema.columns
+          WHERE ((table_catalog = 'temp' AND table_schema = 'main')
+              OR (table_catalog = 'memory' AND table_schema = 'main'))
+          ORDER BY table_catalog, table_name, ordinal_position
+        `);
+        const userMap = new Map<string, SchemaTable>();
+        for (const row of userRes.rows) {
+          const catalog = String(row[0] ?? "memory");
+          const tableName = String(row[1] ?? "");
+          if (
+            !tableName ||
+            tableName.startsWith(DIFF_CACHE_TABLE_PREFIX) ||
+            tableName.startsWith("__") ||
+            tables.some((t) => t.name === tableName)
+          ) {
+            continue;
+          }
+          const colName = String(row[2] ?? "");
+          const colType = String(row[3] ?? "VARCHAR");
+          let entry = userMap.get(tableName);
+          if (!entry) {
+            entry = {
+              name: tableName,
+              catalog,
+              schema: "main",
+              tableName,
+              rowCount: this.rowCountCache.get(tableName)?.count ?? -1,
+              columns: [],
+            };
+            userMap.set(tableName, entry);
+          }
+          entry.columns.push({ name: colName, type: colType });
+        }
+        for (const entry of userMap.values()) {
+          if (!lazyCounts && entry.rowCount < 0) {
+            entry.rowCount = this.countTableRowsInternal(entry);
+          }
+          tables.push(entry);
+        }
+      } catch {
+        // Ignore if metadata query is unavailable
+      }
     }
 
     this.cachedSchema = { tables };
@@ -1059,20 +1132,7 @@ export class DuckDBWasmProvider implements IDataProvider {
       throw new Error(classified.reason);
     }
 
-    const existing = new Set<string>([
-      ...RESERVED_ALIASES,
-      ...Array.from(this.primaryEntries.keys(), (k) => k.toLowerCase()),
-      ...Array.from(this.attachedAliases, (k) => k.toLowerCase()),
-      ...this.attachedCatalogs.map((c) => c.displayAlias.toLowerCase()),
-    ]);
-    const base = sanitizeIdentifierBase(
-      rawAlias || stripDataExtension(baseName(fileName))
-    );
-    let displayAlias = base;
-    let suffix = 2;
-    while (existing.has(displayAlias.toLowerCase())) {
-      displayAlias = `${base}_${suffix++}`;
-    }
+    const displayAlias = this.allocateDisplayAlias(rawAlias, fileName);
 
     if (classified.kind === "duckdb") {
       const vfsPath = this.allocVfsPath(fileName);
@@ -1111,6 +1171,71 @@ export class DuckDBWasmProvider implements IDataProvider {
       `CREATE OR REPLACE TEMP VIEW ${quoteIdent(displayAlias)} AS SELECT * FROM ${readerExpr}`
     );
     this.attachedAliases.add(displayAlias);
+    this.cachedSchema = null;
+    return displayAlias;
+  }
+
+  private allocateDisplayAlias(rawAlias: string, fileName: string): string {
+    const existing = new Set<string>([
+      ...RESERVED_ALIASES,
+      ...Array.from(this.primaryEntries.keys(), (k) => k.toLowerCase()),
+      ...Array.from(this.attachedAliases, (k) => k.toLowerCase()),
+      ...this.attachedCatalogs.map((c) => c.displayAlias.toLowerCase()),
+    ]);
+    const base = sanitizeIdentifierBase(
+      rawAlias || stripDataExtension(baseName(fileName))
+    );
+    let displayAlias = base;
+    let suffix = 2;
+    while (existing.has(displayAlias.toLowerCase())) {
+      displayAlias = `${base}_${suffix++}`;
+    }
+    return displayAlias;
+  }
+
+  async attachRemoteUrl(
+    fileName: string,
+    rawAlias: string,
+    remoteUrl: string
+  ): Promise<string> {
+    if (!this.db || !this.conn) {
+      await this.connect();
+    }
+    if (!this.db || !this.conn) {
+      throw new Error("DuckDB-Wasm is not initialized.");
+    }
+    const classified = classifyWebFileFormat(fileName);
+    if (!classified.supported) {
+      throw new Error(classified.reason);
+    }
+    const corsHint =
+      "Could not fetch remote URL from the browser (the remote server may not send CORS headers or allow Range requests). Try a CORS-enabled URL (e.g. Hugging Face or GitHub Raw), or open the same URI in DripView Desktop for unrestricted access.";
+
+    if (classified.kind === "duckdb" || classified.kind === "arrow") {
+      const bytes = await this.fetchRemoteBytesWithGuard(remoteUrl, corsHint);
+      return this.attachFileBuffer(fileName, rawAlias, bytes);
+    }
+
+    const displayAlias = this.allocateDisplayAlias(rawAlias, fileName);
+    const vfsPath = this.allocVfsPath(fileName);
+    try {
+      this.db.registerFileURL(
+        vfsPath,
+        remoteUrl,
+        DUCKDB_HTTP_PROTOCOL,
+        false
+      );
+      this.registeredVfsFiles.add(vfsPath);
+      const readerExpr = this.buildReaderExpr(classified.kind, vfsPath);
+      this.conn.query(
+        `CREATE OR REPLACE TEMP VIEW ${quoteIdent(displayAlias)} AS SELECT * FROM ${readerExpr}`
+      );
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      throw new Error(`${corsHint} (${detail})`);
+    }
+    this.attachedAliases.add(displayAlias);
+    this.remoteAttachedAliases.add(displayAlias);
     this.cachedSchema = null;
     return displayAlias;
   }

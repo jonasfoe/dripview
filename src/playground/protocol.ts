@@ -52,6 +52,7 @@ export type PlaygroundToWorkerMessage =
       history?: string[];
     }
   | { kind: "attachFile"; fileName: string; bytes: Uint8Array }
+  | { kind: "attachRemoteUrl"; rawUri: string }
   | { kind: "reloadFile"; fileName: string; bytes: Uint8Array }
   | { kind: "uiMessage"; msg: ExtensionMessage };
 

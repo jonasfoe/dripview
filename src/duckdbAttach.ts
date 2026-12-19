@@ -22,6 +22,7 @@ import {
   quoteIdent,
   readerFn,
 } from "./duckdbFormats";
+import type { ParsedRemoteDatasetUri } from "./remoteDatasetUri";
 
 export type AttachedSource =
   | { kind: "file"; filePath: string; alias: string; useTempView: boolean }
@@ -29,6 +30,14 @@ export type AttachedSource =
   | { kind: "zip-container"; filePath: string; alias: string }
   | { kind: "duckdb"; filePath: string; alias: string }
   | { kind: "sqlite"; filePath: string; alias: string }
+  | {
+      kind: "remote-url";
+      parsed: ParsedRemoteDatasetUri;
+      alias: string;
+      useTempView: boolean;
+      isAttachedDb: boolean;
+      motherDuckToken?: string;
+    }
   | { kind: "mysql" | "postgres"; params: RemoteConnectionParams; alias: string };
 
 export type SqliteAttachMode = "direct" | "immutable" | "snapshot";
@@ -299,6 +308,69 @@ export async function applyAttachedSource(
       await conn.run(
         `ATTACH '${immutableUri}' AS ${qAlias} (TYPE sqlite, READ_ONLY)`
       );
+      break;
+    }
+    case "remote-url": {
+      if (src.parsed.isMotherDuck) {
+        await ensureDuckDBExtension(conn, opts.loadedExtensions, "motherduck");
+        const token = src.motherDuckToken || process.env.MOTHERDUCK_TOKEN;
+        if (token) {
+          await conn.run(
+            `SET motherduck_token = '${escapeSqlLiteral(token)}'`
+          );
+        }
+        await conn.run(
+          `ATTACH '${escapeSqlLiteral(src.parsed.normalizedUri)}' AS ${quoteIdent(src.alias)} (READ_ONLY)`
+        );
+        break;
+      }
+
+      await ensureDuckDBExtension(conn, opts.loadedExtensions, "httpfs");
+      if (
+        (src.parsed.scheme === "s3" || src.parsed.scheme === "s3a") &&
+        (process.env.AWS_ACCESS_KEY_ID ||
+          process.env.AWS_PROFILE ||
+          process.env.AWS_SESSION_TOKEN)
+      ) {
+        try {
+          await conn.run(
+            `CREATE OR REPLACE TEMP SECRET __dripview_s3 (TYPE s3, PROVIDER credential_chain)`
+          );
+        } catch {
+          // Non-fatal so public S3 buckets continue working cleanly.
+        }
+      }
+
+      if (src.isAttachedDb) {
+        await conn.run(
+          `ATTACH '${escapeSqlLiteral(src.parsed.normalizedUri)}' AS ${quoteIdent(src.alias)} (READ_ONLY)`
+        );
+        break;
+      }
+
+      const spec = findSingleFileFormatSpec(src.parsed.fileName);
+      if (spec?.requiredExtension) {
+        await ensureDuckDBExtension(
+          conn,
+          opts.loadedExtensions,
+          spec.requiredExtension
+        );
+      }
+      const escaped = escapeSqlLiteral(src.parsed.normalizedUri);
+      const fnName = spec ? spec.readerFn : "read_parquet";
+      const targetView = src.useTempView
+        ? `CREATE OR REPLACE TEMP VIEW ${quoteIdent(src.alias)}`
+        : opts.isRemotePrimary
+          ? `CREATE OR REPLACE VIEW memory.main.${quoteIdent(src.alias)}`
+          : `CREATE OR REPLACE VIEW ${quoteIdent(src.alias)}`;
+      const createSql = `${targetView} AS SELECT * FROM ${fnName}('${escaped}')`;
+      if (!spec || spec.id === "parquet") {
+        await runWithGeoCrsFallback(conn, opts.loadedExtensions, () =>
+          conn.run(createSql)
+        );
+      } else {
+        await conn.run(createSql);
+      }
       break;
     }
     case "mysql":

@@ -52,7 +52,7 @@ ${bodyPrefixBlock}  <div class="app">
       <div class="sidebar-header">
         <span class="sidebar-title">Schema</span>
         <div class="sidebar-header-actions">
-          <button class="icon-btn" id="attach-file-btn" title="Attach a data file or database">
+          <button class="icon-btn" id="attach-file-btn" title="Attach a data file, database, or remote URL">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M12 5v14"/><path d="M5 12h14"/>
             </svg>
@@ -206,7 +206,13 @@ ${bodyPrefixBlock}  <div class="app">
           <svg width="48" height="48" viewBox="0 0 48 48" fill="currentColor" opacity="0.35">
             <path d="M24 4C12.954 4 4 8.477 4 14v20c0 5.523 8.954 10 20 10s20-4.477 20-10V14c0-5.523-8.954-10-20-10zm16 10c0 2.418-6.611 6-16 6S8 16.418 8 14s6.611-6 16-6 16 3.582 16 6zM8 19.37C10.924 21.627 17.035 23 24 23s13.076-1.373 16-3.63V24c0 2.418-6.611 6-16 6S8 26.418 8 24v-4.63zM24 40c-9.389 0-16-3.582-16-6v-4.63C10.924 31.627 17.035 33 24 33s13.076-1.373 16-3.63V34c0 2.418-6.611 6-16 6z"/>
           </svg>
-          <p>Select a table or run a query</p>
+          <p id="empty-state-title">Select a table or run a query</p>
+          <p class="empty-state-hint" id="empty-state-hint" style="display:none">
+            Run DuckDB SQL above (e.g. <code>SELECT 42</code> or <code>SELECT * FROM 'hf://...'</code>) or attach local files, remote URLs, and databases.
+          </p>
+          <div class="empty-state-actions" id="empty-state-actions" style="display:none">
+            <button type="button" class="btn btn-primary" id="empty-attach-btn">+ Attach Data Source…</button>
+          </div>
         </div>
         <div class="grid-wrapper" id="grid-wrapper" style="display:none">
           <div class="grid-container" id="grid-container" tabindex="0">

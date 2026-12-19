@@ -132,5 +132,10 @@ export interface IDataProvider {
   attachFile(filePath: string, alias: string): Promise<string>;
   attachDatabase(filePath: string, alias: string): Promise<string>;
   attachRemoteDatabase(params: RemoteConnectionParams, alias: string): Promise<string>;
+  attachRemoteUrl?(
+    rawUri: string,
+    alias?: string,
+    motherDuckToken?: string
+  ): Promise<string>;
   dispose(): void;
 }

@@ -813,7 +813,7 @@ function renderHistory(history: string[]): void {
 function syncActionTooltipsForEngine(): void {
   const isNative = state.engineState.engineKind === "native";
   if (!isNative) {
-    els.attachFileBtn.title = "Attach a data file or database";
+    els.attachFileBtn.title = "Attach a data file, database, or remote URL";
     els.profileBtn.title = "Profile table with DuckDB SUMMARIZE";
     els.exportCsvBtn.title = "";
     els.exportParquetBtn.title = "";
@@ -823,11 +823,29 @@ function syncActionTooltipsForEngine(): void {
   const suffix = state.engineState.canSwitchEngine
     ? " (switches tab to DuckDB)"
     : ` (requires DuckDB: ${state.engineState.switchBlockedReason ?? "unavailable"})`;
-  els.attachFileBtn.title = `Attach a data file or database${suffix}`;
+  els.attachFileBtn.title = `Attach a data file, database, or remote URL${suffix}`;
   els.profileBtn.title = `Profile table${suffix}`;
   els.exportCsvBtn.title = `Export as CSV${suffix}`;
   els.exportParquetBtn.title = `Export as Parquet${suffix}`;
   els.exportJsonBtn.title = `Export as JSON${suffix}`;
+}
+
+function syncEmptyState(): void {
+  const isEmptyScratchpad =
+    state.schemaTables.length === 0 &&
+    state.source.kind === "empty" &&
+    state.engineState.engineKind === "duckdb";
+  if (els.emptyStateTitle) {
+    els.emptyStateTitle.textContent = isEmptyScratchpad
+      ? "SQL Scratchpad ready"
+      : "Select a table or run a query";
+  }
+  if (els.emptyStateHint) {
+    els.emptyStateHint.style.display = isEmptyScratchpad ? "block" : "none";
+  }
+  if (els.emptyStateActions) {
+    els.emptyStateActions.style.display = isEmptyScratchpad ? "flex" : "none";
+  }
 }
 
 function renderDatasetState(ds: DatasetStateMsg): void {
@@ -947,6 +965,7 @@ bridge.onMessage((msg: WebviewIncomingMessage) => {
         fallbackReason: msg.fallbackReason,
       };
       renderEngineModeButton();
+      syncEmptyState();
       if (state.schemaTables.length > 0) {
         editor.updateSchema(state.schemaTables, state.engineState.sqlDialect);
       }
@@ -984,6 +1003,7 @@ bridge.onMessage((msg: WebviewIncomingMessage) => {
       state.schemaTables = msg.schema.tables;
       sidebar.renderSchemaTree();
       editor.updateSchema(state.schemaTables, state.engineState.sqlDialect);
+      syncEmptyState();
       if (!state.isLoadingResult) {
         ui.hideLoading();
       }
@@ -1057,6 +1077,9 @@ bridge.onMessage((msg: WebviewIncomingMessage) => {
 
 els.runBtn.addEventListener("click", () => runQuery());
 els.editorResetBtn.addEventListener("click", resetToDefaultTable);
+els.emptyAttachBtn?.addEventListener("click", () => {
+  bridge.postMessage({ type: "requestAttachFile" });
+});
 
 els.queryEditorEl.addEventListener("contextmenu", (e) => {
   const me = e as MouseEvent;

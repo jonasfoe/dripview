@@ -55,6 +55,7 @@ import {
   parseRemoteDatasetUri,
   type ParsedRemoteDatasetUri,
 } from "./remoteDatasetUri";
+import { isScratchpadUri } from "./scratchpadUri";
 import { readXlsxSheetMetadata } from "./xlsxSheets";
 
 export type DuckDBSourceKind =
@@ -65,6 +66,7 @@ export type DuckDBSourceKind =
   | "sqlite"
   | "duckdb"
   | "remote-url"
+  | "scratchpad"
   | "remote";
 
 export interface AdapterContext {
@@ -1333,6 +1335,32 @@ export class RemoteUrlAdapter implements DuckDBSourceAdapter {
   }
 }
 
+export class ScratchpadAdapter implements DuckDBSourceAdapter {
+  readonly kind = "scratchpad" as const;
+  readonly isInMemoryDataSource = true;
+
+  holdsFileLock(): boolean {
+    return false;
+  }
+
+  async open(_ctx: AdapterContext): Promise<AdapterOpenResult> {
+    // Dedicated in-memory instance so user DDL/ATTACH persist per tab and stay isolated.
+    return openBaseConnection(false);
+  }
+
+  async listSchema(
+    conn: DuckDBConnection,
+    lazyCounts: boolean,
+    ctx: AdapterContext,
+    estLookup?: { currentDb: string; estimates: Map<string, number> }
+  ): Promise<SchemaTable[]> {
+    return queryPrimarySchemaTables(conn, lazyCounts, ctx.schemaCtx, estLookup, {
+      useTempCatalog: false,
+      excludeTempNames: ctx.excludeTempNames,
+    });
+  }
+}
+
 export function createDuckDBSourceAdapter(
   filePath: string,
   remoteParams?: RemoteConnectionParams,
@@ -1341,6 +1369,9 @@ export function createDuckDBSourceAdapter(
 ): DuckDBSourceAdapter {
   if (remoteParams) {
     return new RemoteDbAdapter(remoteParams, refreshRemoteParams);
+  }
+  if (isScratchpadUri(filePath)) {
+    return new ScratchpadAdapter();
   }
   if (isRemoteDatasetUri(filePath)) {
     return new RemoteUrlAdapter(parseRemoteDatasetUri(filePath), motherDuckToken);

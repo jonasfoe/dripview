@@ -866,6 +866,28 @@ body.vscode-high-contrast-light .btn-ai {
   font-size: 13px;
 }
 
+.empty-state-hint {
+  font-size: 12px;
+  max-width: 440px;
+  text-align: center;
+  line-height: 1.5;
+  opacity: 0.9;
+}
+
+.empty-state-hint code {
+  font-family: var(--vscode-editor-font-family, ui-monospace, monospace);
+  font-size: 11px;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: var(--vscode-textCodeBlock-background, rgba(128, 128, 128, 0.16));
+}
+
+.empty-state-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
 /* Grid */
 
 .grid-wrapper {

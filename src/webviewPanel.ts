@@ -5,6 +5,10 @@ import {
   isRemoteDatasetUri,
   parseRemoteDatasetUri,
 } from "./remoteDatasetUri";
+import {
+  SCRATCHPAD_URI_SCHEME,
+  formatScratchpadLabel,
+} from "./scratchpadUri";
 import { sessionRegistry, type RegisteredSession } from "./sessionRegistry";
 import { DripViewSession, type GitDiffSessionConfig } from "./viewerSession";
 import type { DeepLinkTarget } from "./shared/types";
@@ -15,6 +19,9 @@ function initialTabLabel(uri: vscode.Uri): string {
   }
   if (uri.scheme === "git") {
     return formatVirtualDisplayLabel(uri);
+  }
+  if (uri.scheme.toLowerCase() === SCRATCHPAD_URI_SCHEME) {
+    return formatScratchpadLabel(uri);
   }
   const raw = uri.toString(true);
   if (isRemoteDatasetUri(raw)) {

@@ -126,9 +126,13 @@ function renderPlaygroundHeader(samples, remotePresets, acceptedExts) {
         <h2 id="playground-url-modal-title">Open Remote Dataset</h2>
         <button type="button" id="playground-url-close-btn" class="pg-btn pg-btn-icon" aria-label="Close">×</button>
       </div>
+      <div id="playground-attach-local-row" class="pg-attach-local-row" hidden>
+        <button type="button" id="playground-attach-local-btn" class="pg-btn">Choose Local File…</button>
+        <span class="pg-attach-local-or">or attach a remote URL below</span>
+      </div>
       <form id="playground-url-form" class="pg-url-form">
         <input id="playground-url-input" class="pg-url-input" type="text" placeholder="hf://datasets/..., https://..., s3://..., or gs://..." autocomplete="off" spellcheck="false" />
-        <button type="submit" class="pg-btn pg-btn-cta">Open</button>
+        <button type="submit" id="playground-url-submit-btn" class="pg-btn pg-btn-cta">Open</button>
       </form>
       <div class="pg-preset-heading">Suggested public datasets (browser CORS-ready)</div>
       <div class="pg-preset-list">

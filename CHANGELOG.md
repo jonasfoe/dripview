@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-20
+
 ### Added
 - **Inline image preview:** Added grid image badges and inline preview rendering inside the cell inspector for binary `BLOB` images, Hugging Face vision `{bytes, path}` structs, `data:image/*;base64,...` URIs, raw base64 images, and embedded JSON image URIs (PNG, JPEG, GIF, WebP, BMP, ICO, AVIF, and SVG data URIs) with Fit/100% zoom, dimensions, file size, download, and collapsible raw value inspection.
 - **Inline column-header sparklines:** Added compact inline mini-histograms, low-cardinality proportion bars, and null-completeness bars directly underneath grid column headers (`dripview.columnSparklines`) with a **Sparklines** scope badge and dropdown menu (`Sparklines · 53.9K ▾`, `Sparklines · 50K sample ▾`, `Sparklines · paused ▾`) to switch between **Off**, **Sampled (50K rows)**, and **Full table (exact)**. Uses exact `COUNT(DISTINCT)` on sampled and full-exact scans, auto-pauses on multi-page remote URLs/databases until opted in, and opens the Column Summary & Distribution Inspector on click.

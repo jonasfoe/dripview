@@ -532,7 +532,7 @@
     "@codemirror/state": "^6.6.0",
     "@codemirror/view": "^6.44.3",
     "@duckdb/duckdb-wasm": "1.32.0",
-    "@types/node": "^25.5.2",
+    "@types/node": "^25.9.13",
     "@types/vscode": "^1.100.0",
     "esbuild": "^0.28.2",
     "happy-dom": "^21.0.4",

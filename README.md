@@ -124,6 +124,19 @@ To build the standalone GitHub Pages DuckDB-Wasm playground locally (output in `
 npm run build:playground:prod
 ```
 
+### Embedding the Web Playground
+
+Embed `https://jonasfoe.github.io/dripview/` (or a self-hosted `dist/playground/` copy) inside an `<iframe>` using `?embed=<mode>` and optional `&theme=light|dark`:
+
+- `?embed=table` — Single-table pane (hides Playground bar, schema sidebar, SQL editor, Snapshot/Compare, Edit in SQL, and drag-and-drop).
+- `?embed=browser` — Multi-table browser (keeps the schema sidebar, hides Playground bar, SQL editor, attach button, Snapshot/Compare, and drag-and-drop).
+- `?embed=full` — Full viewer without the Playground top bar (keeps schema sidebar, SQL editor, and drag-and-drop).
+
+In embed mode, no default sample is auto-loaded (unless `?sample=` or `?url=` is passed), `localStorage` and `history.replaceState` are skipped, and the iframe speaks a v1 `postMessage` bridge (`event.source === window.parent`):
+
+- **Iframe → Parent:** `dripview:ready`, `dripview:wasmReady`, `dripview:fileOpened` (`{ version: 1, fileName, tables }`), `dripview:error` (`{ version: 1, message, fileName? }`).
+- **Parent → Iframe:** `dripview:openFile` (`{ fileName, bytes: Uint8Array | ArrayBuffer, table? }`), `dripview:openUrl` (`{ url, table? }`), `dripview:theme` (`{ theme: "light" | "dark" }`).
+
 Platform-specific `.vsix` targets are built in CI via `.github/workflows/release.yml` so `@duckdb/node-bindings-<target>` is bundled for every desktop OS/architecture, while `--target web` ships a separate DuckDB-Wasm browser VSIX with zero impact on desktop builds.
 
 ## Keyboard shortcuts

@@ -50,15 +50,25 @@ function getSharedDb(): Promise<duckdb.DuckDBBindings> {
   return sharedDbPromise;
 }
 
-function exceedsByteLimit(bytes: Uint8Array): boolean {
+function exceedsByteLimit(
+  bytes: Uint8Array,
+  fileName?: string,
+  emitFileError = false
+): boolean {
   if (bytes.byteLength <= WEB_MAX_FILE_BYTES) {
     return false;
   }
   const mb = Math.round(bytes.byteLength / (1024 * 1024));
   const limitMb = Math.round(WEB_MAX_FILE_BYTES / (1024 * 1024));
-  session.handleHostError(
-    `This file is ${mb} MiB, which exceeds the in-browser ${limitMb} MiB DuckDB-Wasm memory limit. Open it in DripView Desktop for streaming access.`
-  );
+  const message = `This file is ${mb} MiB, which exceeds the in-browser ${limitMb} MiB DuckDB-Wasm memory limit. Open it in DripView Desktop for streaming access.`;
+  session.handleHostError(message);
+  if (emitFileError) {
+    post({
+      kind: "fileError",
+      message,
+      ...(fileName ? { fileName } : {}),
+    });
+  }
   return true;
 }
 
@@ -109,6 +119,16 @@ const session = new WebSessionController({
     notify(level, message) {
       post({ kind: "notify", level, message });
     },
+    onFileOpened(fileName, tables) {
+      post({ kind: "fileOpened", fileName, tables });
+    },
+    onFileError(message, fileName) {
+      post({
+        kind: "fileError",
+        message,
+        ...(fileName ? { fileName } : {}),
+      });
+    },
   },
   createProvider(init) {
     return new DuckDBWasmProvider({
@@ -132,17 +152,17 @@ ctx.addEventListener(
       case "initWasm":
         wasmUrl = data.wasmUrl;
         void getSharedDb().catch((err) => {
-          session.handleHostError(
-            `Failed to initialize DuckDB-Wasm: ${err instanceof Error ? err.message : String(err)}`
-          );
+          const message = `Failed to initialize DuckDB-Wasm: ${err instanceof Error ? err.message : String(err)}`;
+          session.handleHostError(message);
+          post({ kind: "fileError", message });
         });
         break;
       case "openFile":
-        if (exceedsByteLimit(data.bytes)) return;
-        post({ kind: "fileOpened", fileName: data.fileName });
+        if (exceedsByteLimit(data.bytes, data.fileName, true)) return;
         void session.initFile({
           fileName: data.fileName,
           filePath: data.fileName,
+          initialTable: data.initialTable,
           bytes: data.bytes,
           settings: DEFAULT_VIEWER_SETTINGS,
           history: data.history,
@@ -155,20 +175,26 @@ ctx.addEventListener(
         try {
           parsed = parseRemoteDatasetUri(data.rawUri);
         } catch (err) {
-          session.handleHostError(
-            err instanceof Error ? err.message : String(err)
-          );
+          const message = err instanceof Error ? err.message : String(err);
+          session.handleHostError(message);
+          post({ kind: "fileError", message, fileName: data.rawUri });
           return;
         }
         const resolved = resolveBrowserRemoteUrl(parsed);
         if (!resolved.ok) {
           session.handleHostError(resolved.reason);
+          post({
+            kind: "fileError",
+            message: resolved.reason,
+            fileName: data.rawUri,
+          });
           return;
         }
-        post({ kind: "fileOpened", fileName: parsed.displayLabel });
         void session.initFile({
           fileName: resolved.fileName,
           filePath: parsed.normalizedUri,
+          displayLabel: parsed.displayLabel,
+          initialTable: data.initialTable,
           remoteUrl: resolved.url,
           settings: DEFAULT_VIEWER_SETTINGS,
           history: data.history,

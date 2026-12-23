@@ -597,3 +597,43 @@
   line-height: 1.45;
   color: var(--vscode-descriptionForeground);
 }
+
+/* ─── Embed Modes (?embed=table|browser|full) ─── */
+
+.pg-embed .playground-bar {
+  display: none !important;
+}
+
+.pg-embed .app {
+  height: 100vh;
+}
+
+.pg-embed-idle #loading {
+  display: none !important;
+}
+
+.pg-embed-table .sidebar,
+.pg-embed-table .sidebar-resizer,
+.pg-embed-table .query-bar,
+.pg-embed-table .query-resizer,
+.pg-embed-table #filter-edit-sql-btn,
+.pg-embed-table #snapshot-btn,
+.pg-embed-table #compare-btn,
+.pg-embed-table #playground-drop-overlay {
+  display: none !important;
+}
+
+.pg-embed-browser .query-bar,
+.pg-embed-browser .query-resizer,
+.pg-embed-browser #filter-edit-sql-btn,
+.pg-embed-browser #attach-file-btn,
+.pg-embed-browser #snapshot-btn,
+.pg-embed-browser #compare-btn,
+.pg-embed-browser #playground-drop-overlay {
+  display: none !important;
+}
+
+.pg-embed-browser .workspace-bar > .sidebar-expand-btn {
+  margin-right: 4px;
+  flex-shrink: 0;
+}

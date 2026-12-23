@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Embeddable Web Playground modes & `postMessage` v1 bridge:** Added `?embed=table|browser|full` and `?theme=light|dark` modes to the DuckDB-Wasm Web Playground with pre-paint styling, no auto-loaded sample or `localStorage`/`history.replaceState` side effects, and a `postMessage` v1 bridge (`dripview:openFile`, `dripview:openUrl`, `dripview:theme`, plus `dripview:ready`, `dripview:wasmReady`, `dripview:fileOpened`, and `dripview:error`).
+
 ## [0.10.0] - 2026-12-20
 
 ### Added

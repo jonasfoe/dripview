@@ -7,6 +7,11 @@ import {
 import type { HostBridge } from "../webview/bridge";
 import {
   PLAYGROUND_SAMPLES,
+  parseEmbedMode,
+  parseEmbedTheme,
+  type EmbedMode,
+  type EmbedTheme,
+  type EmbedToParentMessage,
   type PlaygroundToWorkerMessage,
   type WorkerToPlaygroundMessage,
 } from "./protocol";
@@ -15,8 +20,6 @@ const HISTORY_STORAGE_KEY = "dripview.playground.history";
 const THEME_STORAGE_KEY = "dripview.playground.theme";
 const LOCAL_FILE_OPTION_VALUE = "__local__";
 const CUSTOM_URL_OPTION_VALUE = "__url__";
-
-type ThemeMode = "dark" | "light";
 
 export interface PlaygroundWorkerLike {
   postMessage(
@@ -34,6 +37,23 @@ export interface PlaygroundBootOptions {
   worker?: PlaygroundWorkerLike;
   fetchImpl?: typeof fetch;
   wasmUrl?: string;
+  parentWindow?: Pick<Window, "postMessage"> | null;
+}
+
+function normalizeEmbedBytes(raw: unknown): Uint8Array | null {
+  if (raw instanceof Uint8Array) {
+    return raw;
+  }
+  if (
+    raw instanceof ArrayBuffer ||
+    Object.prototype.toString.call(raw) === "[object ArrayBuffer]"
+  ) {
+    return new Uint8Array(raw as ArrayBuffer);
+  }
+  if (ArrayBuffer.isView(raw)) {
+    return new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
+  }
+  return null;
 }
 
 function readStoredHistory(): string[] {
@@ -60,14 +80,22 @@ function writeStoredHistory(history: string[]): void {
   }
 }
 
-function resolveInitialTheme(): ThemeMode {
-  try {
-    const stored = window.localStorage.getItem(THEME_STORAGE_KEY);
-    if (stored === "light" || stored === "dark") {
-      return stored;
+function resolveInitialTheme(
+  requestedTheme: EmbedTheme | null,
+  isEmbed: boolean
+): EmbedTheme {
+  if (requestedTheme) {
+    return requestedTheme;
+  }
+  if (!isEmbed) {
+    try {
+      const stored = window.localStorage.getItem(THEME_STORAGE_KEY);
+      if (stored === "light" || stored === "dark") {
+        return stored;
+      }
+    } catch {
+      // Ignore storage errors.
     }
-  } catch {
-    // Ignore storage errors.
   }
   if (
     typeof window.matchMedia === "function" &&
@@ -78,7 +106,7 @@ function resolveInitialTheme(): ThemeMode {
   return "dark";
 }
 
-function applyTheme(theme: ThemeMode): void {
+function applyTheme(theme: EmbedTheme, persist: boolean): void {
   document.documentElement.dataset.theme = theme;
   if (document.body) {
     document.body.classList.toggle("vscode-dark", theme === "dark");
@@ -90,10 +118,12 @@ function applyTheme(theme: ThemeMode): void {
     btn.setAttribute("title", `Switch to ${nextLabel} theme`);
     btn.setAttribute("aria-label", `Switch to ${nextLabel} theme`);
   }
-  try {
-    window.localStorage.setItem(THEME_STORAGE_KEY, theme);
-  } catch {
-    // Ignore storage errors.
+  if (persist) {
+    try {
+      window.localStorage.setItem(THEME_STORAGE_KEY, theme);
+    } catch {
+      // Ignore storage errors.
+    }
   }
 }
 
@@ -181,9 +211,10 @@ function removeEphemeralOptions(select: HTMLSelectElement | null): void {
   select.querySelector(`option[value="${CUSTOM_URL_OPTION_VALUE}"]`)?.remove();
 }
 
-function resolveInitialSource():
+function resolveInitialSource(embedMode: EmbedMode | null):
+  | { kind: "idle" }
   | { kind: "sample"; id: string }
-  | { kind: "remote"; rawUri: string } {
+  | { kind: "remote"; rawUri: string; table?: string } {
   const params = new URLSearchParams(window.location.search);
   const requestedUrl = params.get("url")?.trim();
   if (requestedUrl) {
@@ -195,6 +226,9 @@ function resolveInitialSource():
     PLAYGROUND_SAMPLES.some((s) => s.id === requestedSample)
   ) {
     return { kind: "sample", id: requestedSample };
+  }
+  if (embedMode !== null) {
+    return { kind: "idle" };
   }
   return { kind: "sample", id: PLAYGROUND_SAMPLES[0].id };
 }
@@ -210,13 +244,49 @@ export function initPlayground(opts: PlaygroundBootOptions = {}): {
     opts.wasmUrl ??
     new URL("./wasm/duckdb-eh.wasm", window.location.href).href;
 
+  const params = new URLSearchParams(window.location.search);
+  const embedMode = parseEmbedMode(params.get("embed"));
+  const isEmbed = embedMode !== null;
+  const requestedTheme = parseEmbedTheme(params.get("theme"));
+  const parentTarget: Pick<Window, "postMessage"> | null =
+    opts.parentWindow !== undefined
+      ? opts.parentWindow
+      : window.parent && window.parent !== window
+        ? window.parent
+        : null;
+
+  if (embedMode) {
+    document.documentElement.classList.add("pg-embed", `pg-embed-${embedMode}`);
+    document.documentElement.dataset.embedMode = embedMode;
+  }
+
+  const postToParent = (msg: EmbedToParentMessage): void => {
+    if (!isEmbed || !parentTarget) return;
+    parentTarget.postMessage(msg, "*");
+  };
+
   const uiHandlers = new Set<(msg: WebviewIncomingMessage) => void>();
   let urlModalMode: "open" | "attach" = "open";
   let openUrlModalRef: ((mode: "open" | "attach") => void) | null = null;
   let activeSource:
+    | { kind: "idle" }
     | { kind: "sample"; id: string }
-    | { kind: "local"; fileName: string; bytes: Uint8Array }
-    | { kind: "remote"; rawUri: string } = resolveInitialSource();
+    | { kind: "local"; fileName: string; bytes: Uint8Array; table?: string }
+    | { kind: "remote"; rawUri: string; table?: string } =
+    resolveInitialSource(embedMode);
+  let wasmReady = false;
+  let embedOpenReceived = false;
+  let pendingEmbedOpen:
+    | { kind: "file"; fileName: string; bytes: Uint8Array; table?: string }
+    | { kind: "url"; url: string; table?: string }
+    | null = null;
+
+  if (isEmbed) {
+    document.documentElement.classList.toggle(
+      "pg-embed-idle",
+      activeSource.kind === "idle"
+    );
+  }
 
   const bridge: HostBridge = {
     postMessage(msg) {
@@ -231,10 +301,40 @@ export function initPlayground(opts: PlaygroundBootOptions = {}): {
   };
   window.__DRIPVIEW_BRIDGE__ = bridge;
 
-  let currentTheme = resolveInitialTheme();
-  applyTheme(currentTheme);
+  let currentTheme = resolveInitialTheme(requestedTheme, isEmbed);
+  applyTheme(currentTheme, !isEmbed);
 
-  const sendOpenFile = (fileName: string, bytes: Uint8Array) => {
+  const getHistory = () => (isEmbed ? [] : readStoredHistory());
+
+  const enterLoadingState = (): void => {
+    document.documentElement.classList.remove("pg-embed-idle");
+    const loadingEl = document.getElementById("loading");
+    if (loadingEl) {
+      loadingEl.style.display = "flex";
+    }
+    const loadingMsg = document.getElementById("loading-message");
+    if (loadingMsg) {
+      loadingMsg.style.display = "flex";
+    }
+    const titleEl = document.getElementById("loading-title");
+    const subtitleEl = document.getElementById("loading-subtitle");
+    if (titleEl) {
+      titleEl.textContent = wasmReady
+        ? "Loading dataset…"
+        : "Compiling DuckDB-Wasm…";
+    }
+    if (subtitleEl) {
+      subtitleEl.textContent = wasmReady
+        ? "Opening dataset…"
+        : "One-time browser setup — runs 100% locally.";
+    }
+  };
+
+  const sendOpenFile = (
+    fileName: string,
+    bytes: Uint8Array,
+    initialTable?: string
+  ) => {
     const copy = new Uint8Array(bytes.byteLength);
     copy.set(bytes);
     updateActiveFileLabels(fileName);
@@ -243,7 +343,8 @@ export function initPlayground(opts: PlaygroundBootOptions = {}): {
         kind: "openFile",
         fileName,
         bytes: copy,
-        history: readStoredHistory(),
+        history: getHistory(),
+        ...(initialTable ? { initialTable } : {}),
       },
       [copy.buffer]
     );
@@ -272,7 +373,11 @@ export function initPlayground(opts: PlaygroundBootOptions = {}): {
       sampleSelect.value = prefixed ? `sample:${sample.id}` : sample.id;
     }
     activeSource = { kind: "sample", id: sample.id };
-    if (updateUrl && typeof window.history?.replaceState === "function") {
+    if (
+      !isEmbed &&
+      updateUrl &&
+      typeof window.history?.replaceState === "function"
+    ) {
       const nextUrl = new URL(window.location.href);
       nextUrl.searchParams.delete("url");
       nextUrl.searchParams.set("sample", sample.id);
@@ -291,10 +396,22 @@ export function initPlayground(opts: PlaygroundBootOptions = {}): {
       for (const h of uiHandlers) {
         h({ type: "error", message: msg });
       }
+      if (isEmbed) {
+        postToParent({
+          type: "dripview:error",
+          version: 1,
+          message: msg,
+          fileName: sample.fileName,
+        });
+      }
     }
   };
 
-  const loadRemoteUrl = (rawUri: string, updateUrl = true) => {
+  const loadRemoteUrl = (
+    rawUri: string,
+    updateUrl = true,
+    initialTable?: string
+  ) => {
     const trimmed = rawUri.trim();
     if (!trimmed) return false;
     if (!isRemoteDatasetUri(trimmed)) {
@@ -313,7 +430,11 @@ export function initPlayground(opts: PlaygroundBootOptions = {}): {
       return false;
     }
 
-    activeSource = { kind: "remote", rawUri: trimmed };
+    activeSource = {
+      kind: "remote",
+      rawUri: trimmed,
+      ...(initialTable ? { table: initialTable } : {}),
+    };
     const sampleSelect = document.getElementById(
       "playground-sample-select"
     ) as HTMLSelectElement | null;
@@ -329,7 +450,11 @@ export function initPlayground(opts: PlaygroundBootOptions = {}): {
       );
     }
 
-    if (updateUrl && typeof window.history?.replaceState === "function") {
+    if (
+      !isEmbed &&
+      updateUrl &&
+      typeof window.history?.replaceState === "function"
+    ) {
       const nextUrl = new URL(window.location.href);
       nextUrl.searchParams.delete("sample");
       nextUrl.searchParams.set("url", trimmed);
@@ -340,7 +465,8 @@ export function initPlayground(opts: PlaygroundBootOptions = {}): {
     worker.postMessage({
       kind: "openRemoteUrl",
       rawUri: trimmed,
-      history: readStoredHistory(),
+      history: getHistory(),
+      ...(initialTable ? { initialTable } : {}),
     });
     return true;
   };
@@ -396,6 +522,116 @@ export function initPlayground(opts: PlaygroundBootOptions = {}): {
     }
   };
 
+  const dispatchEmbedOpenFile = (
+    fileName: string,
+    bytes: Uint8Array,
+    table?: string
+  ): void => {
+    embedOpenReceived = true;
+    const cached = new Uint8Array(bytes.byteLength);
+    cached.set(bytes);
+    activeSource = {
+      kind: "local",
+      fileName,
+      bytes: cached,
+      ...(table ? { table } : {}),
+    };
+    enterLoadingState();
+    if (!wasmReady) {
+      pendingEmbedOpen = { kind: "file", fileName, bytes: cached, table };
+      return;
+    }
+    sendOpenFile(fileName, cached, table);
+  };
+
+  const dispatchEmbedOpenUrl = (url: string, table?: string): void => {
+    embedOpenReceived = true;
+    activeSource = {
+      kind: "remote",
+      rawUri: url,
+      ...(table ? { table } : {}),
+    };
+    enterLoadingState();
+    if (!wasmReady) {
+      pendingEmbedOpen = { kind: "url", url, table };
+      return;
+    }
+    loadRemoteUrl(url, false, table);
+  };
+
+  if (isEmbed && parentTarget) {
+    window.addEventListener("message", (event: MessageEvent<unknown>) => {
+      if (event.source !== parentTarget) return;
+      const data = event.data;
+      if (!data || typeof data !== "object") return;
+      const msg = data as Record<string, unknown>;
+      switch (msg.type) {
+        case "dripview:openFile": {
+          const fileName =
+            typeof msg.fileName === "string" ? msg.fileName.trim() : "";
+          const table =
+            typeof msg.table === "string" && msg.table.trim()
+              ? msg.table.trim()
+              : undefined;
+          const bytes = normalizeEmbedBytes(msg.bytes);
+          if (!fileName || !bytes) {
+            postToParent({
+              type: "dripview:error",
+              version: 1,
+              message:
+                "Invalid dripview:openFile payload: expected non-empty fileName and Uint8Array/ArrayBuffer bytes.",
+              ...(fileName ? { fileName } : {}),
+            });
+            return;
+          }
+          dispatchEmbedOpenFile(fileName, bytes, table);
+          break;
+        }
+        case "dripview:openUrl": {
+          const rawUrl = typeof msg.url === "string" ? msg.url.trim() : "";
+          const table =
+            typeof msg.table === "string" && msg.table.trim()
+              ? msg.table.trim()
+              : undefined;
+          if (!rawUrl || !isRemoteDatasetUri(rawUrl)) {
+            postToParent({
+              type: "dripview:error",
+              version: 1,
+              message:
+                "Invalid dripview:openUrl payload: URI must start with hf://, s3://, gs://, https://, or http://.",
+              ...(rawUrl ? { fileName: rawUrl } : {}),
+            });
+            return;
+          }
+          try {
+            parseRemoteDatasetUri(rawUrl);
+          } catch (err) {
+            postToParent({
+              type: "dripview:error",
+              version: 1,
+              message: err instanceof Error ? err.message : String(err),
+              fileName: rawUrl,
+            });
+            return;
+          }
+          dispatchEmbedOpenUrl(rawUrl, table);
+          break;
+        }
+        case "dripview:theme": {
+          const nextTheme = parseEmbedTheme(
+            typeof msg.theme === "string" ? msg.theme : null
+          );
+          if (nextTheme) {
+            currentTheme = nextTheme;
+            applyTheme(currentTheme, false);
+          }
+          break;
+        }
+      }
+    });
+    postToParent({ type: "dripview:ready", version: 1 });
+  }
+
   worker.addEventListener("message", (event) => {
     const data = event.data;
     if (!data || typeof data !== "object") return;
@@ -419,7 +655,9 @@ export function initPlayground(opts: PlaygroundBootOptions = {}): {
         }
         break;
       case "saveHistory":
-        writeStoredHistory(data.history);
+        if (!isEmbed) {
+          writeStoredHistory(data.history);
+        }
         break;
       case "requestAttachFile": {
         if (openUrlModalRef && document.getElementById("playground-url-modal")) {
@@ -448,8 +686,8 @@ export function initPlayground(opts: PlaygroundBootOptions = {}): {
             [copy.buffer]
           );
         } else if (activeSource.kind === "remote") {
-          loadRemoteUrl(activeSource.rawUri, false);
-        } else {
+          loadRemoteUrl(activeSource.rawUri, false, activeSource.table);
+        } else if (activeSource.kind === "sample") {
           void loadSample(activeSource.id, false);
         }
         break;
@@ -458,8 +696,23 @@ export function initPlayground(opts: PlaygroundBootOptions = {}): {
         break;
       case "fileOpened":
         updateActiveFileLabels(data.fileName);
+        postToParent({
+          type: "dripview:fileOpened",
+          version: 1,
+          fileName: data.fileName,
+          tables: data.tables,
+        });
+        break;
+      case "fileError":
+        postToParent({
+          type: "dripview:error",
+          version: 1,
+          message: data.message,
+          ...(data.fileName ? { fileName: data.fileName } : {}),
+        });
         break;
       case "wasmReady": {
+        wasmReady = true;
         const loadingMsg = document.getElementById("loading-message");
         if (loadingMsg && loadingMsg.style.display !== "none") {
           const titleEl = document.getElementById("loading-title");
@@ -467,6 +720,16 @@ export function initPlayground(opts: PlaygroundBootOptions = {}): {
           if (titleEl) titleEl.textContent = "Loading dataset…";
           if (subtitleEl) {
             subtitleEl.textContent = "DuckDB-Wasm ready — opening file…";
+          }
+        }
+        postToParent({ type: "dripview:wasmReady", version: 1 });
+        if (pendingEmbedOpen) {
+          const next = pendingEmbedOpen;
+          pendingEmbedOpen = null;
+          if (next.kind === "file") {
+            sendOpenFile(next.fileName, next.bytes, next.table);
+          } else {
+            loadRemoteUrl(next.url, false, next.table);
           }
         }
         break;
@@ -477,7 +740,22 @@ export function initPlayground(opts: PlaygroundBootOptions = {}): {
   worker.postMessage({ kind: "initWasm", wasmUrl });
 
   const wireDom = () => {
-    applyTheme(currentTheme);
+    applyTheme(currentTheme, !isEmbed);
+
+    if (isEmbed && activeSource.kind === "idle") {
+      const emptyTitle = document.getElementById("empty-state-title");
+      if (emptyTitle) {
+        emptyTitle.textContent = "Waiting for dataset…";
+      }
+    }
+
+    if (embedMode === "browser") {
+      const expandBtn = document.getElementById("sidebar-expand-btn");
+      const wsBar = document.getElementById("workspace-bar");
+      if (expandBtn && wsBar && expandBtn.parentElement !== wsBar) {
+        wsBar.prepend(expandBtn);
+      }
+    }
 
     const sampleSelect = document.getElementById(
       "playground-sample-select"
@@ -627,51 +905,55 @@ export function initPlayground(opts: PlaygroundBootOptions = {}): {
     if (themeBtn) {
       themeBtn.addEventListener("click", () => {
         currentTheme = currentTheme === "dark" ? "light" : "dark";
-        applyTheme(currentTheme);
+        applyTheme(currentTheme, !isEmbed);
       });
     }
 
-    // Full-window drag & drop overlay (Shift+Drop attaches to active session)
-    const overlay = document.getElementById("playground-drop-overlay");
-    let dragDepth = 0;
-    const hasFiles = (ev: DragEvent) =>
-      Array.from(ev.dataTransfer?.types ?? []).includes("Files");
+    if (embedMode !== "table" && embedMode !== "browser") {
+      // Full-window drag & drop overlay (Shift+Drop attaches to active session)
+      const overlay = document.getElementById("playground-drop-overlay");
+      let dragDepth = 0;
+      const hasFiles = (ev: DragEvent) =>
+        Array.from(ev.dataTransfer?.types ?? []).includes("Files");
 
-    window.addEventListener("dragenter", (ev) => {
-      if (!hasFiles(ev)) return;
-      ev.preventDefault();
-      dragDepth += 1;
-      overlay?.classList.add("active");
-    });
-    window.addEventListener("dragover", (ev) => {
-      if (!hasFiles(ev)) return;
-      ev.preventDefault();
-      if (ev.dataTransfer) {
-        ev.dataTransfer.dropEffect = "copy";
-      }
-    });
-    window.addEventListener("dragleave", (ev) => {
-      if (!hasFiles(ev)) return;
-      dragDepth = Math.max(0, dragDepth - 1);
-      if (dragDepth === 0) {
+      window.addEventListener("dragenter", (ev) => {
+        if (!hasFiles(ev)) return;
+        ev.preventDefault();
+        dragDepth += 1;
+        overlay?.classList.add("active");
+      });
+      window.addEventListener("dragover", (ev) => {
+        if (!hasFiles(ev)) return;
+        ev.preventDefault();
+        if (ev.dataTransfer) {
+          ev.dataTransfer.dropEffect = "copy";
+        }
+      });
+      window.addEventListener("dragleave", (ev) => {
+        if (!hasFiles(ev)) return;
+        dragDepth = Math.max(0, dragDepth - 1);
+        if (dragDepth === 0) {
+          overlay?.classList.remove("active");
+        }
+      });
+      window.addEventListener("drop", (ev) => {
+        if (!hasFiles(ev)) return;
+        ev.preventDefault();
+        dragDepth = 0;
         overlay?.classList.remove("active");
-      }
-    });
-    window.addEventListener("drop", (ev) => {
-      if (!hasFiles(ev)) return;
-      ev.preventDefault();
-      dragDepth = 0;
-      overlay?.classList.remove("active");
-      const file = ev.dataTransfer?.files?.[0];
-      if (file) {
-        void loadLocalFile(file, ev.shiftKey ? "attach" : "open");
-      }
-    });
+        const file = ev.dataTransfer?.files?.[0];
+        if (file) {
+          void loadLocalFile(file, ev.shiftKey ? "attach" : "open");
+        }
+      });
+    }
 
-    if (activeSource.kind === "remote") {
-      loadRemoteUrl(activeSource.rawUri, false);
-    } else if (activeSource.kind === "sample") {
-      void loadSample(activeSource.id, false);
+    if (!embedOpenReceived) {
+      if (activeSource.kind === "remote") {
+        loadRemoteUrl(activeSource.rawUri, false, activeSource.table);
+      } else if (activeSource.kind === "sample") {
+        void loadSample(activeSource.id, false);
+      }
     }
   };
 

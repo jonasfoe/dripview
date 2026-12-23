@@ -38,6 +38,58 @@ export const PLAYGROUND_SAMPLES: readonly PlaygroundSample[] = [
 export const PLAYGROUND_ACCEPTED_EXTENSIONS =
   ".parquet,.geoparquet,.duckdb,.ddb,.arrow,.arrows,.ipc,.feather,.csv,.tsv,.json,.jsonl,.ndjson";
 
+export type EmbedMode = "table" | "browser" | "full";
+export type EmbedTheme = "dark" | "light";
+
+export function parseEmbedMode(raw: string | null | undefined): EmbedMode | null {
+  const normalized = raw?.trim().toLowerCase();
+  if (normalized === "table" || normalized === "browser" || normalized === "full") {
+    return normalized;
+  }
+  return null;
+}
+
+export function parseEmbedTheme(raw: string | null | undefined): EmbedTheme | null {
+  const normalized = raw?.trim().toLowerCase();
+  if (normalized === "light" || normalized === "dark") {
+    return normalized;
+  }
+  return null;
+}
+
+export type EmbedToParentMessage =
+  | { type: "dripview:ready"; version: 1 }
+  | { type: "dripview:wasmReady"; version: 1 }
+  | {
+      type: "dripview:fileOpened";
+      version: 1;
+      fileName: string;
+      tables: string[];
+    }
+  | {
+      type: "dripview:error";
+      version: 1;
+      message: string;
+      fileName?: string;
+    };
+
+export type ParentToEmbedMessage =
+  | {
+      type: "dripview:openFile";
+      fileName: string;
+      bytes: Uint8Array | ArrayBuffer | ArrayBufferView;
+      table?: string;
+    }
+  | {
+      type: "dripview:openUrl";
+      url: string;
+      table?: string;
+    }
+  | {
+      type: "dripview:theme";
+      theme: EmbedTheme;
+    };
+
 export type PlaygroundToWorkerMessage =
   | { kind: "initWasm"; wasmUrl: string }
   | {
@@ -45,11 +97,13 @@ export type PlaygroundToWorkerMessage =
       fileName: string;
       bytes: Uint8Array;
       history?: string[];
+      initialTable?: string;
     }
   | {
       kind: "openRemoteUrl";
       rawUri: string;
       history?: string[];
+      initialTable?: string;
     }
   | { kind: "attachFile"; fileName: string; bytes: Uint8Array }
   | { kind: "attachRemoteUrl"; rawUri: string }
@@ -75,5 +129,6 @@ export type WorkerToPlaygroundMessage =
   | { kind: "writeClipboard"; text: string }
   | { kind: "saveHistory"; history: string[] }
   | { kind: "notify"; level: "info" | "warn" | "error"; message: string }
-  | { kind: "fileOpened"; fileName: string }
+  | { kind: "fileOpened"; fileName: string; tables: string[] }
+  | { kind: "fileError"; message: string; fileName?: string }
   | { kind: "wasmReady" };

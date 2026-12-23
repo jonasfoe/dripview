@@ -47,6 +47,7 @@ describe("DripView Web Playground build & isolation", () => {
     const requiredFiles = [
       "index.html",
       ".nojekyll",
+      "embed-init.js",
       "playground.js",
       "worker.js",
       "webview.js",
@@ -69,9 +70,11 @@ describe("DripView Web Playground build & isolation", () => {
     }
 
     const html = readFileSync(join(PLAYGROUND_DIST, "index.html"), "utf8");
+    const initIdx = html.indexOf('./embed-init.js');
     const pgIdx = html.indexOf('./playground.js');
     const wvIdx = html.indexOf('./webview.js');
-    assert.ok(pgIdx >= 0, "index.html must load ./playground.js");
+    assert.ok(initIdx >= 0, "index.html must load ./embed-init.js");
+    assert.ok(pgIdx > initIdx, "./embed-init.js must load before ./playground.js");
     assert.ok(wvIdx > pgIdx, "./playground.js must load before ./webview.js");
     assert.match(html, /'wasm-unsafe-eval'/);
     assert.match(html, /worker-src 'self'/);
@@ -132,9 +135,11 @@ describe("DripView Web Playground samples in DuckDB-Wasm", () => {
     }
   });
 
-  async function openSampleInSession(fileName) {
+  async function openSampleInSession(fileName, opts = {}) {
     const bytes = new Uint8Array(readFileSync(join(tempDir, fileName)));
     const messages = [];
+    const opened = [];
+    const errors = [];
     const session = new webMods.WebSessionController({
       postToUi: (msg) => messages.push(msg),
       hostActions: {
@@ -144,6 +149,12 @@ describe("DripView Web Playground samples in DuckDB-Wasm", () => {
         writeClipboard() {},
         saveHistory() {},
         notify() {},
+        onFileOpened(name, tables) {
+          opened.push({ fileName: name, tables });
+        },
+        onFileError(message, name) {
+          errors.push({ message, fileName: name });
+        },
       },
       createProvider: (init) =>
         new webMods.DuckDBWasmProvider({
@@ -158,8 +169,9 @@ describe("DripView Web Playground samples in DuckDB-Wasm", () => {
       fileName,
       filePath: fileName,
       bytes,
+      ...(opts.initialTable ? { initialTable: opts.initialTable } : {}),
     });
-    return { session, messages };
+    return { session, messages, opened, errors };
   }
 
   it("loads sales_analytics.parquet (1,200 rows)", async () => {
@@ -233,6 +245,68 @@ describe("DripView Web Playground samples in DuckDB-Wasm", () => {
       assert.equal(resMsg.rows.length, 250);
     } finally {
       session.dispose();
+    }
+  });
+
+  it("loads requested initialTable and fires onFileOpened / onFileError accurately", async () => {
+    const { session, messages, opened, errors } = await openSampleInSession(
+      "warehouse.duckdb",
+      { initialTable: "products" }
+    );
+    try {
+      assert.equal(errors.length, 0);
+      assert.equal(opened.length, 1);
+      assert.equal(opened[0].fileName, "warehouse.duckdb");
+      assert.deepEqual([...opened[0].tables].sort(), [
+        "customers",
+        "orders",
+        "products",
+      ]);
+      const resMsg = messages.find((m) => m.type === "queryResult");
+      assert.ok(resMsg, "queryResult emitted for initialTable=products");
+      assert.equal(resMsg.table, "products");
+    } finally {
+      session.dispose();
+    }
+
+    const badOpened = [];
+    const badErrors = [];
+    const badSession = new webMods.WebSessionController({
+      postToUi() {},
+      hostActions: {
+        requestReload() {},
+        requestAttachFile() {},
+        saveExport() {},
+        writeClipboard() {},
+        saveHistory() {},
+        notify() {},
+        onFileOpened(name, tables) {
+          badOpened.push({ fileName: name, tables });
+        },
+        onFileError(message, name) {
+          badErrors.push({ message, fileName: name });
+        },
+      },
+      createProvider: (init) =>
+        new webMods.DuckDBWasmProvider({
+          fileName: init.fileName,
+          filePath: init.filePath,
+          bytes: init.bytes,
+          getSharedDb: async () => sharedDb,
+        }),
+    });
+    try {
+      await badSession.handleUiMessage({ type: "ready" });
+      await badSession.initFile({
+        fileName: "broken.xlsx",
+        filePath: "broken.xlsx",
+        bytes: new Uint8Array([1, 2, 3]),
+      });
+      assert.equal(badOpened.length, 0, "unsupported file must not emit onFileOpened");
+      assert.equal(badErrors.length, 1, "unsupported file must emit onFileError");
+      assert.equal(badErrors[0].fileName, "broken.xlsx");
+    } finally {
+      badSession.dispose();
     }
   });
 });
@@ -527,6 +601,356 @@ describe("DripView Web Playground DOM & bridge", () => {
         Object.defineProperty(globalThis, "navigator", prevGlobals.navigatorDesc);
       }
       await win.happyDOM.close();
+    }
+  });
+});
+
+describe("DripView Web Playground embed modes & postMessage v1 bridge", () => {
+  it("applyEarlyEmbedState configures classes, idle state, and theme without touching localStorage", async () => {
+    const embedMod = await bundleNodeCjs(`
+      export { applyEarlyEmbedState } from "./src/playground/embedInit";
+    `);
+
+    const cases = [
+      {
+        url: "https://jonasfoe.github.io/dripview/?embed=table&theme=light",
+        mode: "table",
+        idle: true,
+        theme: "light",
+        prefersLight: false,
+      },
+      {
+        url: "https://jonasfoe.github.io/dripview/?embed=browser&sample=warehouse",
+        mode: "browser",
+        idle: false,
+        theme: "dark",
+        prefersLight: false,
+      },
+      {
+        url: "https://jonasfoe.github.io/dripview/?embed=full&url=https://example.com/data.parquet",
+        mode: "full",
+        idle: false,
+        theme: "light",
+        prefersLight: true,
+      },
+    ];
+
+    for (const tc of cases) {
+      const win = new Window({ url: tc.url });
+      win.matchMedia = () => ({ matches: tc.prefersLight });
+      let storageTouched = false;
+      Object.defineProperty(win, "localStorage", {
+        get() {
+          storageTouched = true;
+          throw new Error("localStorage must not be touched in embed mode");
+        },
+        configurable: true,
+      });
+
+      try {
+        const mode = embedMod.applyEarlyEmbedState(win, win.document);
+        assert.equal(mode, tc.mode);
+        assert.equal(storageTouched, false);
+        assert.equal(win.document.documentElement.classList.contains("pg-embed"), true);
+        assert.equal(
+          win.document.documentElement.classList.contains(`pg-embed-${tc.mode}`),
+          true
+        );
+        assert.equal(win.document.documentElement.dataset.embedMode, tc.mode);
+        assert.equal(
+          win.document.documentElement.classList.contains("pg-embed-idle"),
+          tc.idle
+        );
+        assert.equal(win.document.documentElement.dataset.theme, tc.theme);
+      } finally {
+        await win.happyDOM.close();
+      }
+    }
+  });
+
+  function setupEmbedHarness(url) {
+    const win = new Window({ url });
+    win.document.write(`<!DOCTYPE html><html><head><title>DripView</title></head><body>
+      <div class="sidebar" id="sidebar"></div>
+      <div class="query-bar"><button id="sidebar-expand-btn" type="button"></button></div>
+      <div class="workspace-bar" id="workspace-bar"></div>
+      <div id="empty-state-title">Select a table or run a query</div>
+      <div id="loading" style="display:flex">
+        <div id="loading-message" style="display:flex">
+          <div id="loading-title">Compiling DuckDB-Wasm…</div>
+          <div id="loading-subtitle">One-time browser setup…</div>
+        </div>
+      </div>
+      <div id="playground-drop-overlay"></div>
+      <div id="playground-toast"></div>
+      <div class="sidebar-footer"><span class="db-name"></span></div>
+    </body></html>`);
+
+    const prevGlobals = {
+      window: globalThis.window,
+      document: globalThis.document,
+      navigatorDesc: Object.getOwnPropertyDescriptor(globalThis, "navigator"),
+    };
+    globalThis.window = win;
+    globalThis.document = win.document;
+    Object.defineProperty(globalThis, "navigator", {
+      value: win.navigator,
+      configurable: true,
+    });
+
+    const parentMsgs = [];
+    const parentWindow = {
+      postMessage(msg) {
+        parentMsgs.push(msg);
+      },
+    };
+    const workerMsgs = [];
+    const workerListeners = new Set();
+    const fakeWorker = {
+      postMessage(msg) {
+        workerMsgs.push(msg);
+      },
+      addEventListener(type, cb) {
+        if (type === "message") workerListeners.add(cb);
+      },
+    };
+
+    const emitFromWorker = (data) => {
+      for (const cb of workerListeners) {
+        cb({ data });
+      }
+    };
+    const emitFromParent = (data, source = parentWindow) => {
+      win.dispatchEvent(new win.MessageEvent("message", { data, source }));
+    };
+    const cleanup = async () => {
+      globalThis.window = prevGlobals.window;
+      globalThis.document = prevGlobals.document;
+      if (prevGlobals.navigatorDesc) {
+        Object.defineProperty(globalThis, "navigator", prevGlobals.navigatorDesc);
+      }
+      await win.happyDOM.close();
+    };
+
+    return {
+      win,
+      parentMsgs,
+      parentWindow,
+      workerMsgs,
+      emitFromWorker,
+      emitFromParent,
+      cleanup,
+    };
+  }
+
+  it("boots idle in ?embed=table&theme=light, skips storage/history, validates source, and coalesces queued files", async () => {
+    const mainMod = await bundleNodeCjs(`
+      export { initPlayground } from "./src/playground/main";
+    `);
+
+    const h = setupEmbedHarness(
+      "https://jonasfoe.github.io/dripview/?embed=table&theme=light"
+    );
+    let storageTouched = false;
+    let replaceStateCalled = false;
+    Object.defineProperty(h.win, "localStorage", {
+      get() {
+        storageTouched = true;
+        throw new Error("localStorage must not be touched");
+      },
+      configurable: true,
+    });
+    h.win.history.replaceState = () => {
+      replaceStateCalled = true;
+    };
+
+    try {
+      mainMod.initPlayground({
+        worker: {
+          postMessage: (m) => h.workerMsgs.push(m),
+          addEventListener: (_t, cb) => {
+            if (_t === "message") {
+              const origEmit = h.emitFromWorker;
+              h.emitFromWorker = (d) => {
+                origEmit(d);
+                cb({ data: d });
+              };
+            }
+          },
+        },
+        parentWindow: h.parentWindow,
+        wasmUrl: "https://jonasfoe.github.io/dripview/wasm/duckdb-eh.wasm",
+      });
+
+      assert.deepEqual(h.parentMsgs, [{ type: "dripview:ready", version: 1 }]);
+      assert.equal(h.workerMsgs.length, 1);
+      assert.equal(h.workerMsgs[0].kind, "initWasm");
+      assert.equal(h.win.document.documentElement.classList.contains("pg-embed-idle"), true);
+      assert.equal(h.win.document.documentElement.dataset.theme, "light");
+      assert.equal(
+        h.win.document.getElementById("empty-state-title").textContent,
+        "Waiting for dataset…"
+      );
+
+      // Ignore message from wrong source
+      h.emitFromParent(
+        {
+          type: "dripview:openFile",
+          fileName: "spoof.csv",
+          bytes: new Uint8Array([1, 2]),
+        },
+        {}
+      );
+      assert.equal(h.parentMsgs.length, 1);
+
+      // Queue two files before wasmReady; only the latest should open
+      h.emitFromParent({
+        type: "dripview:openFile",
+        fileName: "first.csv",
+        bytes: new Uint8Array([1, 2, 3]),
+      });
+      const secondBuf = new Uint8Array([9, 8, 7, 6]).buffer;
+      h.emitFromParent({
+        type: "dripview:openFile",
+        fileName: "warehouse.duckdb",
+        bytes: secondBuf,
+        table: "orders",
+      });
+      assert.equal(
+        h.win.document.documentElement.classList.contains("pg-embed-idle"),
+        false
+      );
+      assert.equal(h.workerMsgs.filter((m) => m.kind === "openFile").length, 0);
+
+      // Trigger wasmReady -> emits dripview:wasmReady and dispatches latest queued file
+      h.emitFromWorker({ kind: "wasmReady" });
+      assert.deepEqual(h.parentMsgs[1], {
+        type: "dripview:wasmReady",
+        version: 1,
+      });
+      const openedWorkerMsgs = h.workerMsgs.filter((m) => m.kind === "openFile");
+      assert.equal(openedWorkerMsgs.length, 1);
+      assert.equal(openedWorkerMsgs[0].fileName, "warehouse.duckdb");
+      assert.equal(openedWorkerMsgs[0].initialTable, "orders");
+      assert.deepEqual(openedWorkerMsgs[0].history, []);
+      assert.deepEqual(Array.from(openedWorkerMsgs[0].bytes), [9, 8, 7, 6]);
+
+      // Worker fileOpened -> parent dripview:fileOpened
+      h.emitFromWorker({
+        kind: "fileOpened",
+        fileName: "warehouse.duckdb",
+        tables: ["customers", "orders", "products"],
+      });
+      assert.deepEqual(h.parentMsgs[2], {
+        type: "dripview:fileOpened",
+        version: 1,
+        fileName: "warehouse.duckdb",
+        tables: ["customers", "orders", "products"],
+      });
+
+      // Live openUrl on warm iframe + live theme switch + saveHistory ignored
+      const remoteUrl = "https://example.com/metrics.parquet";
+      h.emitFromParent({
+        type: "dripview:openUrl",
+        url: remoteUrl,
+        table: "metrics",
+      });
+      const urlMsg = h.workerMsgs.find((m) => m.kind === "openRemoteUrl");
+      assert.ok(urlMsg);
+      assert.equal(urlMsg.rawUri, remoteUrl);
+      assert.equal(urlMsg.initialTable, "metrics");
+      assert.deepEqual(urlMsg.history, []);
+
+      h.emitFromParent({ type: "dripview:theme", theme: "dark" });
+      assert.equal(h.win.document.documentElement.dataset.theme, "dark");
+
+      h.emitFromWorker({ kind: "saveHistory", history: ["SELECT 1"] });
+
+      // Error forwarding (invalid openFile, invalid openUrl, worker fileError)
+      h.emitFromParent({
+        type: "dripview:openFile",
+        fileName: "bad.csv",
+        bytes: "not-bytes",
+      });
+      h.emitFromParent({
+        type: "dripview:openUrl",
+        url: "ftp://example.com/nope.parquet",
+      });
+      h.emitFromWorker({
+        kind: "fileError",
+        message: "Corrupt parquet",
+        fileName: "bad.parquet",
+      });
+      const errorMsgs = h.parentMsgs.filter((m) => m.type === "dripview:error");
+      assert.equal(errorMsgs.length, 3);
+      assert.equal(errorMsgs[0].fileName, "bad.csv");
+      assert.equal(errorMsgs[1].fileName, "ftp://example.com/nope.parquet");
+      assert.deepEqual(errorMsgs[2], {
+        type: "dripview:error",
+        version: 1,
+        message: "Corrupt parquet",
+        fileName: "bad.parquet",
+      });
+
+      assert.equal(storageTouched, false);
+      assert.equal(replaceStateCalled, false);
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it("reparents sidebar expand button and disables drag-and-drop in ?embed=browser, keeps drag-and-drop in ?embed=full", async () => {
+    const mainMod = await bundleNodeCjs(`
+      export { initPlayground } from "./src/playground/main";
+    `);
+
+    const browserH = setupEmbedHarness(
+      "https://jonasfoe.github.io/dripview/?embed=browser"
+    );
+    try {
+      mainMod.initPlayground({
+        worker: { postMessage() {}, addEventListener() {} },
+        parentWindow: browserH.parentWindow,
+        wasmUrl: "https://jonasfoe.github.io/dripview/wasm/duckdb-eh.wasm",
+      });
+      const expandBtn = browserH.win.document.getElementById("sidebar-expand-btn");
+      const wsBar = browserH.win.document.getElementById("workspace-bar");
+      assert.equal(expandBtn.parentElement, wsBar);
+      assert.equal(wsBar.firstElementChild, expandBtn);
+
+      const ev = new browserH.win.Event("dragenter", { cancelable: true });
+      ev.dataTransfer = { types: ["Files"] };
+      browserH.win.dispatchEvent(ev);
+      assert.equal(
+        browserH.win.document
+          .getElementById("playground-drop-overlay")
+          .classList.contains("active"),
+        false
+      );
+    } finally {
+      await browserH.cleanup();
+    }
+
+    const fullH = setupEmbedHarness(
+      "https://jonasfoe.github.io/dripview/?embed=full"
+    );
+    try {
+      mainMod.initPlayground({
+        worker: { postMessage() {}, addEventListener() {} },
+        parentWindow: fullH.parentWindow,
+        wasmUrl: "https://jonasfoe.github.io/dripview/wasm/duckdb-eh.wasm",
+      });
+      const ev = new fullH.win.Event("dragenter", { cancelable: true });
+      ev.dataTransfer = { types: ["Files"] };
+      fullH.win.dispatchEvent(ev);
+      assert.equal(
+        fullH.win.document
+          .getElementById("playground-drop-overlay")
+          .classList.contains("active"),
+        true
+      );
+    } finally {
+      await fullH.cleanup();
     }
   });
 });

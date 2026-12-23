@@ -171,6 +171,16 @@ async function build() {
 
   await Promise.all([
     esbuild.build({
+      entryPoints: [path.join(REPO_ROOT, "src/playground/embedInit.ts")],
+      bundle: true,
+      outfile: path.join(OUT_DIR, "embed-init.js"),
+      platform: "browser",
+      format: "iife",
+      target: "es2022",
+      sourcemap: !production,
+      minify: production,
+    }),
+    esbuild.build({
       entryPoints: [path.join(REPO_ROOT, "src/playground/main.ts")],
       bundle: true,
       outfile: path.join(OUT_DIR, "playground.js"),
@@ -255,6 +265,7 @@ async function build() {
   const headExtra = [
     `  <link rel="icon" type="image/png" href="./icon.png">`,
     `  <link href="./playground.css" rel="stylesheet">`,
+    `  <script nonce="playground" src="./embed-init.js"></script>`,
     `  <meta name="description" content="Try DripView directly in your browser with DuckDB-Wasm. Drag and drop Parquet, DuckDB, Arrow/Feather, CSV, TSV, or JSON/JSONL files — 100% local, zero uploads.">`,
     `  <meta property="og:type" content="website">`,
     `  <meta property="og:title" content="DripView Playground — Local DuckDB-Wasm Data Viewer">`,

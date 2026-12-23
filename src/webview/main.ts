@@ -845,6 +845,22 @@ function syncActionTooltipsForEngine(): void {
 }
 
 function syncEmptyState(): void {
+  if (
+    document.documentElement.classList.contains("pg-embed") &&
+    state.schemaTables.length === 0 &&
+    state.source.kind === "empty"
+  ) {
+    if (els.emptyStateTitle) {
+      els.emptyStateTitle.textContent = "Waiting for dataset…";
+    }
+    if (els.emptyStateHint) {
+      els.emptyStateHint.style.display = "none";
+    }
+    if (els.emptyStateActions) {
+      els.emptyStateActions.style.display = "none";
+    }
+    return;
+  }
   const isEmptyScratchpad =
     state.schemaTables.length === 0 &&
     state.source.kind === "empty" &&
@@ -1320,6 +1336,12 @@ els.queryResizer.addEventListener("dblclick", () => {
 document.addEventListener("keydown", (e) => {
   const mod = (e.ctrlKey || e.metaKey) && !e.altKey;
   if (mod && e.key.toLowerCase() === "l") {
+    if (
+      document.documentElement.classList.contains("pg-embed-table") ||
+      document.documentElement.classList.contains("pg-embed-browser")
+    ) {
+      return;
+    }
     e.preventDefault();
     editor.focus();
     return;

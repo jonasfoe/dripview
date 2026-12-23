@@ -84,6 +84,8 @@ export interface WebHostActions {
   writeClipboard(text: string): void;
   saveHistory(history: string[]): void;
   notify(level: "info" | "warn" | "error", message: string): void;
+  onFileOpened?(fileName: string, tables: string[]): void;
+  onFileError?(message: string, fileName?: string): void;
 }
 
 export interface WebDataProvider extends IDataProvider {
@@ -107,6 +109,8 @@ export interface WebDataProvider extends IDataProvider {
 export interface WebSessionInitPayload {
   fileName: string;
   filePath: string;
+  displayLabel?: string;
+  initialTable?: string;
   bytes?: Uint8Array;
   remoteUrl?: string;
   scratchpad?: boolean;
@@ -201,6 +205,8 @@ export class WebSessionController {
   private provider: WebDataProvider | null = null;
   private fileName = "";
   private filePath = "";
+  private displayLabel = "";
+  private initialTable: string | null = null;
   private cachedSchema: SchemaInfo | null = null;
   private settings: ViewerSettings = { ...DEFAULT_VIEWER_SETTINGS };
   private history: string[] = [];
@@ -231,6 +237,8 @@ export class WebSessionController {
     if (this.disposed) return;
     this.fileName = payload.fileName;
     this.filePath = payload.filePath;
+    this.displayLabel = payload.displayLabel || payload.fileName;
+    this.initialTable = payload.initialTable?.trim() || null;
     if (payload.settings) {
       this.settings = { ...payload.settings };
     }
@@ -391,22 +399,40 @@ export class WebSessionController {
 
   private async bootstrap(): Promise<void> {
     if (!this.uiReady || !this.provider || this.disposed) return;
+    const currentProvider = this.provider;
+    const opLabel = this.displayLabel || this.fileName;
+    const requestedTable = this.initialTable;
     const opGen = ++this.navGen;
     try {
       this.postInitialChromeState();
-      await this.provider.connect();
-      if (this.disposed || this.navGen !== opGen) return;
-      const schema = await this.provider.getSchema({ lazyCounts: true });
-      if (this.disposed || this.navGen !== opGen) return;
+      await currentProvider.connect();
+      if (this.disposed || this.provider !== currentProvider || this.navGen !== opGen) return;
+      const schema = await currentProvider.getSchema({ lazyCounts: true });
+      if (this.disposed || this.provider !== currentProvider || this.navGen !== opGen) return;
       this.cachedSchema = schema;
       this.initialized = true;
       this.postToUi({ type: "schemaLoaded", schema });
       if (schema.tables.length > 0) {
-        await this.loadTable(schema.tables[0].name, 0);
+        const matched = requestedTable
+          ? schema.tables.find(
+              (t) => t.name === requestedTable || t.tableName === requestedTable
+            )
+          : undefined;
+        const targetTable = matched?.name ?? schema.tables[0].name;
+        await this.loadTable(targetTable, 0);
+        if (this.disposed || this.provider !== currentProvider) return;
       }
+      this.host.onFileOpened?.(
+        opLabel,
+        schema.tables.map((t) => t.name)
+      );
     } catch (err) {
-      if (this.disposed || this.navGen !== opGen) return;
+      if (this.disposed || this.provider !== currentProvider) return;
       this.postError(err);
+      this.host.onFileError?.(
+        err instanceof Error ? err.message : String(err),
+        opLabel
+      );
     }
   }
 

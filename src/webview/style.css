@@ -295,9 +295,8 @@ textarea,
 }
 
 .tree-col-type {
-  color: var(--vscode-descriptionForeground);
+  color: color-mix(in srgb, var(--vscode-descriptionForeground) 75%, transparent);
   font-size: 10px;
-  opacity: 0.65;
   white-space: nowrap;
   flex-shrink: 0;
 }
@@ -1627,7 +1626,8 @@ body.vscode-high-contrast-light .btn-ai {
   opacity: 1;
 }
 
-.data-grid.no-type-coloring .col-type-dot {
+.data-grid.no-type-coloring .col-type-dot,
+.table-list.no-type-coloring .col-type-dot {
   display: none;
 }
 

@@ -1798,4 +1798,105 @@ describe("DripView webview DOM smoke tests", () => {
       await view.close();
     }
   });
+
+  it("auto-expands single data schema, renders colored type dots, and respects manual collapse", async () => {
+    const view = await mountWebview();
+    try {
+      const { document, send } = view;
+      const singleDataSchema = {
+        tables: [
+          {
+            name: "data",
+            rowCount: 18,
+            columns: [
+              { name: "PlaylistId", type: "BIGINT" },
+              { name: "Name", type: "VARCHAR" },
+              { name: "CreatedAt", type: "TIMESTAMP" },
+            ],
+          },
+        ],
+      };
+
+      // Initial load auto-expands single "data" table and renders type dots
+      send({ type: "schemaLoaded", schema: singleDataSchema });
+      assert.deepEqual(
+        Array.from(document.querySelectorAll(".tree-col-name")).map(
+          (el) => el.textContent
+        ),
+        ["PlaylistId", "Name", "CreatedAt"]
+      );
+      const typeSpans = Array.from(document.querySelectorAll(".tree-col-type"));
+      assert.ok(typeSpans[0].classList.contains("col-type-number"));
+      assert.ok(typeSpans[0].querySelector(".col-type-dot"));
+      assert.ok(typeSpans[1].classList.contains("col-type-text"));
+      assert.ok(typeSpans[1].querySelector(".col-type-dot"));
+      assert.ok(typeSpans[2].classList.contains("col-type-date"));
+      assert.ok(typeSpans[2].querySelector(".col-type-dot"));
+
+      // Disabling semanticTypeColoring hides dots in both grid and sidebar
+      send({
+        type: "settingsUpdated",
+        settings: {
+          semanticTypeColoring: false,
+          columnHoverHighlight: true,
+          columnSparklines: false,
+          maxAutoColumnWidth: 380,
+        },
+      });
+      assert.ok(
+        document.getElementById("table-list").classList.contains("no-type-coloring")
+      );
+
+      // Manual collapse persists across schemaLoaded refresh
+      document.querySelector(".tree-toggle").click();
+      assert.equal(document.querySelectorAll(".tree-col-name").length, 0);
+      send({ type: "schemaLoaded", schema: singleDataSchema });
+      assert.equal(document.querySelectorAll(".tree-col-name").length, 0);
+
+      // Switching to a different single-table schema (e.g. Playground temp.main view) auto-expands
+      send({
+        type: "schemaLoaded",
+        schema: {
+          tables: [
+            {
+              name: "sales_analytics",
+              catalog: "temp",
+              schema: "main",
+              tableName: "sales_analytics",
+              rowCount: 1200,
+              columns: [{ name: "order_id", type: "BIGINT" }],
+            },
+          ],
+        },
+      });
+      assert.deepEqual(
+        Array.from(document.querySelectorAll(".tree-col-name")).map(
+          (el) => el.textContent
+        ),
+        ["order_id"]
+      );
+
+      // Multi-table schemas stay collapsed by default
+      send({
+        type: "schemaLoaded",
+        schema: {
+          tables: [
+            {
+              name: "orders",
+              rowCount: 10,
+              columns: [{ name: "id", type: "INTEGER" }],
+            },
+            {
+              name: "customers",
+              rowCount: 5,
+              columns: [{ name: "name", type: "VARCHAR" }],
+            },
+          ],
+        },
+      });
+      assert.equal(document.querySelectorAll(".tree-col-name").length, 0);
+    } finally {
+      await view.close();
+    }
+  });
 });

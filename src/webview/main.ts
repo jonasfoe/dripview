@@ -6,6 +6,7 @@ import {
   type ColumnFilterOp,
   type DatasetStateMsg,
   type QueryResultMsg,
+  type SchemaTable,
   type SortDir,
   type WebviewIncomingMessage,
 } from "../shared/types";
@@ -1008,6 +1009,12 @@ function triggerExport(format: "csv" | "parquet" | "json"): void {
   });
 }
 
+function getSingleSchemaTableName(
+  tables: readonly SchemaTable[]
+): string | null {
+  return tables.length === 1 ? tables[0].name : null;
+}
+
 // ─── Message handler ───
 
 bridge.onMessage((msg: WebviewIncomingMessage) => {
@@ -1063,8 +1070,13 @@ bridge.onMessage((msg: WebviewIncomingMessage) => {
     case "settingsUpdated":
       grid.applySettings(msg.settings);
       break;
-    case "schemaLoaded":
+    case "schemaLoaded": {
+      const prevSingleTable = getSingleSchemaTableName(state.schemaTables);
       state.schemaTables = msg.schema.tables;
+      const nextSingleTable = getSingleSchemaTableName(state.schemaTables);
+      if (nextSingleTable && nextSingleTable !== prevSingleTable) {
+        state.expandedTables.add(nextSingleTable);
+      }
       sidebar.renderSchemaTree();
       editor.updateSchema(state.schemaTables, state.engineState.sqlDialect);
       syncEmptyState();
@@ -1072,6 +1084,7 @@ bridge.onMessage((msg: WebviewIncomingMessage) => {
         ui.hideLoading();
       }
       break;
+    }
     case "queryResult":
       renderResult(msg);
       ui.hideLoading();

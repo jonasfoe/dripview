@@ -1,4 +1,8 @@
-import type { DiffTableOption, SchemaTable } from "../shared/types";
+import {
+  getColumnTypeFamily,
+  type DiffTableOption,
+  type SchemaTable,
+} from "../shared/types";
 import type { HostBridge } from "./bridge";
 import { formatNumber, type UiChrome, type WebviewElements } from "./dom";
 import {
@@ -316,9 +320,14 @@ export function createSidebarController(deps: {
           );
         });
 
+        const typeFamily = getColumnTypeFamily(col.type);
         const colType = document.createElement("span");
-        colType.className = "tree-col-type";
-        colType.textContent = col.type.toLowerCase();
+        colType.className = `tree-col-type col-type-${typeFamily}`;
+        const colDot = document.createElement("span");
+        colDot.className = "col-type-dot";
+        colDot.setAttribute("aria-hidden", "true");
+        colType.appendChild(colDot);
+        colType.appendChild(document.createTextNode(col.type.toLowerCase()));
 
         colItem.appendChild(colName);
         colItem.appendChild(colType);

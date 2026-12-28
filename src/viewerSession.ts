@@ -276,6 +276,7 @@ export class DripViewSession implements vscode.Disposable {
       semanticTypeColoring: cfg.get<boolean>("semanticTypeColoring", true),
       columnHoverHighlight: cfg.get<boolean>("columnHoverHighlight", true),
       columnSparklines: cfg.get<boolean>("columnSparklines", true),
+      showAskAiButton: cfg.get<boolean>("showAskAiButton", true),
       maxAutoColumnWidth: normalizeMaxAutoColWidth(
         cfg.get<number>("maxAutoColumnWidth")
       ),
@@ -2561,6 +2562,25 @@ export class DripViewSession implements vscode.Disposable {
             query: "/dripview ",
             isPartialQuery: true,
           });
+          break;
+        }
+        case "hideAskAiButton": {
+          await vscode.workspace
+            .getConfiguration("dripview")
+            .update("showAskAiButton", false, vscode.ConfigurationTarget.Global);
+          void vscode.window
+            .showInformationMessage(
+              'Ask AI button hidden. Re-enable "dripview.showAskAiButton" in Settings anytime.',
+              "Open Settings"
+            )
+            .then((choice) => {
+              if (choice === "Open Settings") {
+                void vscode.commands.executeCommand(
+                  "workbench.action.openSettings",
+                  "dripview.showAskAiButton"
+                );
+              }
+            });
           break;
         }
         case "searchInDripGrep": {

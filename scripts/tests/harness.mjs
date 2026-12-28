@@ -264,6 +264,7 @@ export function createDefaultMockState() {
     semanticTypeColoring: undefined,
     columnHoverHighlight: undefined,
     columnSparklines: undefined,
+    showAskAiButton: undefined,
     defaultPageSize: undefined,
     maxAutoColumnWidth: undefined,
     configListeners: [],
@@ -627,6 +628,9 @@ export function createMockVscode(state = createDefaultMockState()) {
             }
             if (key === "columnSparklines") {
               return state.columnSparklines ?? fallback;
+            }
+            if (key === "showAskAiButton") {
+              return state.showAskAiButton ?? fallback;
             }
             if (key === "defaultPageSize") {
               return state.defaultPageSize ?? fallback;

@@ -60,6 +60,10 @@ function readViewerSettings(): {
         "columnSparklines",
         DEFAULT_VIEWER_SETTINGS.columnSparklines
       ),
+      showAskAiButton: cfg.get<boolean>(
+        "showAskAiButton",
+        DEFAULT_VIEWER_SETTINGS.showAskAiButton
+      ),
       maxAutoColumnWidth: normalizeMaxAutoColWidth(
         cfg.get<number>(
           "maxAutoColumnWidth",

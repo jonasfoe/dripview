@@ -177,6 +177,7 @@ export interface ViewerState {
   sidebarExpandedWhileNarrow: boolean;
   editorDirty: boolean;
   hasDripGrep: boolean;
+  hasAiChat: boolean;
   gitContext: {
     ref: string;
     displayRef: string;
@@ -224,6 +225,7 @@ export function createInitialState(): ViewerState {
     sidebarExpandedWhileNarrow: false,
     editorDirty: false,
     hasDripGrep: false,
+    hasAiChat: false,
     gitContext: null,
     engineState: {
       engineKind: "duckdb",

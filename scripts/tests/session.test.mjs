@@ -819,6 +819,7 @@ describe("DripViewSession host behavior and single-source-of-truth", () => {
     env.mockState.semanticTypeColoring = false;
     env.mockState.columnHoverHighlight = false;
     env.mockState.columnSparklines = false;
+    env.mockState.showAskAiButton = false;
     env.mockState.maxAutoColumnWidth = 260;
 
     const mockContext = createMockContext(env.mockVscode);
@@ -837,6 +838,7 @@ describe("DripViewSession host behavior and single-source-of-truth", () => {
         semanticTypeColoring: false,
         columnHoverHighlight: false,
         columnSparklines: false,
+        showAskAiButton: false,
         maxAutoColumnWidth: 260,
       });
 
@@ -847,6 +849,7 @@ describe("DripViewSession host behavior and single-source-of-truth", () => {
       env.mockState.semanticTypeColoring = true;
       env.mockState.columnHoverHighlight = true;
       env.mockState.columnSparklines = true;
+      env.mockState.showAskAiButton = true;
       env.mockState.maxAutoColumnWidth = 420;
       const beforeChangeIdx = postedMessages.length;
       env.mockState.fireConfigurationChange("dripview");
@@ -858,6 +861,7 @@ describe("DripViewSession host behavior and single-source-of-truth", () => {
         semanticTypeColoring: true,
         columnHoverHighlight: true,
         columnSparklines: true,
+        showAskAiButton: true,
         maxAutoColumnWidth: 420,
       });
     } finally {
@@ -866,6 +870,7 @@ describe("DripViewSession host behavior and single-source-of-truth", () => {
       env.mockState.semanticTypeColoring = undefined;
       env.mockState.columnHoverHighlight = undefined;
       env.mockState.columnSparklines = undefined;
+      env.mockState.showAskAiButton = undefined;
       env.mockState.maxAutoColumnWidth = undefined;
     }
   });

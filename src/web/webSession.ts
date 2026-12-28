@@ -586,6 +586,8 @@ export class WebSessionController {
             msg.mode ?? "auto"
           );
           break;
+        case "hideAskAiButton":
+          break;
         case "openAiChat":
         case "searchInDripGrep":
         case "searchColumnInDripGrep":

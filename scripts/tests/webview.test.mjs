@@ -1930,4 +1930,76 @@ describe("DripView webview DOM smoke tests", () => {
       await view.close();
     }
   });
+
+  it("toggles Ask AI button via showAskAiButton setting and right-click hide menu", async () => {
+    const view = await mountWebview();
+    try {
+      const { document, win, posted, send } = view;
+      const askAiBtn = document.getElementById("ask-ai-btn");
+      assert.ok(askAiBtn);
+
+      // Hidden when host does not advertise AI chat, even if setting is true
+      send({ type: "capabilities", hasDripGrep: false, hasAiChat: false });
+      send({
+        type: "settingsUpdated",
+        settings: {
+          semanticTypeColoring: true,
+          columnHoverHighlight: true,
+          columnSparklines: true,
+          showAskAiButton: true,
+          maxAutoColumnWidth: 380,
+        },
+      });
+      assert.equal(askAiBtn.style.display, "none");
+
+      // Shown when AI chat is available and setting is true
+      send({ type: "capabilities", hasDripGrep: false, hasAiChat: true });
+      assert.equal(askAiBtn.style.display, "");
+
+      // Hidden when setting is false, restored when true
+      send({
+        type: "settingsUpdated",
+        settings: {
+          semanticTypeColoring: true,
+          columnHoverHighlight: true,
+          columnSparklines: true,
+          showAskAiButton: false,
+          maxAutoColumnWidth: 380,
+        },
+      });
+      assert.equal(askAiBtn.style.display, "none");
+
+      send({
+        type: "settingsUpdated",
+        settings: {
+          semanticTypeColoring: true,
+          columnHoverHighlight: true,
+          columnSparklines: true,
+          showAskAiButton: true,
+          maxAutoColumnWidth: 380,
+        },
+      });
+      assert.equal(askAiBtn.style.display, "");
+
+      // Right-click opens context menu with "Hide Ask AI button"
+      askAiBtn.dispatchEvent(
+        new win.MouseEvent("contextmenu", {
+          bubbles: true,
+          cancelable: true,
+          clientX: 120,
+          clientY: 20,
+        })
+      );
+      const menuItem = Array.from(
+        document.querySelectorAll(".context-menu .dropdown-item")
+      ).find((el) => el.textContent?.includes("Hide Ask AI button"));
+      assert.ok(menuItem);
+      menuItem.click();
+
+      assert.equal(askAiBtn.style.display, "none");
+      assert.ok(posted.some((m) => m.type === "hideAskAiButton"));
+    } finally {
+      await view.close();
+    }
+  });
 });

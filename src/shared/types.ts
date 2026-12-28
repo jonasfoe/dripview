@@ -48,6 +48,7 @@ export interface ViewerSettings {
   semanticTypeColoring: boolean;
   columnHoverHighlight: boolean;
   columnSparklines: boolean;
+  showAskAiButton: boolean;
   maxAutoColumnWidth: number;
 }
 
@@ -55,6 +56,7 @@ export const DEFAULT_VIEWER_SETTINGS: ViewerSettings = {
   semanticTypeColoring: true,
   columnHoverHighlight: true,
   columnSparklines: true,
+  showAskAiButton: true,
   maxAutoColumnWidth: DEFAULT_MAX_AUTO_COL_WIDTH,
 };
 
@@ -592,6 +594,7 @@ export type ExtensionMessage =
   | { type: "getHistory" }
   | { type: "requestAttachFile" }
   | { type: "openAiChat" }
+  | { type: "hideAskAiButton" }
   | { type: "searchInDripGrep"; column: string; value?: string }
   | { type: "searchColumnInDripGrep"; column: string }
   | { type: "getColumnSummary"; column: string; resultId?: number }

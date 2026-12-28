@@ -467,6 +467,11 @@
           "default": true,
           "description": "Show compact inline mini-histograms and null-proportion bars underneath column headers. Can also be toggled per tab from the toolbar."
         },
+        "dripview.showAskAiButton": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show the Ask AI button in the DripView toolbar when VS Code Chat is available. Right-click the button to hide it, or toggle this setting to restore it."
+        },
         "dripview.defaultPageSize": {
           "type": "integer",
           "enum": [

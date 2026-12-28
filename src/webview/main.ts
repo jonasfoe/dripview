@@ -1015,13 +1015,20 @@ function getSingleSchemaTableName(
   return tables.length === 1 ? tables[0].name : null;
 }
 
+function syncAskAiButtonVisibility(): void {
+  const visible =
+    state.hasAiChat && state.settings.showAskAiButton !== false;
+  els.askAiBtn.style.display = visible ? "" : "none";
+}
+
 // ─── Message handler ───
 
 bridge.onMessage((msg: WebviewIncomingMessage) => {
   switch (msg.type) {
     case "capabilities":
       state.hasDripGrep = msg.hasDripGrep;
-      els.askAiBtn.style.display = msg.hasAiChat ? "" : "none";
+      state.hasAiChat = Boolean(msg.hasAiChat);
+      syncAskAiButtonVisibility();
       break;
     case "engineState":
       state.engineState = {
@@ -1069,6 +1076,7 @@ bridge.onMessage((msg: WebviewIncomingMessage) => {
       break;
     case "settingsUpdated":
       grid.applySettings(msg.settings);
+      syncAskAiButtonVisibility();
       break;
     case "schemaLoaded": {
       const prevSingleTable = getSingleSchemaTableName(state.schemaTables);
@@ -1263,6 +1271,19 @@ els.queryEditorEl.addEventListener("contextmenu", (e) => {
 });
 els.askAiBtn.addEventListener("click", () => {
   bridge.postMessage({ type: "openAiChat" });
+});
+els.askAiBtn.addEventListener("contextmenu", (e) => {
+  e.preventDefault();
+  e.stopPropagation();
+  ui.closeContextMenu();
+  const menu = document.createElement("div");
+  menu.className = "context-menu";
+  ui.addContextMenuItem(menu, "Hide Ask AI button", () => {
+    state.settings.showAskAiButton = false;
+    syncAskAiButtonVisibility();
+    bridge.postMessage({ type: "hideAskAiButton" });
+  });
+  ui.mountContextMenu(menu, { x: e.clientX, y: e.clientY }, true);
 });
 els.csvBtn.addEventListener("click", (e) => {
   e.stopPropagation();

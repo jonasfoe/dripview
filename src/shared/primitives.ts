@@ -11,6 +11,7 @@ export interface SchemaTable {
   rowCount: number;
   rowCountEstimated?: boolean;
   columns: SchemaColumn[];
+  columnsEstimated?: boolean;
 }
 
 export interface SchemaInfo {

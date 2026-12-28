@@ -7,6 +7,7 @@ import {
   createMockContext,
   loadTestEnv,
   writeMinimalXlsx,
+  writeStoredZip,
 } from "./harness.mjs";
 
 let env;
@@ -454,15 +455,139 @@ describe("DripView pure unit tests", () => {
       "Orders",
     ]);
     assert.deepEqual(env.exports.readXlsxSheetMetadata(synthXlsx), [
-      { name: "Users", estimatedRows: 1 },
-      { name: "Orders", estimatedRows: 1 },
+      {
+        name: "Users",
+        estimatedRows: 1,
+        columns: [
+          { name: "id", type: "DOUBLE" },
+          { name: "name", type: "VARCHAR" },
+        ],
+      },
+      {
+        name: "Orders",
+        estimatedRows: 1,
+        columns: [{ name: "order_id", type: "DOUBLE" }],
+      },
     ]);
 
     const dimXlsx = join(env.workDir, "synthetic-dim-unit.xlsx");
     writeMinimalXlsx(dimXlsx, { withDimensions: true });
     assert.deepEqual(env.exports.readXlsxSheetMetadata(dimXlsx), [
-      { name: "Users", estimatedRows: 1 },
-      { name: "Orders", estimatedRows: 1 },
+      {
+        name: "Users",
+        estimatedRows: 1,
+        columns: [
+          { name: "id", type: "DOUBLE" },
+          { name: "name", type: "VARCHAR" },
+        ],
+      },
+      {
+        name: "Orders",
+        estimatedRows: 1,
+        columns: [{ name: "order_id", type: "DOUBLE" }],
+      },
+    ]);
+
+    // Shared strings (rich text + entities + rPh), styles.xml built-in/custom date/time formats,
+    // booleans, mixed widening to VARCHAR, all-empty defaulting to VARCHAR, and empty sheet.
+    const richXlsx = join(env.workDir, "rich-inferred-unit.xlsx");
+    writeStoredZip(richXlsx, [
+      [
+        "[Content_Types].xml",
+        '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/></Types>',
+      ],
+      [
+        "xl/workbook.xml",
+        '<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Rich" sheetId="1" r:id="rId1"/><sheet name="Empty" sheetId="2" r:id="rId2"/></sheets></workbook>',
+      ],
+      [
+        "xl/_rels/workbook.xml.rels",
+        '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/></Relationships>',
+      ],
+      [
+        "xl/sharedStrings.xml",
+        '<?xml version="1.0" encoding="UTF-8"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
+          "<si><t>amount</t></si>" +
+          "<si><r><t>Title &amp; </t></r><r><t>Sub</t></r><rPh><t>IGNORED</t></rPh></si>" +
+          "<si><t>active</t></si>" +
+          "<si><t>created_on</t></si>" +
+          "<si><t>updated_at</t></si>" +
+          "<si><t>duration</t></si>" +
+          "<si><t>mixed</t></si>" +
+          "<si><t>blank_col</t></si>" +
+          "<si><t>Hello</t></si>" +
+          "<si><t>text</t></si>" +
+          "</sst>",
+      ],
+      [
+        "xl/styles.xml",
+        '<?xml version="1.0" encoding="UTF-8"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
+          '<numFmts count="2">' +
+          '<numFmt numFmtId="164" formatCode="yyyy-mm-dd hh:mm:ss"/>' +
+          '<numFmt numFmtId="165" formatCode="[h]:mm:ss"/>' +
+          "</numFmts>" +
+          '<cellXfs count="4">' +
+          '<xf numFmtId="0"/>' +
+          '<xf numFmtId="14"/>' +
+          '<xf numFmtId="164"/>' +
+          '<xf numFmtId="165"/>' +
+          "</cellXfs>" +
+          "</styleSheet>",
+      ],
+      [
+        "xl/worksheets/sheet1.xml",
+        '<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>' +
+          '<row r="1">' +
+          '<c r="A1" t="s"><v>0</v></c>' +
+          '<c r="B1" t="s"><v>1</v></c>' +
+          '<c r="C1" t="s"><v>2</v></c>' +
+          '<c r="D1" t="s"><v>3</v></c>' +
+          '<c r="E1" t="s"><v>4</v></c>' +
+          '<c r="F1" t="s"><v>5</v></c>' +
+          '<c r="G1" t="s"><v>6</v></c>' +
+          '<c r="H1" t="s"><v>7</v></c>' +
+          "</row>" +
+          '<row r="2">' +
+          '<c r="A2" s="0"><v>42.5</v></c>' +
+          '<c r="B2" t="s"><v>8</v></c>' +
+          '<c r="C2" t="b"><v>1</v></c>' +
+          '<c r="D2" s="1"><v>45000</v></c>' +
+          '<c r="E2" s="2"><v>45000.5</v></c>' +
+          '<c r="F2" s="3"><v>1.25</v></c>' +
+          '<c r="G2"><v>123</v></c>' +
+          '<c r="H2"/>' +
+          "</row>" +
+          '<row r="3">' +
+          '<c r="D3" s="2"><v>45001.25</v></c>' +
+          '<c r="G3" t="s"><v>9</v></c>' +
+          "</row>" +
+          "</sheetData></worksheet>",
+      ],
+      [
+        "xl/worksheets/sheet2.xml",
+        '<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData/></worksheet>',
+      ],
+    ]);
+    assert.deepEqual(env.exports.readXlsxSheetMetadata(richXlsx), [
+      {
+        name: "Rich",
+        estimatedRows: 2,
+        columns: [
+          { name: "amount", type: "DOUBLE" },
+          { name: "Title & Sub", type: "VARCHAR" },
+          { name: "active", type: "BOOLEAN" },
+          { name: "created_on", type: "TIMESTAMP" },
+          { name: "updated_at", type: "TIMESTAMP" },
+          { name: "duration", type: "TIME" },
+          { name: "mixed", type: "VARCHAR" },
+          { name: "blank_col", type: "VARCHAR" },
+        ],
+      },
+      {
+        name: "Empty",
+        estimatedRows: 0,
+        columns: [],
+      },
     ]);
 
     const xmlBuf = Buffer.from(

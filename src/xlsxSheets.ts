@@ -1,6 +1,7 @@
 import * as fs from "fs";
 import * as path from "path";
 import * as zlib from "zlib";
+import type { SchemaColumn } from "./shared/primitives";
 
 const EOCD_SIGNATURE = 0x06054b50;
 const CD_SIGNATURE = 0x02014b50;
@@ -8,13 +9,20 @@ const LOCAL_HEADER_SIGNATURE = 0x04034b50;
 
 const MAX_XLSX_STAT_BYTES = 50 * 1024 * 1024;
 const MAX_SHEET_UNCOMPRESSED_BYTES = 16 * 1024 * 1024;
+const MAX_STYLES_UNCOMPRESSED_BYTES = 4 * 1024 * 1024;
 const MAX_SHEET_UNKNOWN_COMPRESSED_BYTES = 2 * 1024 * 1024;
 const DIMENSION_SCAN_PREFIX_BYTES = 16384;
+const COLUMN_SCAN_PREFIX_BYTES = 256 * 1024;
+const MAX_SAMPLE_DATA_ROWS = 30;
+const MAX_INFERRED_COLUMNS = 500;
 const ROW_TAG_NEEDLE = Buffer.from("<row");
+
+type XlsxTemporalType = "DATE" | "TIMESTAMP" | "TIME";
 
 export interface XlsxSheetMeta {
   name: string;
   estimatedRows: number;
+  columns: SchemaColumn[];
 }
 
 interface ZipEntryInfo {
@@ -176,9 +184,278 @@ export function countXmlWorksheetRows(sheetBuf: Buffer): number {
   return count === 0 ? 0 : Math.max(0, count - 1);
 }
 
+function classifyBuiltinNumFmt(numFmtId: number): XlsxTemporalType | undefined {
+  if (numFmtId === 22) return "TIMESTAMP";
+  if ((numFmtId >= 18 && numFmtId <= 21) || (numFmtId >= 45 && numFmtId <= 47)) {
+    return "TIME";
+  }
+  if (
+    (numFmtId >= 14 && numFmtId <= 17) ||
+    (numFmtId >= 27 && numFmtId <= 36) ||
+    (numFmtId >= 50 && numFmtId <= 58)
+  ) {
+    return "DATE";
+  }
+  return undefined;
+}
+
+function classifyCustomNumFmt(rawFormatCode: string): XlsxTemporalType | undefined {
+  const withoutQuotesAndEscapes = rawFormatCode
+    .replace(/"[^"]*"/g, "")
+    .replace(/\\./g, "");
+  const hasElapsedTime = /\[(?:h+|m+|s+)\]/i.test(withoutQuotesAndEscapes);
+  const stripped = withoutQuotesAndEscapes.replace(/\[[^\]]*\]/g, "");
+  const hasDate = /[yd]/i.test(stripped);
+  const hasTime = hasElapsedTime || /[hs]/i.test(stripped);
+  if (hasDate && hasTime) return "TIMESTAMP";
+  if (hasDate) return "DATE";
+  if (hasTime) return "TIME";
+  return undefined;
+}
+
+function parseSharedStrings(xml: string): string[] {
+  const strings: string[] = [];
+  const siRegex = /<(?:\w+:)?si\b[^>]*>([\s\S]*?)<\/(?:\w+:)?si>/g;
+  const rPhRegex = /<(?:\w+:)?rPh\b[^>]*>[\s\S]*?<\/(?:\w+:)?rPh>/g;
+  const tRegex = /<(?:\w+:)?t\b(?:\s[^>]*)?>([\s\S]*?)<\/(?:\w+:)?t>/g;
+  let siMatch: RegExpExecArray | null;
+  while ((siMatch = siRegex.exec(xml)) !== null) {
+    const body = siMatch[1].replace(rPhRegex, "");
+    let text = "";
+    let tMatch: RegExpExecArray | null;
+    tRegex.lastIndex = 0;
+    while ((tMatch = tRegex.exec(body)) !== null) {
+      text += decodeXmlEntities(tMatch[1]);
+    }
+    strings.push(text);
+  }
+  return strings;
+}
+
+function parseDateStyleIndices(xml: string): Map<number, XlsxTemporalType> {
+  const customFmts = new Map<number, XlsxTemporalType>();
+  const numFmtRegex = /<(?:\w+:)?numFmt\b([^>]*)\/?>/g;
+  let nfMatch: RegExpExecArray | null;
+  while ((nfMatch = numFmtRegex.exec(xml)) !== null) {
+    const attrs = nfMatch[1];
+    const idMatch = /\bnumFmtId="(\d+)"/.exec(attrs);
+    const codeMatch = /\bformatCode="([^"]*)"/.exec(attrs);
+    if (!idMatch || !codeMatch) continue;
+    const id = parseInt(idMatch[1], 10);
+    const kind = classifyCustomNumFmt(decodeXmlEntities(codeMatch[1]));
+    if (kind) {
+      customFmts.set(id, kind);
+    }
+  }
+
+  const styleMap = new Map<number, XlsxTemporalType>();
+  const cellXfsMatch = /<(?:\w+:)?cellXfs\b[^>]*>([\s\S]*?)<\/(?:\w+:)?cellXfs>/.exec(
+    xml
+  );
+  if (!cellXfsMatch) return styleMap;
+
+  const xfRegex = /<(?:\w+:)?xf\b([^>]*)(?:\/>|>[\s\S]*?<\/(?:\w+:)?xf>)/g;
+  let xfMatch: RegExpExecArray | null;
+  let idx = 0;
+  while ((xfMatch = xfRegex.exec(cellXfsMatch[1])) !== null) {
+    const idMatch = /\bnumFmtId="(\d+)"/.exec(xfMatch[1]);
+    if (idMatch) {
+      const numFmtId = parseInt(idMatch[1], 10);
+      const kind = customFmts.get(numFmtId) ?? classifyBuiltinNumFmt(numFmtId);
+      if (kind) {
+        styleMap.set(idx, kind);
+      }
+    }
+    idx++;
+  }
+  return styleMap;
+}
+
+function colRefToIndex(ref: string): number {
+  let idx = 0;
+  let sawLetter = false;
+  for (let i = 0; i < ref.length; i++) {
+    const code = ref.charCodeAt(i);
+    if (code >= 65 && code <= 90) {
+      idx = idx * 26 + (code - 64);
+      sawLetter = true;
+    } else if (code >= 97 && code <= 122) {
+      idx = idx * 26 + (code - 96);
+      sawLetter = true;
+    } else {
+      break;
+    }
+  }
+  return sawLetter ? idx - 1 : -1;
+}
+
+function extractInlineText(cellBody: string): string {
+  const withoutRPh = cellBody.replace(
+    /<(?:\w+:)?rPh\b[^>]*>[\s\S]*?<\/(?:\w+:)?rPh>/g,
+    ""
+  );
+  const tRegex = /<(?:\w+:)?t\b(?:\s[^>]*)?>([\s\S]*?)<\/(?:\w+:)?t>/g;
+  let text = "";
+  let tMatch: RegExpExecArray | null;
+  while ((tMatch = tRegex.exec(withoutRPh)) !== null) {
+    text += decodeXmlEntities(tMatch[1]);
+  }
+  return text;
+}
+
+function extractValueText(cellBody: string): string | null {
+  const vMatch = /<(?:\w+:)?v\b(?:\s[^>]*)?>([\s\S]*?)<\/(?:\w+:)?v>/.exec(
+    cellBody
+  );
+  return vMatch ? decodeXmlEntities(vMatch[1]) : null;
+}
+
+function mergeInferredType(
+  existing: string | undefined,
+  next: string
+): string {
+  if (!existing) return next;
+  if (existing === next) return existing;
+  if (
+    (existing === "DATE" && next === "TIMESTAMP") ||
+    (existing === "TIMESTAMP" && next === "DATE")
+  ) {
+    return "TIMESTAMP";
+  }
+  return "VARCHAR";
+}
+
+function parseSheetColumns(
+  sheetBuf: Buffer,
+  sharedStrings: string[] | null,
+  dateStyles: Map<number, XlsxTemporalType>
+): SchemaColumn[] {
+  const prefix = sheetBuf
+    .subarray(0, COLUMN_SCAN_PREFIX_BYTES)
+    .toString("utf8");
+  const sdStart = /<(?:\w+:)?sheetData\b[^>]*>/.exec(prefix);
+  if (!sdStart) return [];
+  const dataStart = sdStart.index + sdStart[0].length;
+  const sdEndMatch = /<\/(?:\w+:)?sheetData>/.exec(prefix.slice(dataStart));
+  const dataXml = sdEndMatch
+    ? prefix.slice(dataStart, dataStart + sdEndMatch.index)
+    : prefix.slice(dataStart);
+
+  const rowRegex = /<(?:\w+:)?row\b[^>]*>([\s\S]*?)<\/(?:\w+:)?row>/g;
+  const cellRegex = /<(?:\w+:)?c\b([^>]*)(?:\/>|>([\s\S]*?)<\/(?:\w+:)?c>)/g;
+
+  let headerCols: Map<number, string> | null = null;
+  const colTypes = new Map<number, string>();
+  let sampledDataRows = 0;
+
+  let rowMatch: RegExpExecArray | null;
+  while ((rowMatch = rowRegex.exec(dataXml)) !== null) {
+    const rowBody = rowMatch[1];
+    let nextColIdx = 0;
+    cellRegex.lastIndex = 0;
+    let cellMatch: RegExpExecArray | null;
+
+    if (!headerCols) {
+      const candidate = new Map<number, string>();
+      while ((cellMatch = cellRegex.exec(rowBody)) !== null) {
+        const attrs = cellMatch[1];
+        const body = cellMatch[2] ?? "";
+        const refMatch = /\br="([^"]+)"/.exec(attrs);
+        const colIdx = refMatch ? colRefToIndex(refMatch[1]) : nextColIdx;
+        if (colIdx < 0) continue;
+        nextColIdx = colIdx + 1;
+        if (colIdx >= MAX_INFERRED_COLUMNS) continue;
+
+        const typeMatch = /\bt="([^"]+)"/.exec(attrs);
+        const cellType = typeMatch ? typeMatch[1] : "";
+        let value = "";
+        if (cellType === "s") {
+          if (sharedStrings === null) return [];
+          const rawIdx = extractValueText(body);
+          const sIdx = rawIdx !== null ? parseInt(rawIdx, 10) : -1;
+          value = sIdx >= 0 && sIdx < sharedStrings.length ? sharedStrings[sIdx] : "";
+        } else if (cellType === "inlineStr") {
+          value = extractInlineText(body);
+        } else {
+          value = extractValueText(body) ?? "";
+        }
+        const trimmed = value.trim();
+        if (trimmed) {
+          candidate.set(colIdx, trimmed);
+        }
+      }
+      if (candidate.size > 0) {
+        headerCols = candidate;
+      }
+      continue;
+    }
+
+    while ((cellMatch = cellRegex.exec(rowBody)) !== null) {
+      const attrs = cellMatch[1];
+      const body = cellMatch[2] ?? "";
+      const refMatch = /\br="([^"]+)"/.exec(attrs);
+      const colIdx = refMatch ? colRefToIndex(refMatch[1]) : nextColIdx;
+      if (colIdx < 0) continue;
+      nextColIdx = colIdx + 1;
+      if (!headerCols.has(colIdx)) continue;
+
+      const typeMatch = /\bt="([^"]+)"/.exec(attrs);
+      const cellType = typeMatch ? typeMatch[1] : "";
+      let inferred: string | null = null;
+      if (cellType === "s") {
+        if (sharedStrings === null) return [];
+        const rawIdx = extractValueText(body);
+        const sIdx = rawIdx !== null ? parseInt(rawIdx, 10) : -1;
+        const strVal =
+          sIdx >= 0 && sIdx < sharedStrings.length ? sharedStrings[sIdx] : "";
+        if (strVal.trim().length > 0) inferred = "VARCHAR";
+      } else if (cellType === "inlineStr") {
+        if (extractInlineText(body).trim().length > 0) inferred = "VARCHAR";
+      } else if (cellType === "str") {
+        const raw = extractValueText(body);
+        if (raw && raw.trim().length > 0) inferred = "VARCHAR";
+      } else if (cellType === "b") {
+        const raw = extractValueText(body);
+        if (raw && raw.trim().length > 0) inferred = "BOOLEAN";
+      } else if (cellType === "d") {
+        const raw = extractValueText(body);
+        if (raw && raw.trim().length > 0) {
+          inferred =
+            raw.includes("T") || raw.includes(":") ? "TIMESTAMP" : "DATE";
+        }
+      } else if (cellType === "e") {
+        inferred = null;
+      } else {
+        const raw = extractValueText(body);
+        if (raw !== null && raw.trim().length > 0) {
+          const styleMatch = /\bs="(\d+)"/.exec(attrs);
+          const styleIdx = styleMatch ? parseInt(styleMatch[1], 10) : -1;
+          inferred =
+            styleIdx >= 0 ? dateStyles.get(styleIdx) ?? "DOUBLE" : "DOUBLE";
+        }
+      }
+
+      if (inferred) {
+        colTypes.set(colIdx, mergeInferredType(colTypes.get(colIdx), inferred));
+      }
+    }
+
+    sampledDataRows++;
+    if (sampledDataRows >= MAX_SAMPLE_DATA_ROWS) break;
+  }
+
+  if (!headerCols || headerCols.size === 0) return [];
+  const sortedIndices = Array.from(headerCols.keys()).sort((a, b) => a - b);
+  return sortedIndices.map((idx) => ({
+    name: headerCols!.get(idx)!,
+    type: colTypes.get(idx) ?? "VARCHAR",
+  }));
+}
+
 /**
- * Extract ordered worksheet names and instant `<dimension ref="..."/>` row-count
- * estimates from an `.xlsx` ZIP archive without running a full workbook parse.
+ * Extract ordered worksheet names, instant `<dimension ref="..."/>` row-count
+ * estimates, and inferred header columns/types from an `.xlsx` ZIP archive
+ * without running a full workbook parse.
  * Returns `[]` if parsing fails so callers can gracefully fall back to DuckDB's default sheet.
  */
 export function readXlsxSheetMetadata(filePath: string): XlsxSheetMeta[] {
@@ -218,6 +495,41 @@ export function readXlsxSheetMetadata(filePath: string): XlsxSheetMeta[] {
       }
     }
 
+    const sharedStringsEntry = entries.get("xl/sharedStrings.xml");
+    let sharedStrings: string[] | null = [];
+    if (sharedStringsEntry) {
+      sharedStrings = null;
+      try {
+        const ssBuf = readIndexedZipEntry(
+          fileBuf,
+          sharedStringsEntry,
+          MAX_SHEET_UNCOMPRESSED_BYTES
+        );
+        if (ssBuf) {
+          sharedStrings = parseSharedStrings(ssBuf.toString("utf8"));
+        }
+      } catch {
+        sharedStrings = null;
+      }
+    }
+
+    const stylesEntry = entries.get("xl/styles.xml");
+    let dateStyles = new Map<number, XlsxTemporalType>();
+    if (stylesEntry) {
+      try {
+        const stylesBuf = readIndexedZipEntry(
+          fileBuf,
+          stylesEntry,
+          MAX_STYLES_UNCOMPRESSED_BYTES
+        );
+        if (stylesBuf) {
+          dateStyles = parseDateStyleIndices(stylesBuf.toString("utf8"));
+        }
+      } catch {
+        /* ignore malformed styles */
+      }
+    }
+
     const sheets: XlsxSheetMeta[] = [];
     const sheetRegex = /<(?:\w+:)?sheet\b([^>]*)\/?>/g;
     let match: RegExpExecArray | null;
@@ -229,6 +541,7 @@ export function readXlsxSheetMetadata(filePath: string): XlsxSheetMeta[] {
       if (!name.trim()) continue;
 
       let estimatedRows = -1;
+      let columns: SchemaColumn[] = [];
       const ridMatch = /(?:\br:id|\bid)="([^"]+)"/.exec(attrs);
       const relTarget = ridMatch
         ? relMap.get(decodeXmlEntities(ridMatch[1]))
@@ -255,6 +568,7 @@ export function readXlsxSheetMetadata(filePath: string): XlsxSheetMeta[] {
               if (estimatedRows < 0) {
                 estimatedRows = countXmlWorksheetRows(sheetBuf);
               }
+              columns = parseSheetColumns(sheetBuf, sharedStrings, dateStyles);
             }
           } catch {
             /* ignore single-sheet inflate/parse issues */
@@ -262,7 +576,7 @@ export function readXlsxSheetMetadata(filePath: string): XlsxSheetMeta[] {
         }
       }
 
-      sheets.push({ name, estimatedRows });
+      sheets.push({ name, estimatedRows, columns });
     }
     return sheets;
   } catch {

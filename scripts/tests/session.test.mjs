@@ -761,7 +761,25 @@ describe("DripViewSession host behavior and single-source-of-truth", () => {
       assert.ok(initOrders, "Expected Orders sheet in initial schema");
       assert.equal(initOrders.rowCount, 1);
       assert.equal(initOrders.rowCountEstimated, true);
-      assert.equal(initOrders.columns.length, 0);
+      assert.deepEqual(initOrders.columns, [
+        { name: "order_id", type: "DOUBLE" },
+      ]);
+      assert.equal(initOrders.columnsEstimated, true);
+
+      // Selecting the sheet upgrades estimated columns to exact DuckDB metadata
+      const beforeOpenLen = postedMessages.length;
+      await dispatch({ type: "selectTable", table: "Orders" });
+      const upgradedSchema = postedMessages
+        .slice(beforeOpenLen)
+        .find((m) => m.type === "schemaLoaded");
+      assert.ok(upgradedSchema, "Expected schemaLoaded upgrade after opening Orders");
+      const exactOrders = upgradedSchema.schema.tables.find(
+        (tbl) => tbl.name === "Orders"
+      );
+      assert.ok(exactOrders);
+      assert.equal(exactOrders.columnsEstimated, undefined);
+      assert.equal(exactOrders.columns.length, 1);
+      assert.equal(exactOrders.columns[0].name, "order_id");
     } finally {
       xlsxSession.dispose();
     }

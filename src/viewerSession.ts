@@ -478,7 +478,9 @@ export class DripViewSession implements vscode.Disposable {
       (Boolean(entry.rowCountEstimated) &&
         !result.totalRowsEstimated &&
         result.totalRows >= 0);
-    const needsCols = entry.columns.length === 0 && result.columns.length > 0;
+    const needsCols =
+      (entry.columns.length === 0 || Boolean(entry.columnsEstimated)) &&
+      result.columns.length > 0;
     if (!needsCount && !needsCols) {
       return false;
     }
@@ -488,6 +490,7 @@ export class DripViewSession implements vscode.Disposable {
     }
     if (needsCols) {
       entry.columns = result.columns.map((c) => ({ name: c.name, type: c.type }));
+      entry.columnsEstimated = undefined;
     }
     return true;
   }

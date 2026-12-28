@@ -42,6 +42,7 @@ import type {
   DatasetSnapshotInfo,
   DatasetStateMsg,
   DeepLinkTarget,
+  SchemaColumn,
   SchemaTable,
 } from "./shared/types";
 import {
@@ -218,6 +219,7 @@ export class XlsxAdapter implements DuckDBSourceAdapter {
   private isShared = false;
   private xlsxSheets: string[] = [];
   private readonly xlsxSheetEstimates = new Map<string, number>();
+  private readonly xlsxSheetColumns = new Map<string, SchemaColumn[]>();
   private readonly loadedXlsxSheets = new Set<string>();
 
   constructor(private readonly filePath: string) {}
@@ -235,9 +237,13 @@ export class XlsxAdapter implements DuckDBSourceAdapter {
       const sheetMeta = readXlsxSheetMetadata(this.filePath);
       this.xlsxSheets = sheetMeta.map((s) => s.name);
       this.xlsxSheetEstimates.clear();
+      this.xlsxSheetColumns.clear();
       for (const s of sheetMeta) {
         if (s.estimatedRows >= 0) {
           this.xlsxSheetEstimates.set(s.name, s.estimatedRows);
+        }
+        if (s.columns.length > 0) {
+          this.xlsxSheetColumns.set(s.name, s.columns);
         }
       }
       this.loadedXlsxSheets.clear();
@@ -295,15 +301,19 @@ export class XlsxAdapter implements DuckDBSourceAdapter {
       const loaded = loadedMap.get(sheet);
       if (loaded) return loaded;
       const est = this.xlsxSheetEstimates.get(sheet);
+      const estCols = this.xlsxSheetColumns.get(sheet);
+      const columns = estCols ? estCols.map((c) => ({ ...c })) : [];
+      const columnsEstimated = columns.length > 0 ? true : undefined;
       if (est !== undefined && est >= 0) {
         return {
           name: sheet,
           rowCount: est,
           rowCountEstimated: true,
-          columns: [],
+          columns,
+          columnsEstimated,
         };
       }
-      return { name: sheet, rowCount: -1, columns: [] };
+      return { name: sheet, rowCount: -1, columns, columnsEstimated };
     });
   }
 

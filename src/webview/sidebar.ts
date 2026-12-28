@@ -295,6 +295,22 @@ export function createSidebarController(deps: {
           : t.columns;
       const colList = document.createElement("ul");
       colList.className = "tree-columns";
+      if (colsToShow.length === 0) {
+        const emptyItem = document.createElement("li");
+        if (t.rowCount === 0) {
+          emptyItem.className = "tree-column-empty";
+          emptyItem.textContent = "Empty table";
+        } else {
+          emptyItem.className = "tree-column-empty clickable";
+          emptyItem.textContent = "Open table to load columns";
+          emptyItem.title = `Click to open "${t.name}" and load columns`;
+          emptyItem.addEventListener("click", (e) => {
+            e.stopPropagation();
+            onSelectTable(t.name);
+          });
+        }
+        colList.appendChild(emptyItem);
+      }
       colsToShow.forEach((col) => {
         const colItem = document.createElement("li");
         colItem.className = "tree-column";
@@ -323,6 +339,10 @@ export function createSidebarController(deps: {
         const typeFamily = getColumnTypeFamily(col.type);
         const colType = document.createElement("span");
         colType.className = `tree-col-type col-type-${typeFamily}`;
+        if (t.columnsEstimated) {
+          colType.title =
+            "Estimated from sheet XML — open sheet for exact types";
+        }
         const colDot = document.createElement("span");
         colDot.className = "col-type-dot";
         colDot.setAttribute("aria-hidden", "true");

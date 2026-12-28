@@ -393,7 +393,8 @@ describe("DripView format engines and DuckDBProvider", () => {
           (tbl) =>
             tbl.rowCount > 0 &&
             tbl.rowCountEstimated === true &&
-            tbl.columns.length === 0
+            tbl.columns.length > 0 &&
+            tbl.columnsEstimated === true
         )
       );
       assert.equal(schema.tables.find((tbl) => tbl.name === "Artist")?.rowCount, 3);
@@ -409,6 +410,7 @@ describe("DripView format engines and DuckDBProvider", () => {
         invEntry &&
           invEntry.rowCount === 4 &&
           !invEntry.rowCountEstimated &&
+          !invEntry.columnsEstimated &&
           invEntry.columns.length === 3
       );
     } catch (err) {

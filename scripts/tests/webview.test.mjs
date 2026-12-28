@@ -2002,4 +2002,56 @@ describe("DripView webview DOM smoke tests", () => {
       await view.close();
     }
   });
+
+  it("shows estimated-column tooltip and clickable empty-column placeholder in schema sidebar", async () => {
+    const view = await mountWebview();
+    try {
+      const { document, posted, send } = view;
+      send({
+        type: "schemaLoaded",
+        schema: {
+          tables: [
+            {
+              name: "EstimatedSheet",
+              rowCount: 10,
+              rowCountEstimated: true,
+              columns: [{ name: "amount", type: "DOUBLE" }],
+              columnsEstimated: true,
+            },
+            {
+              name: "UnloadedSheet",
+              rowCount: 5,
+              columns: [],
+            },
+            {
+              name: "EmptySheet",
+              rowCount: 0,
+              columns: [],
+            },
+          ],
+        },
+      });
+
+      document.getElementById("schema-toggle-all-btn").click();
+      const estType = document.querySelector(".tree-col-type");
+      assert.ok(estType);
+      assert.match(estType.title, /Estimated from sheet XML/);
+
+      const emptyRows = Array.from(
+        document.querySelectorAll(".tree-column-empty")
+      );
+      assert.equal(emptyRows.length, 2);
+      assert.equal(emptyRows[0].textContent, "Open table to load columns");
+      assert.equal(emptyRows[1].textContent, "Empty table");
+
+      emptyRows[0].click();
+      assert.ok(
+        posted.some(
+          (m) => m.type === "selectTable" && m.table === "UnloadedSheet"
+        )
+      );
+    } finally {
+      await view.close();
+    }
+  });
 });

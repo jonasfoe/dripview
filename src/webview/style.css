@@ -301,6 +301,24 @@ textarea,
   flex-shrink: 0;
 }
 
+.tree-column-empty {
+  padding: 2px 10px 2px 34px;
+  font-size: 11px;
+  font-style: italic;
+  color: var(--vscode-descriptionForeground);
+  opacity: 0.75;
+}
+
+.tree-column-empty.clickable {
+  cursor: pointer;
+}
+
+.tree-column-empty.clickable:hover {
+  background: var(--vscode-list-hoverBackground);
+  text-decoration: underline;
+  opacity: 1;
+}
+
 .table-empty {
   padding: 12px 14px;
   color: var(--vscode-descriptionForeground);

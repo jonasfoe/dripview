@@ -768,7 +768,7 @@ describe("DripView webview DOM smoke tests", () => {
   it("renders inline column-header sparklines, toggles visibility, and opens inspector on click without sorting", async () => {
     const view = mountWebview();
     try {
-      const { document, posted, send } = view;
+      const { document, win, posted, send } = view;
       send({
         type: "queryResult",
         resultId: 42,
@@ -841,9 +841,30 @@ describe("DripView webview DOM smoke tests", () => {
         "low-cardinality text column should render stacked category bar"
       );
 
+      // Alt+Click on sparkline selects full column instead of opening Column Inspector
+      const sparkEl = document.querySelector('th[data-col-idx="0"] .col-sparkline');
+      const postedBeforeAltClick = posted.length;
+      sparkEl.dispatchEvent(
+        new win.MouseEvent("click", {
+          bubbles: true,
+          cancelable: true,
+          altKey: true,
+        })
+      );
+      const afterAltClick = posted.slice(postedBeforeAltClick);
+      assert.equal(
+        afterAltClick.some((m) => m.type === "getColumnSummary"),
+        false,
+        "Alt+Click on sparkline must not open Column Inspector"
+      );
+      assert.equal(
+        document.querySelectorAll('tbody td[data-col="0"].cell-selected').length,
+        3,
+        "Alt+Click on sparkline should select the full column"
+      );
+
       // Clicking sparkline opens Column Inspector without triggering column sort
       const postedBeforeClick = posted.length;
-      const sparkEl = document.querySelector('th[data-col-idx="0"] .col-sparkline');
       sparkEl.click();
       const afterClick = posted.slice(postedBeforeClick);
       assert.ok(
@@ -1376,6 +1397,130 @@ describe("DripView webview DOM smoke tests", () => {
         null,
         "single-cell menu should stay flat without submenu"
       );
+
+      // Ctrl+Space selects the full column of the active cell (col 1 -> rows 0..1, col 1..1)
+      gridContainer.dispatchEvent(
+        new win.KeyboardEvent("keydown", {
+          key: " ",
+          ctrlKey: true,
+          bubbles: true,
+          cancelable: true,
+        })
+      );
+      gridContainer.dispatchEvent(
+        new win.KeyboardEvent("keydown", {
+          key: "C",
+          ctrlKey: true,
+          shiftKey: true,
+          bubbles: true,
+          cancelable: true,
+        })
+      );
+      const colSelMsg = posted.findLast((m) => m.type === "copyRange");
+      assert.deepEqual(colSelMsg.range, {
+        minRow: 0,
+        maxRow: 1,
+        minCol: 1,
+        maxCol: 1,
+      });
+
+      // Shift+Space selects the full row of the active cell (row 1 -> row 1..1, col 0..1)
+      gridContainer.dispatchEvent(
+        new win.KeyboardEvent("keydown", {
+          key: " ",
+          shiftKey: true,
+          bubbles: true,
+          cancelable: true,
+        })
+      );
+      gridContainer.dispatchEvent(
+        new win.KeyboardEvent("keydown", {
+          key: "c",
+          ctrlKey: true,
+          bubbles: true,
+          cancelable: true,
+        })
+      );
+      const rowSelMsg = posted.findLast((m) => m.type === "copyRange");
+      assert.deepEqual(rowSelMsg.range, {
+        minRow: 1,
+        maxRow: 1,
+        minCol: 0,
+        maxCol: 1,
+      });
+
+      // Alt+Click on column 0 header selects full column 0 without sorting
+      const sortCountBefore = posted.filter((m) => m.type === "sortTable" || m.type === "sortQuery").length;
+      const th0 = document.querySelector('th[data-col-idx="0"]');
+      const th1 = document.querySelector('th[data-col-idx="1"]');
+      assert.ok(th0 && th1, "column headers should render");
+      th0.dispatchEvent(
+        new win.MouseEvent("click", {
+          bubbles: true,
+          cancelable: true,
+          altKey: true,
+        })
+      );
+      assert.equal(
+        posted.filter((m) => m.type === "sortTable" || m.type === "sortQuery").length,
+        sortCountBefore,
+        "Alt+Click should not trigger sorting"
+      );
+
+      // Shift+Alt+Click on column 1 extends selection to cols 0..1
+      th1.dispatchEvent(
+        new win.MouseEvent("click", {
+          bubbles: true,
+          cancelable: true,
+          altKey: true,
+          shiftKey: true,
+        })
+      );
+      gridContainer.dispatchEvent(
+        new win.KeyboardEvent("keydown", {
+          key: "c",
+          ctrlKey: true,
+          bubbles: true,
+          cancelable: true,
+        })
+      );
+      const altExtMsg = posted.findLast((m) => m.type === "copyRange");
+      assert.deepEqual(altExtMsg.range, {
+        minRow: 0,
+        maxRow: 1,
+        minCol: 0,
+        maxCol: 1,
+      });
+
+      // Right-click column 0 header shows Select column (page) and Copy submenu
+      th0.dispatchEvent(
+        new win.MouseEvent("contextmenu", {
+          bubbles: true,
+          cancelable: true,
+          clientX: 80,
+          clientY: 20,
+        })
+      );
+      const colMenu = document.querySelector(".context-menu");
+      assert.ok(colMenu, "column header context menu should mount");
+      const colSubTrigger = colMenu.querySelector(".context-menu-submenu-trigger");
+      assert.equal(
+        colSubTrigger?.querySelector(".context-menu-label")?.textContent,
+        "Copy"
+      );
+      const colJsonBtn = [
+        ...colMenu.querySelectorAll(".context-menu-submenu .dropdown-item"),
+      ].find((b) => b.textContent === "As JSON (page)");
+      assert.ok(colJsonBtn, "As JSON (page) item should exist in column Copy submenu");
+      colJsonBtn.click();
+      const colJsonMsg = posted.findLast((m) => m.type === "copyRange");
+      assert.deepEqual(colJsonMsg, {
+        type: "copyRange",
+        resultId: 30,
+        range: { minRow: 0, maxRow: 1, minCol: 0, maxCol: 0 },
+        includeHeaders: true,
+        format: "json",
+      });
     } finally {
       await view.close();
     }

@@ -147,8 +147,9 @@ Platform-specific `.vsix` targets are built in CI via `.github/workflows/release
 | Explain query         | `Ctrl+Shift+Enter` / `Cmd+Shift+Enter` |
 | Focus editor          | `Ctrl+L` / `Cmd+L`                     |
 | Navigate grid         | `Arrow` keys / `Home` / `End`          |
-| Extend selection      | `Shift+Arrow` / `Shift+Click`          |
-| Select page in grid   | `Ctrl+A` / `Cmd+A`                     |
+| Extend selection            | `Shift+Arrow` / `Shift+Click`          |
+| Select column / row (page)  | `Ctrl+Space` / `Shift+Space` / `Alt+Click` header |
+| Select page in grid         | `Ctrl+A` / `Cmd+A`                     |
 | Copy selection as TSV       | `Ctrl+C` / `Cmd+C`                     |
 | Copy selection with headers | `Ctrl+Shift+C` / `Cmd+Shift+C`         |
 | Inspect active cell   | Double-click / `Enter` / `Space`       |

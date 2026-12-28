@@ -305,6 +305,7 @@ export function createGridController(deps: {
     els.dataGrid.querySelectorAll("th.col-sortable").forEach((th) => {
       th.addEventListener("click", (e) => {
         if (state.layout.justResizedColumn) return;
+        if ((e as MouseEvent).altKey) return;
         const target = e.target as HTMLElement;
         if (target.closest(".col-resizer, .col-inspect-btn")) {
           return;
@@ -442,6 +443,7 @@ export function createGridController(deps: {
       .querySelectorAll<HTMLButtonElement>(".col-inspect-btn")
       .forEach((btn) => {
         btn.addEventListener("click", (e) => {
+          if (e.altKey) return;
           e.preventDefault();
           e.stopPropagation();
           const idx = parseInt(btn.getAttribute("data-col-idx") ?? "-1", 10);
@@ -556,21 +558,99 @@ export function createGridController(deps: {
       );
 
       ui.addContextMenuSeparator(menu);
-      ui.addContextMenuItem(menu, "Copy column values (page)", () => {
-        bridge.postMessage({
-          type: "copyColumn",
-          resultId: resultId ?? undefined,
-          col: colIdx,
-          unique: false,
+      const hasRows = state.rows.length > 0;
+      const colRange = {
+        minRow: 0,
+        maxRow: Math.max(0, state.rows.length - 1),
+        minCol: colIdx,
+        maxCol: colIdx,
+      };
+      ui.addContextMenuItem(
+        menu,
+        "Select column (page)",
+        () => selection.selectColumn(colIdx, false),
+        "Select all cells in this column on the current page (Alt+Click header, or Ctrl/Cmd+Space)",
+        { disabled: !hasRows, shortcut: "Alt+Click" }
+      );
+      ui.addContextMenuSubmenu(menu, "Copy", (sub) => {
+        ui.addContextMenuItem(sub, "Column name", () => {
+          void navigator.clipboard.writeText(colName);
         });
-      });
-      ui.addContextMenuItem(menu, "Copy unique values (page)", () => {
-        bridge.postMessage({
-          type: "copyColumn",
-          resultId: resultId ?? undefined,
-          col: colIdx,
-          unique: true,
-        });
+        ui.addContextMenuSeparator(sub);
+        ui.addContextMenuItem(
+          sub,
+          "Values (page)",
+          () => {
+            bridge.postMessage({
+              type: "copyColumn",
+              resultId: resultId ?? undefined,
+              col: colIdx,
+              unique: false,
+            });
+          },
+          undefined,
+          { disabled: !hasRows }
+        );
+        ui.addContextMenuItem(
+          sub,
+          "Values with header (page)",
+          () => {
+            bridge.postMessage({
+              type: "copyRange",
+              resultId: resultId ?? undefined,
+              range: colRange,
+              includeHeaders: true,
+              format: "tsv",
+            });
+          },
+          undefined,
+          { disabled: !hasRows }
+        );
+        ui.addContextMenuItem(
+          sub,
+          "Unique values (page)",
+          () => {
+            bridge.postMessage({
+              type: "copyColumn",
+              resultId: resultId ?? undefined,
+              col: colIdx,
+              unique: true,
+            });
+          },
+          undefined,
+          { disabled: !hasRows }
+        );
+        ui.addContextMenuSeparator(sub);
+        ui.addContextMenuItem(
+          sub,
+          "As JSON (page)",
+          () => {
+            bridge.postMessage({
+              type: "copyRange",
+              resultId: resultId ?? undefined,
+              range: colRange,
+              includeHeaders: true,
+              format: "json",
+            });
+          },
+          undefined,
+          { disabled: !hasRows }
+        );
+        ui.addContextMenuItem(
+          sub,
+          "As CSV (page)",
+          () => {
+            bridge.postMessage({
+              type: "copyRange",
+              resultId: resultId ?? undefined,
+              range: colRange,
+              includeHeaders: true,
+              format: "csv",
+            });
+          },
+          undefined,
+          { disabled: !hasRows }
+        );
       });
       ui.addContextMenuSeparator(menu);
     } else if (tableName) {
@@ -583,9 +663,11 @@ export function createGridController(deps: {
     ui.addContextMenuItem(menu, `Insert ${qCol} in editor`, () => {
       editor.insertAtCursor(qCol);
     });
-    ui.addContextMenuItem(menu, "Copy column name", () => {
-      void navigator.clipboard.writeText(colName);
-    });
+    if (colIdx === undefined) {
+      ui.addContextMenuItem(menu, "Copy column name", () => {
+        void navigator.clipboard.writeText(colName);
+      });
+    }
 
     if (state.hasDripGrep) {
       ui.addContextMenuSeparator(menu);

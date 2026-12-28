@@ -600,6 +600,7 @@ export function createSparklinesController(deps: {
       .querySelectorAll<HTMLElement>(".col-sparkline")
       .forEach((el) => {
         el.addEventListener("click", (e) => {
+          if (e.altKey) return;
           e.preventDefault();
           e.stopPropagation();
           const idx = parseInt(el.getAttribute("data-col-idx") ?? "-1", 10);

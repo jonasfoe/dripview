@@ -17,6 +17,8 @@ export interface SelectionController {
   getSelectionRange(): CellRange | null;
   isCellInSelection(ri: number, ci: number): boolean;
   clearCellSelection(): void;
+  selectColumn(colIdx: number, extend?: boolean): void;
+  selectRow(rowIdx: number, extend?: boolean): void;
   applySelectionVisuals(): void;
   updateSelectionStatusBar(range: CellRange | null): void;
   copySelectedRange(includeHeaders?: boolean, format?: CopyRangeFormat): void;
@@ -208,6 +210,48 @@ export function createSelectionController(deps: {
     });
   }
 
+  function selectColumn(colIdx: number, extend = false): void {
+    if (
+      state.rows.length === 0 ||
+      colIdx < 0 ||
+      colIdx >= state.columns.length
+    ) {
+      return;
+    }
+    window.getSelection()?.removeAllRanges();
+    els.gridContainer.focus({ preventScroll: true });
+    const maxRow = state.rows.length - 1;
+    if (extend && state.selection.anchor) {
+      state.selection.anchor = { row: 0, col: state.selection.anchor.col };
+      state.selection.focus = { row: maxRow, col: colIdx };
+    } else {
+      state.selection.anchor = { row: 0, col: colIdx };
+      state.selection.focus = { row: maxRow, col: colIdx };
+    }
+    applySelectionVisuals();
+  }
+
+  function selectRow(rowIdx: number, extend = false): void {
+    if (
+      state.columns.length === 0 ||
+      rowIdx < 0 ||
+      rowIdx >= state.rows.length
+    ) {
+      return;
+    }
+    window.getSelection()?.removeAllRanges();
+    els.gridContainer.focus({ preventScroll: true });
+    const maxCol = state.columns.length - 1;
+    if (extend && state.selection.anchor) {
+      state.selection.anchor = { row: state.selection.anchor.row, col: 0 };
+      state.selection.focus = { row: rowIdx, col: maxCol };
+    } else {
+      state.selection.anchor = { row: rowIdx, col: 0 };
+      state.selection.focus = { row: rowIdx, col: maxCol };
+    }
+    applySelectionVisuals();
+  }
+
   function selectAllGridCells(): void {
     if (state.rows.length === 0 || state.columns.length === 0) return;
     window.getSelection()?.removeAllRanges();
@@ -229,6 +273,22 @@ export function createSelectionController(deps: {
       ui.closeTransientPopovers();
       els.gridContainer.focus({ preventScroll: true });
       selectAllGridCells();
+    });
+
+    const thead = els.dataGrid.querySelector("thead");
+    thead?.addEventListener("click", (e) => {
+      const me = e as MouseEvent;
+      if (!me.altKey || state.layout.justResizedColumn) return;
+      const target = me.target as HTMLElement;
+      if (target.closest(".col-resizer")) return;
+      const th = target.closest("th[data-col-idx]") as HTMLElement | null;
+      if (!th) return;
+      const idx = parseInt(th.getAttribute("data-col-idx") ?? "-1", 10);
+      if (idx < 0 || idx >= state.columns.length) return;
+      me.preventDefault();
+      me.stopPropagation();
+      ui.closeTransientPopovers();
+      selectColumn(idx, me.shiftKey);
     });
 
     tbody.addEventListener("mousedown", (e) => {
@@ -408,7 +468,30 @@ export function createSelectionController(deps: {
       return;
     }
 
-    if (e.key === "Enter" || e.key === " ") {
+    if (e.key === " " && mod && !e.altKey) {
+      if (state.selection.focus) {
+        e.preventDefault();
+        e.stopPropagation();
+        selectColumn(state.selection.focus.col, e.shiftKey);
+      }
+      return;
+    }
+
+    if (e.key === " " && e.shiftKey && !mod && !e.altKey) {
+      if (state.selection.focus) {
+        e.preventDefault();
+        e.stopPropagation();
+        selectRow(state.selection.focus.row, false);
+      }
+      return;
+    }
+
+    if (
+      (e.key === "Enter" || e.key === " ") &&
+      !mod &&
+      !e.altKey &&
+      !e.shiftKey
+    ) {
       if (state.selection.focus) {
         e.preventDefault();
         e.stopPropagation();
@@ -512,6 +595,8 @@ export function createSelectionController(deps: {
     getSelectionRange,
     isCellInSelection,
     clearCellSelection,
+    selectColumn,
+    selectRow,
     applySelectionVisuals,
     updateSelectionStatusBar,
     copySelectedRange,

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-28
+
 ### Added
 - **Optional Ask AI button (`dripview.showAskAiButton`):** Added a setting (default `true`) to show or hide the toolbar **Ask AI** button, plus a right-click **Hide Ask AI button** context menu on the button itself.
 - **Grid copy & column selection UX:** Added `Ctrl+Shift+C` (`Cmd+Shift+C`) to copy the current grid selection with column headers as TSV, `Ctrl+Space` / `Shift+Space` and `Alt+Click` (`Shift+Alt+Click`) on column headers to select full columns/rows without sorting, a dedicated row-number right-click menu (`Copy row(s) with headers`, `Copy row(s)`, `Copy row(s) as`), and `Copy as ▸` / `Copy ▸` submenus (`JSON`, `CSV`, and column values/headers) on row, multi-cell, and column-header menus.

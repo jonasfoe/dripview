@@ -296,6 +296,12 @@ function mapMissingRevisionError(
   );
 }
 
+function validateGitRef(ref: string): void {
+  if (ref.startsWith("-") || /[\0\r\n]/.test(ref)) {
+    throw new Error(`Invalid Git revision "${ref}".`);
+  }
+}
+
 function streamGitShowToFile(
   gitBin: string,
   repoRoot: string,
@@ -304,6 +310,9 @@ function streamGitShowToFile(
   fileName: string,
   displayRef: string
 ): Promise<void> {
+  if (gitSpec.startsWith("-") || /[\0\r\n]/.test(gitSpec)) {
+    return Promise.reject(new Error(`Invalid Git revision "${displayRef}".`));
+  }
   return new Promise((resolve, reject) => {
     const child = spawn(gitBin, ["show", gitSpec], {
       cwd: repoRoot,
@@ -390,6 +399,9 @@ export async function materializeGitFile(
   const gitBin = resolveGitBinary();
   const displayRef = formatGitDisplayRef(ref);
   const gitShowRef = ref === "" || ref === "~" ? "" : ref;
+  if (gitShowRef !== "") {
+    validateGitRef(gitShowRef);
+  }
   const fileName = path.basename(filePath);
   const ownsTmpDir = !opts?.destDir;
   const tmpDir =

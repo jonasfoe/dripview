@@ -1740,6 +1740,32 @@ describe("DripView pure unit tests", () => {
       "LOWER(CAST(`note``col` AS CHAR)) LIKE LOWER('%abc%') ESCAPE '\\\\'"
     );
     assert.equal(
+      buildFilterPredicateSql(
+        {
+          id: "6",
+          column: "payload",
+          op: "eq",
+          value: "x\\' OR 1=1 -- ",
+          columnType: "VARCHAR",
+        },
+        { dialect: "mysql" }
+      ),
+      "`payload` = 'x\\\\'' OR 1=1 -- '"
+    );
+    assert.equal(
+      buildFilterPredicateSql(
+        {
+          id: "7",
+          column: "payload",
+          op: "contains",
+          value: "50%_\\x",
+          columnType: "VARCHAR",
+        },
+        { dialect: "mysql" }
+      ),
+      "LOWER(CAST(`payload` AS CHAR)) LIKE LOWER('%50\\\\%\\\\_\\\\\\\\x%') ESCAPE '\\\\'"
+    );
+    assert.equal(
       buildWhereClauseSql([
         { id: "a", column: "flag", op: "is_not_null" },
         { id: "b", column: "age", op: "lt", value: "30", columnType: "INTEGER" },

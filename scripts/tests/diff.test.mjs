@@ -945,4 +945,16 @@ describe("DripView Git diff views & DuckDB compare", () => {
       session.dispose();
     }
   });
+
+  it("rejects hyphen-prefixed Git refs and control characters", async () => {
+    const { gitSupport } = env.exports;
+    await assert.rejects(
+      () => gitSupport.materializeGitFile(csvPath, "--output=/tmp/evil"),
+      /Invalid Git revision/i
+    );
+    await assert.rejects(
+      () => gitSupport.materializeGitFile(csvPath, "HEAD\n--stat"),
+      /Invalid Git revision/i
+    );
+  });
 });

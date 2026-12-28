@@ -430,8 +430,14 @@ export function activate(context: vscode.ExtensionContext): DripViewApi {
         title: "DripView: Custom Git Revision",
         prompt: "Enter a Git commit SHA, branch, tag, or revision (e.g. HEAD~1)",
         placeHolder: "HEAD~1",
-        validateInput: (v) =>
-          v.trim().length === 0 ? "Git ref cannot be empty." : undefined,
+        validateInput: (v) => {
+          const trimmed = v.trim();
+          if (trimmed.length === 0) return "Git ref cannot be empty.";
+          if (trimmed.startsWith("-") || /[\0\r\n]/.test(trimmed)) {
+            return "Git ref cannot start with '-' or contain control characters.";
+          }
+          return undefined;
+        },
       });
       if (!entered) return;
       chosenRef = entered.trim();

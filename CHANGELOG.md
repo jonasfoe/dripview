@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+- **MySQL filter literal escaping:** Escaped backslashes and NUL bytes when generating MySQL filter SQL string literals (preventing literal breakout and preserving literal `%`/`_`/`\` in `contains` filters).
+- **Git revision validation:** Rejected Git refs starting with `-` or containing control characters before invoking `git show` in Git Diff.
+
 ## [0.11.0] - 2026-12-28
 
 ### Added

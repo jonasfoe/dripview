@@ -123,7 +123,13 @@ export function isNullFilterOp(op: ColumnFilterOp): boolean {
   return op === "is_null" || op === "is_not_null";
 }
 
-export function escapeSqlStringLiteral(val: string): string {
+export function escapeSqlStringLiteral(
+  val: string,
+  dialect: SqlDialect = "duckdb"
+): string {
+  if (dialect === "mysql") {
+    return `'${val.replace(/\\/g, "\\\\").replace(/\0/g, "\\0").replace(/'/g, "''")}'`;
+  }
   return `'${val.replace(/'/g, "''")}'`;
 }
 
@@ -194,7 +200,7 @@ const FINITE_NUMERIC_LITERAL_RE = /^-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
 
 export function formatFilterLiteralSql(
   filter: Pick<ColumnFilter, "value" | "columnType">,
-  _dialect: SqlDialect = "duckdb"
+  dialect: SqlDialect = "duckdb"
 ): string {
   const raw = filter.value ?? "";
   const trimmed = raw.trim();
@@ -207,7 +213,7 @@ export function formatFilterLiteralSql(
     if (lower === "true") return "TRUE";
     if (lower === "false") return "FALSE";
   }
-  return escapeSqlStringLiteral(raw);
+  return escapeSqlStringLiteral(raw, dialect);
 }
 
 export function buildFilterPredicateSql(
@@ -235,7 +241,8 @@ export function buildFilterPredicateSql(
       return `${qCol} <= ${formatFilterLiteralSql(filter, dialect)}`;
     case "contains": {
       const patternLit = escapeSqlStringLiteral(
-        `%${escapeSqlLikePattern(filter.value ?? "")}%`
+        `%${escapeSqlLikePattern(filter.value ?? "")}%`,
+        dialect
       );
       if (dialect === "mysql") {
         return `LOWER(CAST(${qCol} AS CHAR)) LIKE LOWER(${patternLit}) ESCAPE '\\\\'`;

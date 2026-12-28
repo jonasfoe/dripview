@@ -253,6 +253,37 @@ describe("DripViewSession host behavior and single-source-of-truth", () => {
         "Copied cell"
       );
 
+      await dispatch({
+        type: "copyRange",
+        resultId: pagedMsg.resultId,
+        range: { minRow: 0, maxRow: 0, minCol: 0, maxCol: 1 },
+        format: "json",
+      });
+      assert.deepEqual(JSON.parse(env.mockState.lastClipboardText), {
+        id: 101,
+        label: `${bigPrefix}_101`,
+      });
+      assert.equal(
+        postedMessages[postedMessages.length - 1].message,
+        "Copied row as JSON"
+      );
+
+      await dispatch({
+        type: "copyRange",
+        resultId: pagedMsg.resultId,
+        range: { minRow: 0, maxRow: 1, minCol: 0, maxCol: 1 },
+        format: "csv",
+        includeHeaders: true,
+      });
+      assert.equal(
+        env.mockState.lastClipboardText,
+        `id,label\n101,${bigPrefix}_101\n102,${bigPrefix}_102`
+      );
+      assert.equal(
+        postedMessages[postedMessages.length - 1].message,
+        "Copied 2×2 cells + headers as CSV"
+      );
+
       // Batch 4: dynamic pageSize, maxQueryRows setting, cancelQuery
       await dispatch({
         type: "runQuery",

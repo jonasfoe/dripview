@@ -26,6 +26,8 @@ import {
   formatColumnLines,
   formatPageAsCsv,
   formatPageAsJson,
+  formatRangeAsCsv,
+  formatRangeAsJson,
 } from "../shared/exportFormat";
 import {
   CHART_MAX_ROWS,
@@ -48,6 +50,7 @@ import {
   type ChartDataMsg,
   type ColumnFilter,
   type ColumnInfo,
+  type CopyRangeFormat,
   type DiffColumnInfo,
   type DiffResultMsg,
   type DiffRow,
@@ -506,7 +509,7 @@ export class WebSessionController {
           this.handleCopyPage(msg.format);
           break;
         case "copyRange":
-          this.handleCopyRange(msg.range, Boolean(msg.includeHeaders));
+          this.handleCopyRange(msg.range, msg.includeHeaders, msg.format);
           break;
         case "countTableRows":
           await this.handleCountTableRows(msg.table, msg.resultId);
@@ -951,22 +954,52 @@ export class WebSessionController {
 
   private handleCopyRange(
     range: { minRow: number; maxRow: number; minCol: number; maxCol: number },
-    includeHeaders: boolean
+    includeHeaders?: boolean,
+    rawFormat?: CopyRangeFormat
   ): void {
     const active = this.activeResult;
     if (!active) return;
     const pageRows = this.getCurrentPageRows();
     if (pageRows.length === 0 || active.columns.length === 0) return;
     const clamped = clampCopyRange(range, pageRows.length, active.columns.length);
-    const tsv = formatRangeAsTsv(pageRows, active.columns, clamped, {
-      includeHeaders,
-    });
-    this.host.writeClipboard(tsv);
+    const format: CopyRangeFormat =
+      rawFormat === "csv" || rawFormat === "json" ? rawFormat : "tsv";
+    const withHeaders =
+      format === "csv" ? includeHeaders !== false : Boolean(includeHeaders);
+    const text =
+      format === "json"
+        ? formatRangeAsJson(pageRows, active.columns, clamped)
+        : format === "csv"
+          ? formatRangeAsCsv(pageRows, active.columns, clamped, {
+              includeHeaders: withHeaders,
+            })
+          : formatRangeAsTsv(pageRows, active.columns, clamped, {
+              includeHeaders: withHeaders,
+            });
+    this.host.writeClipboard(text);
     const rows = clamped.maxRow - clamped.minRow + 1;
     const cols = clamped.maxCol - clamped.minCol + 1;
+    const isFullRows = cols === active.columns.length;
+    const jsonLabel = isFullRows
+      ? rows === 1
+        ? "row"
+        : `${rows} rows`
+      : `${rows}×${cols} cell${rows * cols === 1 ? "" : "s"}`;
+    const message =
+      format === "json"
+        ? `Copied ${jsonLabel} as JSON`
+        : format === "csv"
+          ? withHeaders
+            ? `Copied ${rows}×${cols} cells + headers as CSV`
+            : `Copied ${rows}×${cols} cells as CSV`
+          : rows === 1 && cols === 1 && !withHeaders
+            ? "Copied cell"
+            : withHeaders
+              ? `Copied ${rows}×${cols} cells + headers as TSV`
+              : `Copied ${rows}×${cols} cells as TSV`;
     this.postToUi({
       type: "copied",
-      message: `Copied ${rows}×${cols} cell${rows * cols === 1 ? "" : "s"}`,
+      message,
     });
   }
 

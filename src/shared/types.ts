@@ -318,6 +318,8 @@ export interface CellRange {
   maxCol: number;
 }
 
+export type CopyRangeFormat = "tsv" | "csv" | "json";
+
 export interface SelectionStats {
   cellCount: number;
   nonNullCount: number;
@@ -539,6 +541,7 @@ export type ExtensionMessage =
       resultId?: number;
       range: CellRange;
       includeHeaders?: boolean;
+      format?: CopyRangeFormat;
     }
   | {
       type: "countTableRows";

@@ -9,6 +9,8 @@ export {
   formatColumnLines,
   formatPageAsCsv,
   formatPageAsJson,
+  formatRangeAsCsv,
+  formatRangeAsJson,
 } from "./shared/exportFormat";
 
 export function truncateAiPreviewRows(

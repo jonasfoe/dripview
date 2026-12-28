@@ -373,6 +373,7 @@ const selection = createSelectionController({
   ui,
   onOpenCellPreview: (ri, ci) => cellPreview.openCellPreview(ri, ci),
   onShowCellContextMenu: (e, ri, ci) => grid.showCellContextMenu(e, ri, ci),
+  onShowRowContextMenu: (e, ri) => grid.showRowContextMenu(e, ri),
 });
 
 filtersCtrl = createFiltersController({
@@ -417,6 +418,7 @@ grid = createGridController({
   selection,
   cellPreview,
   sparklines,
+  modKey,
   onSelectTable: (table) => selectTable(table),
   onRunQuery: () => runQuery(),
   onApplyFilter: handleApplyFilterInput,

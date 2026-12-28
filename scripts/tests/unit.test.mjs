@@ -1133,6 +1133,8 @@ describe("DripView pure unit tests", () => {
     const {
       formatPageAsCsv,
       formatPageAsJson,
+      formatRangeAsCsv,
+      formatRangeAsJson,
       formatColumnLines,
       clampCopyRange,
     } = env.exports.sessionExport;
@@ -1156,6 +1158,49 @@ describe("DripView pure unit tests", () => {
       { id: 2, note: null },
       { id: 1, note: 'a, "b"' },
     ]);
+    assert.equal(
+      formatRangeAsCsv(
+        rows,
+        cols,
+        { minRow: 0, maxRow: 1, minCol: 0, maxCol: 1 },
+        { includeHeaders: true }
+      ),
+      'id,note\n1,"a, ""b"""\n2,'
+    );
+    assert.equal(
+      formatRangeAsCsv(
+        rows,
+        cols,
+        { minRow: 0, maxRow: 0, minCol: 1, maxCol: 1 },
+        { includeHeaders: false }
+      ),
+      '"a, ""b"""'
+    );
+    assert.deepEqual(
+      JSON.parse(
+        formatRangeAsJson(rows, cols, {
+          minRow: 0,
+          maxRow: 0,
+          minCol: 0,
+          maxCol: 1,
+        })
+      ),
+      { id: 1, note: 'a, "b"' }
+    );
+    assert.deepEqual(
+      JSON.parse(
+        formatRangeAsJson(rows, cols, {
+          minRow: 0,
+          maxRow: 1,
+          minCol: 0,
+          maxCol: 1,
+        })
+      ),
+      [
+        { id: 1, note: 'a, "b"' },
+        { id: 2, note: null },
+      ]
+    );
     assert.deepEqual(formatColumnLines(rows, 1, false), [
       'a, "b"',
       "",

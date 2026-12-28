@@ -55,6 +55,8 @@ import {
   formatColumnLines,
   formatPageAsCsv,
   formatPageAsJson,
+  formatRangeAsCsv,
+  formatRangeAsJson,
   truncateAiPreviewRows,
 } from "./sessionExport";
 import { getViewerHtml } from "./viewerHtml";
@@ -81,6 +83,7 @@ import {
   type ChartDataMsg,
   type ColumnFilter,
   type ColumnInfo,
+  type CopyRangeFormat,
   type DatasetStateMsg,
   type DeepLinkTarget,
   type EngineStateMsg,
@@ -2151,22 +2154,49 @@ export class DripViewSession implements vscode.Disposable {
             pageRows.length,
             colCountTotal
           );
-          const includeHeaders = Boolean(msg.includeHeaders);
-          const tsv = formatRangeAsTsv(
-            pageRows,
-            this.activeResult.columns,
-            clamped,
-            { includeHeaders }
-          );
-          await vscode.env.clipboard.writeText(tsv);
+          const format: CopyRangeFormat =
+            msg.format === "csv" || msg.format === "json" ? msg.format : "tsv";
+          const includeHeaders =
+            format === "csv"
+              ? msg.includeHeaders !== false
+              : Boolean(msg.includeHeaders);
+          const text =
+            format === "json"
+              ? formatRangeAsJson(pageRows, this.activeResult.columns, clamped)
+              : format === "csv"
+                ? formatRangeAsCsv(
+                    pageRows,
+                    this.activeResult.columns,
+                    clamped,
+                    { includeHeaders }
+                  )
+                : formatRangeAsTsv(
+                    pageRows,
+                    this.activeResult.columns,
+                    clamped,
+                    { includeHeaders }
+                  );
+          await vscode.env.clipboard.writeText(text);
           const rowCount = clamped.maxRow - clamped.minRow + 1;
           const colCount = clamped.maxCol - clamped.minCol + 1;
+          const isFullRows = colCount === colCountTotal;
+          const jsonLabel = isFullRows
+            ? rowCount === 1
+              ? "row"
+              : `${rowCount} rows`
+            : `${rowCount}×${colCount} cells`;
           const message =
-            rowCount === 1 && colCount === 1 && !includeHeaders
-              ? "Copied cell"
-              : includeHeaders
-                ? `Copied ${rowCount}×${colCount} cells + headers as TSV`
-                : `Copied ${rowCount}×${colCount} cells as TSV`;
+            format === "json"
+              ? `Copied ${jsonLabel} as JSON`
+              : format === "csv"
+                ? includeHeaders
+                  ? `Copied ${rowCount}×${colCount} cells + headers as CSV`
+                  : `Copied ${rowCount}×${colCount} cells as CSV`
+                : rowCount === 1 && colCount === 1 && !includeHeaders
+                  ? "Copied cell"
+                  : includeHeaders
+                    ? `Copied ${rowCount}×${colCount} cells + headers as TSV`
+                    : `Copied ${rowCount}×${colCount} cells as TSV`;
           await this.webview.postMessage({ type: "copied", message });
           break;
         }

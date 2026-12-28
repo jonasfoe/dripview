@@ -1240,4 +1240,144 @@ describe("DripView webview DOM smoke tests", () => {
       await view.close();
     }
   });
+
+  it("supports Ctrl+Shift+C copy with headers, row-number context menu, and Copy as submenu", async () => {
+    const view = mountWebview();
+    try {
+      const { win, document, posted, send } = view;
+      send({
+        type: "queryResult",
+        resultId: 30,
+        columns: [
+          { name: "id", type: "INTEGER" },
+          { name: "name", type: "VARCHAR" },
+        ],
+        rows: [
+          [1, "Alice"],
+          [2, "Bob"],
+        ],
+        totalRows: 2,
+        timeMs: 1,
+        table: "users",
+      });
+
+      const gridContainer = document.getElementById("grid-container");
+      const rowNum0 = document.querySelector('td.row-num[data-row="0"]');
+      assert.ok(rowNum0, "row-num cell should render");
+
+      // Right-click on row number selects the full row and opens the row menu
+      rowNum0.dispatchEvent(
+        new win.MouseEvent("contextmenu", {
+          bubbles: true,
+          cancelable: true,
+          clientX: 20,
+          clientY: 60,
+        })
+      );
+
+      const rowMenu = document.querySelector(".context-menu");
+      assert.ok(rowMenu, "row context menu should mount");
+      const rowLabels = [...rowMenu.querySelectorAll(":scope > .dropdown-item .context-menu-label")].map(
+        (el) => el.textContent
+      );
+      assert.deepEqual(rowLabels, ["Copy row with headers", "Copy row"]);
+
+      const submenuTrigger = rowMenu.querySelector(".context-menu-submenu-trigger");
+      assert.ok(submenuTrigger, "Copy row as submenu trigger should exist");
+      assert.equal(
+        submenuTrigger.querySelector(".context-menu-label")?.textContent,
+        "Copy row as"
+      );
+      submenuTrigger.click();
+      const submenu = rowMenu.querySelector(".context-menu-submenu");
+      assert.ok(submenu?.classList.contains("open"), "submenu should open on click");
+
+      const jsonBtn = [...submenu.querySelectorAll(".dropdown-item")].find(
+        (b) => b.textContent === "JSON"
+      );
+      assert.ok(jsonBtn, "JSON submenu item should exist");
+      jsonBtn.click();
+
+      const jsonMsg = posted.findLast((m) => m.type === "copyRange");
+      assert.deepEqual(jsonMsg, {
+        type: "copyRange",
+        resultId: 30,
+        range: { minRow: 0, maxRow: 0, minCol: 0, maxCol: 1 },
+        includeHeaders: true,
+        format: "json",
+      });
+
+      // Ctrl+C copies without headers (no special case for full-row selection)
+      gridContainer.dispatchEvent(
+        new win.KeyboardEvent("keydown", {
+          key: "c",
+          ctrlKey: true,
+          bubbles: true,
+          cancelable: true,
+        })
+      );
+      const ctrlCMsg = posted.findLast((m) => m.type === "copyRange");
+      assert.equal(ctrlCMsg.includeHeaders, false);
+      assert.equal(ctrlCMsg.format, "tsv");
+
+      // Ctrl+Shift+C copies with headers
+      gridContainer.dispatchEvent(
+        new win.KeyboardEvent("keydown", {
+          key: "C",
+          ctrlKey: true,
+          shiftKey: true,
+          bubbles: true,
+          cancelable: true,
+        })
+      );
+      const ctrlShiftCMsg = posted.findLast((m) => m.type === "copyRange");
+      assert.equal(ctrlShiftCMsg.includeHeaders, true);
+      assert.equal(ctrlShiftCMsg.format, "tsv");
+
+      // Right-clicking a cell inside the multi-cell selection shows Copy selection as submenu
+      const cell00 = document.querySelector('td.cell-clickable[data-row="0"][data-col="0"]');
+      cell00.dispatchEvent(
+        new win.MouseEvent("contextmenu", {
+          bubbles: true,
+          cancelable: true,
+          clientX: 120,
+          clientY: 60,
+        })
+      );
+      const cellMenu = document.querySelector(".context-menu");
+      assert.ok(
+        cellMenu?.querySelector(".context-menu-submenu-trigger"),
+        "multi-cell menu should include Copy selection as submenu"
+      );
+
+      // Click CSV (with headers) in the multi-cell submenu
+      const csvBtn = [...cellMenu.querySelectorAll(".context-menu-submenu .dropdown-item")].find(
+        (b) => b.textContent === "CSV (with headers)"
+      );
+      assert.ok(csvBtn, "CSV (with headers) item should exist");
+      csvBtn.click();
+      const csvMsg = posted.findLast((m) => m.type === "copyRange");
+      assert.equal(csvMsg.format, "csv");
+      assert.equal(csvMsg.includeHeaders, true);
+
+      // Right-clicking an unselected single cell does not show the multi-cell submenu
+      const cell11 = document.querySelector('td.cell-clickable[data-row="1"][data-col="1"]');
+      cell11.dispatchEvent(
+        new win.MouseEvent("contextmenu", {
+          bubbles: true,
+          cancelable: true,
+          clientX: 160,
+          clientY: 90,
+        })
+      );
+      const singleCellMenu = document.querySelector(".context-menu");
+      assert.equal(
+        singleCellMenu?.querySelector(".context-menu-submenu-trigger"),
+        null,
+        "single-cell menu should stay flat without submenu"
+      );
+    } finally {
+      await view.close();
+    }
+  });
 });

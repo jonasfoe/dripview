@@ -67,6 +67,7 @@ export interface GridController {
     tableName?: string
   ): void;
   showCellContextMenu(e: MouseEvent, ri: number, ci: number): void;
+  showRowContextMenu(e: MouseEvent, ri: number): void;
 }
 
 export function createGridController(deps: {
@@ -78,6 +79,7 @@ export function createGridController(deps: {
   selection: SelectionController;
   cellPreview: CellPreviewController;
   sparklines: SparklinesController;
+  modKey: string;
   onSelectTable: (table: string) => void;
   onRunQuery: () => void;
   onApplyFilter: (filter: {
@@ -105,6 +107,7 @@ export function createGridController(deps: {
     selection,
     cellPreview,
     sparklines,
+    modKey,
     onSelectTable,
     onRunQuery,
     onApplyFilter,
@@ -640,16 +643,32 @@ export function createGridController(deps: {
         selection.isCellInSelection(ri, ci)
     );
     if (hasMultiSelection) {
-      ui.addContextMenuItem(menu, "Copy selection as TSV", () => {
-        selection.copySelectedRange(false);
-      });
       ui.addContextMenuItem(
         menu,
-        "Copy selection with headers (TSV)",
+        "Copy selection",
         () => {
-          selection.copySelectedRange(true);
-        }
+          selection.copySelectedRange(false, "tsv");
+        },
+        "Copy selected cells as TSV",
+        { shortcut: `${modKey}+C` }
       );
+      ui.addContextMenuItem(
+        menu,
+        "Copy selection with headers",
+        () => {
+          selection.copySelectedRange(true, "tsv");
+        },
+        "Copy selected cells with column headers as TSV",
+        { shortcut: `${modKey}+Shift+C` }
+      );
+      ui.addContextMenuSubmenu(menu, "Copy selection as", (sub) => {
+        ui.addContextMenuItem(sub, "JSON", () => {
+          selection.copySelectedRange(true, "json");
+        });
+        ui.addContextMenuItem(sub, "CSV (with headers)", () => {
+          selection.copySelectedRange(true, "csv");
+        });
+      });
       ui.addContextMenuSeparator(menu);
     }
 
@@ -802,6 +821,45 @@ export function createGridController(deps: {
     }
 
     onAppendUndoRedoMenu(menu);
+    ui.mountContextMenu(menu, { x: e.clientX, y: e.clientY }, true);
+  }
+
+  function showRowContextMenu(e: MouseEvent, _ri: number): void {
+    ui.closeContextMenu();
+    const range = selection.getSelectionRange();
+    const rowCount = range ? range.maxRow - range.minRow + 1 : 1;
+    const noun = rowCount === 1 ? "row" : `${rowCount} rows`;
+
+    const menu = document.createElement("div");
+    menu.className = "context-menu";
+
+    ui.addContextMenuItem(
+      menu,
+      `Copy ${noun} with headers`,
+      () => {
+        selection.copySelectedRange(true, "tsv");
+      },
+      `Copy ${noun} with column headers as TSV`,
+      { shortcut: `${modKey}+Shift+C` }
+    );
+    ui.addContextMenuItem(
+      menu,
+      `Copy ${noun}`,
+      () => {
+        selection.copySelectedRange(false, "tsv");
+      },
+      `Copy ${noun} as TSV`,
+      { shortcut: `${modKey}+C` }
+    );
+    ui.addContextMenuSubmenu(menu, `Copy ${noun} as`, (sub) => {
+      ui.addContextMenuItem(sub, "JSON", () => {
+        selection.copySelectedRange(true, "json");
+      });
+      ui.addContextMenuItem(sub, "CSV (with headers)", () => {
+        selection.copySelectedRange(true, "csv");
+      });
+    });
+
     ui.mountContextMenu(menu, { x: e.clientX, y: e.clientY }, true);
   }
 
@@ -1552,5 +1610,6 @@ export function createGridController(deps: {
     syncInspectedColumnHeader,
     showColumnContextMenu,
     showCellContextMenu,
+    showRowContextMenu,
   };
 }

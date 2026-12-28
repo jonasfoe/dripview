@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Row-number context menu, `Ctrl+Shift+C` copy with headers, and `Copy as` submenu:** Added `Ctrl+Shift+C` (`Cmd+Shift+C`) to copy the current grid selection with column headers as TSV, a dedicated row-number right-click menu (`Copy row(s) with headers`, `Copy row(s)`, and `Copy row(s) as`), and a `Copy as ▸` submenu (`JSON` object/array and `CSV (with headers)`) for both row and multi-cell selections.
 - **Embeddable Web Playground modes & `postMessage` v1 bridge:** Added `?embed=table|browser|full` and `?theme=light|dark` modes to the DuckDB-Wasm Web Playground with pre-paint styling, no auto-loaded sample or `localStorage`/`history.replaceState` side effects, and a `postMessage` v1 bridge (`dripview:openFile`, `dripview:openUrl`, `dripview:theme`, plus `dripview:ready`, `dripview:wasmReady`, `dripview:fileOpened`, and `dripview:error`).
 
 ## [0.10.0] - 2026-12-20

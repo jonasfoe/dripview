@@ -1,4 +1,8 @@
-import { computeSelectionStats, type CellRange } from "../shared/types";
+import {
+  computeSelectionStats,
+  type CellRange,
+  type CopyRangeFormat,
+} from "../shared/types";
 import type { HostBridge } from "./bridge";
 import type { UiChrome, WebviewElements } from "./dom";
 import {
@@ -15,7 +19,7 @@ export interface SelectionController {
   clearCellSelection(): void;
   applySelectionVisuals(): void;
   updateSelectionStatusBar(range: CellRange | null): void;
-  copySelectedRange(includeHeaders?: boolean): void;
+  copySelectedRange(includeHeaders?: boolean, format?: CopyRangeFormat): void;
   bindGridSelection(): void;
 }
 
@@ -26,6 +30,7 @@ export function createSelectionController(deps: {
   ui: UiChrome;
   onOpenCellPreview: (ri: number, ci: number) => void;
   onShowCellContextMenu: (e: MouseEvent, ri: number, ci: number) => void;
+  onShowRowContextMenu: (e: MouseEvent, ri: number) => void;
 }): SelectionController {
   const {
     state,
@@ -34,6 +39,7 @@ export function createSelectionController(deps: {
     ui,
     onOpenCellPreview,
     onShowCellContextMenu,
+    onShowRowContextMenu,
   } = deps;
   let touchedSelectionEls: HTMLElement[] = [];
   let ensureRowVisible: ((ri: number) => HTMLTableRowElement | null) | null =
@@ -133,19 +139,21 @@ export function createSelectionController(deps: {
       return;
     }
 
-    for (let i = 0; i < tbody.rows.length; i++) {
-      const tr = tbody.rows[i];
+    const bodyRows = tbody.rows ?? tbody.children;
+    for (let i = 0; i < bodyRows.length; i++) {
+      const tr = bodyRows[i] as HTMLTableRowElement;
       const rawRow = tr.getAttribute("data-row");
       if (rawRow === null) continue;
       const r = parseInt(rawRow, 10);
       if (r < range.minRow || r > range.maxRow) continue;
-      const rowNumTd = tr.cells[0];
+      const rowCells = tr.cells ?? tr.children;
+      const rowNumTd = rowCells[0] as HTMLElement | undefined;
       if (rowNumTd) {
         rowNumTd.classList.add("row-num-selected");
         touchedSelectionEls.push(rowNumTd);
       }
       for (let c = range.minCol; c <= range.maxCol; c++) {
-        const td = tr.cells[c + 1];
+        const td = rowCells[c + 1] as HTMLElement | undefined;
         if (!td) continue;
         td.classList.add("cell-selected");
         if (r === range.minRow) td.classList.add("cell-sel-top");
@@ -164,8 +172,9 @@ export function createSelectionController(deps: {
     }
 
     if (theadRow) {
+      const headCells = theadRow.cells ?? theadRow.children;
       for (let c = range.minCol; c <= range.maxCol; c++) {
-        const th = theadRow.cells[c + 1];
+        const th = headCells[c + 1] as HTMLElement | undefined;
         if (th) {
           th.classList.add("col-header-selected");
           touchedSelectionEls.push(th);
@@ -184,7 +193,10 @@ export function createSelectionController(deps: {
     applySelectionVisuals();
   }
 
-  function copySelectedRange(includeHeaders = false): void {
+  function copySelectedRange(
+    includeHeaders = false,
+    format: CopyRangeFormat = "tsv"
+  ): void {
     const range = getSelectionRange();
     if (!range) return;
     bridge.postMessage({
@@ -192,6 +204,7 @@ export function createSelectionController(deps: {
       resultId: getResultId(state.source) ?? undefined,
       range,
       includeHeaders,
+      format,
     });
   }
 
@@ -318,6 +331,31 @@ export function createSelectionController(deps: {
 
     tbody.addEventListener("contextmenu", (e) => {
       const me = e as MouseEvent;
+      const rowNumTd = (me.target as HTMLElement).closest(
+        "td.row-num"
+      ) as HTMLElement | null;
+      if (rowNumTd && state.columns.length > 0) {
+        me.preventDefault();
+        me.stopPropagation();
+        const ri = parseInt(rowNumTd.getAttribute("data-row") ?? "0", 10);
+        const maxCol = state.columns.length - 1;
+        const existing = getSelectionRange();
+        const isRowAlreadyFullSelected = Boolean(
+          existing &&
+            existing.minCol === 0 &&
+            existing.maxCol === maxCol &&
+            ri >= existing.minRow &&
+            ri <= existing.maxRow
+        );
+        if (!isRowAlreadyFullSelected) {
+          state.selection.anchor = { row: ri, col: 0 };
+          state.selection.focus = { row: ri, col: maxCol };
+          applySelectionVisuals();
+        }
+        onShowRowContextMenu(me, ri);
+        return;
+      }
+
       const td = (me.target as HTMLElement).closest(
         ".cell-clickable"
       ) as HTMLElement | null;
@@ -361,11 +399,11 @@ export function createSelectionController(deps: {
       return;
     }
 
-    if (mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "c") {
+    if (mod && !e.altKey && e.key.toLowerCase() === "c") {
       if (getSelectionRange()) {
         e.preventDefault();
         e.stopPropagation();
-        copySelectedRange(false);
+        copySelectedRange(e.shiftKey, "tsv");
       }
       return;
     }

@@ -85,3 +85,55 @@ export function clampCopyRange(
   );
   return { minRow, maxRow, minCol, maxCol };
 }
+
+export function formatRangeAsCsv(
+  rows: readonly unknown[][],
+  columns: readonly ColumnInfo[],
+  range: CellRange,
+  opts?: { includeHeaders?: boolean }
+): string {
+  if (rows.length === 0 || columns.length === 0) return "";
+  const clamped = clampCopyRange(range, rows.length, columns.length);
+  const includeHeaders = Boolean(opts?.includeHeaders);
+  const lines: string[] = [];
+  if (includeHeaders) {
+    const hdr: string[] = [];
+    for (let c = clamped.minCol; c <= clamped.maxCol; c++) {
+      hdr.push(csvEscCell(columns[c]?.name ?? ""));
+    }
+    lines.push(hdr.join(","));
+  }
+  for (let r = clamped.minRow; r <= clamped.maxRow; r++) {
+    const row = rows[r] ?? [];
+    const cells: string[] = [];
+    for (let c = clamped.minCol; c <= clamped.maxCol; c++) {
+      const cell = row[c];
+      cells.push(
+        csvEscCell(cell === null || cell === undefined ? "" : String(cell))
+      );
+    }
+    lines.push(cells.join(","));
+  }
+  return lines.join("\n");
+}
+
+export function formatRangeAsJson(
+  rows: readonly unknown[][],
+  columns: readonly ColumnInfo[],
+  range: CellRange
+): string {
+  if (rows.length === 0 || columns.length === 0) return "";
+  const clamped = clampCopyRange(range, rows.length, columns.length);
+  const items: Record<string, unknown>[] = [];
+  for (let r = clamped.minRow; r <= clamped.maxRow; r++) {
+    const row = rows[r] ?? [];
+    const obj: Record<string, unknown> = {};
+    for (let c = clamped.minCol; c <= clamped.maxCol; c++) {
+      const colName = columns[c]?.name ?? `col_${c}`;
+      const cell = row[c];
+      obj[colName] = cell === undefined ? null : cell;
+    }
+    items.push(obj);
+  }
+  return JSON.stringify(items.length === 1 ? items[0] : items, null, 2);
+}

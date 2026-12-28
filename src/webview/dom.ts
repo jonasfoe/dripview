@@ -206,6 +206,11 @@ export interface UiChrome {
     title?: string,
     opts?: { disabled?: boolean; shortcut?: string }
   ): void;
+  addContextMenuSubmenu(
+    menu: HTMLElement,
+    label: string,
+    buildSubmenu: (submenu: HTMLElement) => void
+  ): void;
   addContextMenuSeparator(menu: HTMLElement): void;
   mountContextMenu(
     menu: HTMLElement,
@@ -323,6 +328,15 @@ export function createUiChrome(
     els.actionsDropdown.style.display = "none";
   }
 
+  function closeChildSubmenus(menu: HTMLElement): void {
+    menu
+      .querySelectorAll(".context-menu-submenu.open")
+      .forEach((el) => el.classList.remove("open"));
+    menu
+      .querySelectorAll(".context-menu-submenu-trigger.submenu-open")
+      .forEach((el) => el.classList.remove("submenu-open"));
+  }
+
   function addContextMenuItem(
     menu: HTMLElement,
     label: string,
@@ -331,6 +345,7 @@ export function createUiChrome(
     opts?: { disabled?: boolean; shortcut?: string }
   ): void {
     const item = document.createElement("button");
+    item.type = "button";
     item.className = "dropdown-item";
     if (opts?.shortcut) {
       const labelSpan = document.createElement("span");
@@ -345,6 +360,9 @@ export function createUiChrome(
       item.textContent = label;
     }
     if (title) item.title = title;
+    item.addEventListener("mouseenter", () => {
+      closeChildSubmenus(menu);
+    });
     if (opts?.disabled) {
       item.disabled = true;
     } else {
@@ -355,6 +373,75 @@ export function createUiChrome(
       });
     }
     menu.appendChild(item);
+  }
+
+  function addContextMenuSubmenu(
+    menu: HTMLElement,
+    label: string,
+    buildSubmenu: (submenu: HTMLElement) => void
+  ): void {
+    const wrap = document.createElement("div");
+    wrap.className = "context-menu-submenu-wrap";
+
+    const trigger = document.createElement("button");
+    trigger.type = "button";
+    trigger.className = "dropdown-item context-menu-submenu-trigger";
+    trigger.setAttribute("aria-haspopup", "menu");
+
+    const labelSpan = document.createElement("span");
+    labelSpan.className = "context-menu-label";
+    labelSpan.textContent = label;
+    const arrowSpan = document.createElement("span");
+    arrowSpan.className = "context-menu-arrow";
+    arrowSpan.setAttribute("aria-hidden", "true");
+    arrowSpan.textContent = "▸";
+    trigger.appendChild(labelSpan);
+    trigger.appendChild(arrowSpan);
+
+    const submenu = document.createElement("div");
+    submenu.className = "context-menu context-menu-submenu";
+    buildSubmenu(submenu);
+
+    const openSubmenu = () => {
+      closeChildSubmenus(menu);
+      submenu.classList.add("open");
+      trigger.classList.add("submenu-open");
+      submenu.style.left = "";
+      submenu.style.right = "";
+      submenu.style.top = "";
+      const triggerRect = trigger.getBoundingClientRect();
+      const subRect = submenu.getBoundingClientRect();
+      const fitsRight =
+        triggerRect.right + subRect.width + 8 <= window.innerWidth;
+      if (fitsRight) {
+        submenu.style.left = "100%";
+        submenu.style.right = "auto";
+      } else {
+        submenu.style.left = "auto";
+        submenu.style.right = "100%";
+      }
+      const overflowBottom =
+        triggerRect.top + subRect.height + 8 - window.innerHeight;
+      if (overflowBottom > 0) {
+        submenu.style.top = `${Math.max(-triggerRect.top + 4, -overflowBottom)}px`;
+      } else {
+        submenu.style.top = "-4px";
+      }
+    };
+
+    wrap.addEventListener("mouseenter", openSubmenu);
+    trigger.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      if (submenu.classList.contains("open")) {
+        closeChildSubmenus(menu);
+      } else {
+        openSubmenu();
+      }
+    });
+
+    wrap.appendChild(trigger);
+    wrap.appendChild(submenu);
+    menu.appendChild(wrap);
   }
 
   function addContextMenuSeparator(menu: HTMLElement): void {
@@ -428,6 +515,7 @@ export function createUiChrome(
     closeContextMenu,
     closeTransientPopovers,
     addContextMenuItem,
+    addContextMenuSubmenu,
     addContextMenuSeparator,
     mountContextMenu,
   };

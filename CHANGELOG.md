@@ -11,6 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Grid copy & column selection UX:** Added `Ctrl+Shift+C` (`Cmd+Shift+C`) to copy the current grid selection with column headers as TSV, `Ctrl+Space` / `Shift+Space` and `Alt+Click` (`Shift+Alt+Click`) on column headers to select full columns/rows without sorting, a dedicated row-number right-click menu (`Copy row(s) with headers`, `Copy row(s)`, `Copy row(s) as`), and `Copy as ▸` / `Copy ▸` submenus (`JSON`, `CSV`, and column values/headers) on row, multi-cell, and column-header menus.
 - **Embeddable Web Playground modes & `postMessage` v1 bridge:** Added `?embed=table|browser|full` and `?theme=light|dark` modes to the DuckDB-Wasm Web Playground with pre-paint styling, no auto-loaded sample or `localStorage`/`history.replaceState` side effects, and a `postMessage` v1 bridge (`dripview:openFile`, `dripview:openUrl`, `dripview:theme`, plus `dripview:ready`, `dripview:wasmReady`, `dripview:fileOpened`, and `dripview:error`).
 
+### Changed
+- **DuckDB-driven charts & interactive SVG polish:** Reworked Chart view to aggregate, bin, and sample full filtered datasets directly in DuckDB across Desktop, Web, and the Playground (removing the 2,000-row client-side limit for Bar/Horizontal Bar/Line/Histogram and adding reservoir sampling for large Scatter plots), with `Color` series grouping (top 6 + `Other`), date interval bucketing, nice rounded axis ticks, interactive hover tooltips and line crosshairs, **Edit in SQL**, and **Save SVG**. The **Chart** button is now disabled with a tooltip on direct native database connections.
+
 ## [0.10.0] - 2026-12-20
 
 ### Added

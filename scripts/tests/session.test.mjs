@@ -339,8 +339,7 @@ describe("DripViewSession host behavior and single-source-of-truth", () => {
       await dispatch({ type: "runQuery", sql: "SELECT 42 AS ok" });
       assert.equal(postedMessages[postedMessages.length - 1].rows[0][0], 42);
 
-      // Batch 5: host getChartData (>100 rows) + untruncated Snapshot/Compare + paginated diff
-      assert.ok(CHART_MAX_ROWS >= 2000);
+      // Batch 5: host DuckDB-driven getChartQuery + untruncated Snapshot/Compare + paginated diff
       await dispatch({
         type: "runQuery",
         sql: "SELECT i AS id, (i * 2) AS val FROM range(1, 251) t(i)",
@@ -348,14 +347,18 @@ describe("DripViewSession host behavior and single-source-of-truth", () => {
       const chartQueryMsg = postedMessages[postedMessages.length - 1];
       assert.equal(chartQueryMsg.rows.length, 100);
       await dispatch({
-        type: "getChartData",
+        type: "getChartQuery",
         resultId: chartQueryMsg.resultId,
+        requestKey: "rk-hist-1",
+        request: { chartType: "histogram", xCol: "val", agg: "none", bins: 10 },
       });
-      const chartDataMsg = postedMessages[postedMessages.length - 1];
-      assert.equal(chartDataMsg.type, "chartData");
-      assert.equal(chartDataMsg.rows.length, 250);
-      assert.equal(chartDataMsg.totalRows, 250);
-      assert.equal(chartDataMsg.truncated, false);
+      const chartResMsg = postedMessages[postedMessages.length - 1];
+      assert.equal(chartResMsg.type, "chartResult");
+      assert.equal(chartResMsg.requestKey, "rk-hist-1");
+      assert.equal(chartResMsg.error, undefined);
+      assert.equal(chartResMsg.result.payload.kind, "histogram");
+      assert.equal(chartResMsg.result.payload.nonNullCount, 250);
+      assert.equal(chartResMsg.result.payload.bins.length, 10);
       await dispatch({
         type: "getQueryPage",
         resultId: chartQueryMsg.resultId,
@@ -416,13 +419,18 @@ describe("DripViewSession host behavior and single-source-of-truth", () => {
       assert.equal(browseCountMsg?.rowCount, 250);
       assert.equal(browseCountMsg?.rowCountEstimated, false);
       await dispatch({
-        type: "getChartData",
+        type: "getChartQuery",
         resultId: tableBrowseMsg.resultId,
+        requestKey: "rk-line-1",
+        request: { chartType: "line", xCol: "id", yCol: "metric", agg: "avg" },
       });
       const tableChartMsg = postedMessages[postedMessages.length - 1];
-      assert.equal(tableChartMsg.type, "chartData");
-      assert.equal(tableChartMsg.rows.length, 250);
-      assert.equal(tableChartMsg.truncated, false);
+      assert.equal(tableChartMsg.type, "chartResult");
+      assert.equal(tableChartMsg.requestKey, "rk-line-1");
+      assert.equal(tableChartMsg.error, undefined);
+      assert.equal(tableChartMsg.result.payload.kind, "line");
+      assert.equal(tableChartMsg.result.payload.xScale, "numeric");
+      assert.equal(tableChartMsg.result.payload.series[0].points.length, 250);
 
       const sharedPrefix = "M".repeat(MAX_GRID_CELL_CHARS + 20);
       await dispatch({
@@ -1259,11 +1267,20 @@ describe("DripViewSession host behavior and single-source-of-truth", () => {
         ["id,tag,score", "5,gamma,50", "4,alpha,40", "2,50%_beta,20"]
       );
 
-      // Chart data reflects filtered dataset
-      await dispatch({ type: "getChartData", resultId: page0.resultId });
+      // Chart query reflects filtered dataset
+      await dispatch({
+        type: "getChartQuery",
+        resultId: page0.resultId,
+        requestKey: "rk-filtered-bar",
+        request: { chartType: "bar", xCol: "tag", yCol: "score", agg: "sum", sort: "value_desc" },
+      });
       const chartMsg = postedMessages[postedMessages.length - 1];
-      assert.equal(chartMsg.type, "chartData");
-      assert.equal(chartMsg.totalRows, 3);
+      assert.equal(chartMsg.type, "chartResult");
+      assert.equal(chartMsg.error, undefined);
+      assert.equal(chartMsg.result.payload.kind, "category");
+      assert.equal(chartMsg.result.payload.totalCategories, 3);
+      assert.deepEqual(chartMsg.result.payload.categories, ["gamma", "alpha", "50%_beta"]);
+      assert.deepEqual(chartMsg.result.payload.series[0].values, [50, 40, 20]);
 
       // Refresh preserves table filters
       const beforeRefresh = postedMessages.length;
@@ -2432,6 +2449,153 @@ describe("DripViewSession host behavior and single-source-of-truth", () => {
       );
     } finally {
       session.dispose();
+    }
+  });
+
+  it("runs DuckDB-driven charts (grouped bar, date line, scatter sampling, non-wrappable guard) and blocks native mode", async () => {
+    const { RemoteDbProvider, ai } = env.exports;
+    const { DripViewSession } = ai;
+    const mockContext = createMockContext(env.mockVscode);
+    const { webview, postedMessages, dispatch } = createMockWebview();
+    const session = new DripViewSession(mockContext, webview, tracksUri);
+
+    try {
+      await session.initialize();
+
+      // Grouped bar with >6 groups folds extras into "Other"
+      await dispatch({
+        type: "runQuery",
+        sql: `SELECT 'c' || (i % 3) AS cat, 'g' || (i % 8) AS grp, i::DOUBLE AS val FROM range(1, 201) t(i)`,
+      });
+      const grpQr = postedMessages.filter((m) => m.type === "queryResult").at(-1);
+      await dispatch({
+        type: "getChartQuery",
+        resultId: grpQr.resultId,
+        requestKey: "rk-grp",
+        request: {
+          chartType: "hbar",
+          xCol: "cat",
+          yCol: "val",
+          agg: "sum",
+          groupCol: "grp",
+          sort: "value_desc",
+        },
+      });
+      const grpMsg = postedMessages.at(-1);
+      assert.equal(grpMsg.type, "chartResult");
+      assert.equal(grpMsg.error, undefined);
+      assert.equal(grpMsg.result.payload.kind, "category");
+      assert.equal(grpMsg.result.payload.horizontal, true);
+      assert.equal(grpMsg.result.payload.series.length, 7);
+      assert.equal(grpMsg.result.payload.series.at(-1).name, "Other");
+
+      // Date line chart with auto granularity
+      await dispatch({
+        type: "runQuery",
+        sql: `SELECT (DATE '2026-01-01' + CAST(i AS INTEGER)) AS dt, (i * 1.5) AS val FROM range(0, 10) t(i)`,
+      });
+      const dateQr = postedMessages.filter((m) => m.type === "queryResult").at(-1);
+      await dispatch({
+        type: "getChartQuery",
+        resultId: dateQr.resultId,
+        requestKey: "rk-date",
+        request: {
+          chartType: "line",
+          xCol: "dt",
+          yCol: "val",
+          agg: "sum",
+          dateGranularity: "auto",
+        },
+      });
+      const dateMsg = postedMessages.at(-1);
+      assert.equal(dateMsg.type, "chartResult");
+      assert.equal(dateMsg.error, undefined);
+      assert.equal(dateMsg.result.payload.kind, "line");
+      assert.equal(dateMsg.result.payload.xScale, "date");
+      assert.equal(dateMsg.result.payload.dateGranularity, "day");
+      assert.equal(dateMsg.result.payload.series[0].points.length, 10);
+
+      // Scatter sampling >2000 rows
+      await dispatch({
+        type: "runQuery",
+        sql: `SELECT i::DOUBLE AS x, (i * 2)::DOUBLE AS y FROM range(1, 2501) t(i)`,
+      });
+      const scQr = postedMessages.filter((m) => m.type === "queryResult").at(-1);
+      await dispatch({
+        type: "getChartQuery",
+        resultId: scQr.resultId,
+        requestKey: "rk-sc",
+        request: { chartType: "scatter", xCol: "x", yCol: "y", agg: "none" },
+      });
+      const scMsg = postedMessages.at(-1);
+      assert.equal(scMsg.type, "chartResult");
+      assert.equal(scMsg.error, undefined);
+      assert.equal(scMsg.result.payload.kind, "scatter");
+      assert.equal(scMsg.result.payload.totalPairs, 2500);
+      assert.equal(scMsg.result.payload.sampled, true);
+      assert.equal(scMsg.result.payload.series[0].points.length, 2000);
+      assert.match(scMsg.result.note, /Sampled 2,000 of 2,500/);
+
+      // Non-wrappable statement returns a clean chart error
+      await dispatch({ type: "runQuery", sql: "SHOW TABLES" });
+      const showQr = postedMessages.filter((m) => m.type === "queryResult").at(-1);
+      await dispatch({
+        type: "getChartQuery",
+        resultId: showQr.resultId,
+        requestKey: "rk-show",
+        request: { chartType: "bar", xCol: showQr.columns[0].name, agg: "count" },
+      });
+      const showMsg = postedMessages.at(-1);
+      assert.equal(showMsg.type, "chartResult");
+      assert.match(showMsg.error, /Charts require a table or SELECT query/);
+    } finally {
+      session.dispose();
+    }
+
+    // Native engine mode rejects getChartQuery cleanly
+    const mockCtx2 = createMockContext(env.mockVscode);
+    const wv2 = createMockWebview();
+    const nativeProvider = new RemoteDbProvider(
+      "dripdb://conn-1/mydb",
+      { id: "conn-1", uri: "dripdb://conn-1/mydb", name: "mydb", detail: "MySQL", format: "mysql" },
+      {
+        version: 1,
+        async getSchema() {
+          return {
+            tables: [{ name: "items", columns: [{ name: "id", type: "INT" }], rowCount: 1 }],
+          };
+        },
+        async getTableData() {
+          return { columns: [{ name: "id", type: "INT" }], rows: [[1]], totalRows: 1, timeMs: 1 };
+        },
+        async runReadOnlyQuery() {
+          return { columns: [{ name: "id", type: "INT" }], rows: [[1]], timeMs: 1 };
+        },
+      }
+    );
+    const nativeSession = new DripViewSession(
+      mockCtx2,
+      wv2.webview,
+      env.mockVscode.Uri.parse("dripdb://conn-1/mydb"),
+      { provider: nativeProvider }
+    );
+    try {
+      await nativeSession.initialize();
+      await wv2.dispatch({ type: "ready" });
+      await wv2.dispatch({ type: "selectTable", table: "items", page: 0, pageSize: 10 });
+      const qr = wv2.postedMessages.filter((m) => m.type === "queryResult").at(-1);
+      assert.ok(qr);
+      await wv2.dispatch({
+        type: "getChartQuery",
+        resultId: qr.resultId,
+        requestKey: "rk-native",
+        request: { chartType: "bar", xCol: "id", agg: "count" },
+      });
+      const errMsg = wv2.postedMessages.at(-1);
+      assert.equal(errMsg.type, "chartResult");
+      assert.equal(errMsg.error, "Charts require the DuckDB engine.");
+    } finally {
+      nativeSession.dispose();
     }
   });
 });

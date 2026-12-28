@@ -2922,4 +2922,101 @@ describe("DripView pure unit tests", () => {
     assert.equal(decodeImageDataUrl("data:text/plain;base64,SGVsbG8="), null);
     assert.equal(decodeImageDataUrl("data:image/png;base64,!!!"), null);
   });
+
+  it("computes nice chart scales, readable tick/tooltip formatting, and rejects non-wrappable chart SQL", async () => {
+    const {
+      computeNiceScale,
+      formatAxisNumber,
+      formatTooltipNumber,
+      formatDateTick,
+      serializeChartRequestKey,
+      runDuckDbChartQuery,
+    } = env.exports;
+
+    const posScale = computeNiceScale(0, 87, 5, true);
+    assert.equal(posScale.min, 0);
+    assert.ok(posScale.max >= 87);
+    assert.ok(posScale.ticks.length >= 3);
+    assert.ok(posScale.step === 20 || posScale.step === 25);
+
+    const flatZero = computeNiceScale(0, 0, 5, true);
+    assert.equal(flatZero.min, 0);
+    assert.equal(flatZero.max, 1);
+
+    const negPos = computeNiceScale(-12, 34, 5, true);
+    assert.ok(negPos.min <= -12 && negPos.max >= 34);
+    assert.ok(negPos.ticks.includes(0));
+
+    assert.equal(formatAxisNumber(0), "0");
+    assert.equal(formatAxisNumber(1500), "1.5K");
+    assert.equal(formatAxisNumber(2_500_000), "2.5M");
+    assert.equal(formatAxisNumber(0.0042), "0.0042");
+    assert.equal(formatTooltipNumber(12345), "12,345");
+    assert.equal(formatTooltipNumber(0.00425), "0.00425");
+    assert.equal(formatDateTick(Date.UTC(2026, 4, 12), 10 * 86_400_000, "month"), "2026-05");
+    assert.equal(formatDateTick(Date.UTC(2026, 4, 12), 10 * 86_400_000, "day"), "2026-05-12");
+
+    const k1 = serializeChartRequestKey("1|sales|id|ASC", {
+      chartType: "bar",
+      xCol: "region",
+      yCol: "rev",
+      agg: "sum",
+      sort: "value_desc",
+    });
+    const k2 = serializeChartRequestKey("1|sales|id|ASC", {
+      chartType: "hbar",
+      xCol: "region",
+      yCol: "rev",
+      agg: "sum",
+      sort: "value_desc",
+    });
+    assert.notEqual(k1, k2);
+
+    await assert.rejects(
+      () =>
+        runDuckDbChartQuery({
+          runner: async () => ({ columns: [], rows: [] }),
+          source: { kind: "query", baseSql: "PRAGMA table_info('t')" },
+          columns: [{ name: "a", type: "INTEGER" }],
+          request: { chartType: "bar", xCol: "a", agg: "count" },
+        }),
+      /Charts require a table or SELECT query/
+    );
+
+    await assert.rejects(
+      () =>
+        runDuckDbChartQuery({
+          runner: async () => ({ columns: [], rows: [] }),
+          source: { kind: "table", table: "t" },
+          columns: [{ name: "label", type: "VARCHAR" }],
+          request: { chartType: "histogram", xCol: "label", agg: "none" },
+        }),
+      /Histogram requires a numeric or date\/timestamp column/
+    );
+
+    // Integer histogram caps bin count to integer span when span < requested bins
+    let seenHistSql = "";
+    const histRes = await runDuckDbChartQuery({
+      runner: async (sql) => {
+        if (sql.includes("FILTER")) {
+          return { columns: [], rows: [[6, 6, 1, 3]] };
+        }
+        seenHistSql = sql;
+        return {
+          columns: [],
+          rows: [
+            [0, 2],
+            [1, 1],
+            [2, 3],
+          ],
+        };
+      },
+      source: { kind: "table", table: "t" },
+      columns: [{ name: "rating", type: "INTEGER" }],
+      request: { chartType: "histogram", xCol: "rating", agg: "none", bins: 20 },
+    });
+    assert.equal(histRes.payload.kind, "histogram");
+    assert.equal(histRes.payload.bins.length, 3);
+    assert.match(seenHistSql, /LEAST\(2,/);
+  });
 });

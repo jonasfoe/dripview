@@ -222,7 +222,8 @@ describe("DripView webview DOM smoke tests", () => {
         "none"
       );
 
-      // 5. Table <-> Chart view switching (all rows loaded -> renders SVG immediately)
+      // 5. Table <-> Chart view switching (dispatches getChartQuery and renders SVG on chartResult)
+      const beforeChartClick = posted.length;
       document.getElementById("chart-view-btn").click();
       assert.equal(document.getElementById("chart-panel").style.display, "flex");
       assert.equal(document.getElementById("grid-wrapper").style.display, "none");
@@ -230,9 +231,32 @@ describe("DripView webview DOM smoke tests", () => {
         document.getElementById("chart-view-btn").classList.contains("active"),
         true
       );
+      const chartReq = posted
+        .slice(beforeChartClick)
+        .find((m) => m.type === "getChartQuery");
+      assert.ok(chartReq, "expected getChartQuery message when opening chart view");
+      send({
+        type: "chartResult",
+        resultId: chartReq.resultId,
+        requestKey: chartReq.requestKey,
+        result: {
+          request: chartReq.request,
+          xLabel: "name",
+          yLabel: "SUM(id)",
+          payload: {
+            kind: "category",
+            horizontal: false,
+            categories: ["alpha", "beta"],
+            series: [{ name: "SUM(id)", values: [1, 2] }],
+            totalCategories: 2,
+            omittedCategories: 0,
+          },
+          sql: 'SELECT "name", SUM("id") FROM "orders" GROUP BY 1',
+        },
+      });
       assert.ok(
         document.querySelector("#chart-canvas svg"),
-        "expected inline SVG chart when all rows are already loaded"
+        "expected inline SVG chart after chartResult arrives"
       );
 
       document.getElementById("table-view-btn").click();
@@ -1521,6 +1545,255 @@ describe("DripView webview DOM smoke tests", () => {
         includeHeaders: true,
         format: "json",
       });
+    } finally {
+      await view.close();
+    }
+  });
+
+  it("disables Chart button in native engine mode, switches chart types/controls, renders all payloads, Edit in SQL, and Save SVG", async () => {
+    const view = await mountWebview();
+    try {
+      const { win, document, posted, send } = view;
+      send({
+        type: "queryResult",
+        resultId: 40,
+        columns: [
+          { name: "region", type: "VARCHAR" },
+          { name: "rev", type: "DOUBLE" },
+          { name: "qty", type: "INTEGER" },
+        ],
+        rows: [["North", 100, 5]],
+        totalRows: 1,
+        timeMs: 1,
+        table: "sales",
+      });
+
+      const chartBtn = document.getElementById("chart-view-btn");
+      assert.equal(chartBtn.disabled, false);
+
+      // Open Chart view and verify category bar, Edit in SQL, Save SVG
+      chartBtn.click();
+      let req = posted.findLast((m) => m.type === "getChartQuery");
+      assert.ok(req);
+      send({
+        type: "chartResult",
+        resultId: 40,
+        requestKey: req.requestKey,
+        result: {
+          request: req.request,
+          xLabel: "region",
+          yLabel: "SUM(rev)",
+          payload: {
+            kind: "category",
+            horizontal: false,
+            categories: ["North", "South"],
+            series: [
+              { name: "A", values: [100, 80] },
+              { name: "B", values: [40, 60] },
+            ],
+            totalCategories: 2,
+            omittedCategories: 0,
+          },
+          sql: 'SELECT "region", SUM("rev") FROM "sales" GROUP BY 1',
+          note: "Top 2",
+        },
+      });
+      assert.ok(document.querySelector("#chart-canvas svg"));
+      assert.ok(document.querySelector(".chart-legend"));
+      assert.equal(document.querySelector(".chart-footer")?.textContent, "Top 2");
+
+      // Save SVG posts saveImage with base64 SVG data URL
+      document.getElementById("chart-export-svg-btn").click();
+      const saveMsg = posted.findLast((m) => m.type === "saveImage");
+      assert.ok(saveMsg);
+      assert.match(saveMsg.fileName, /\.svg$/);
+      assert.match(saveMsg.dataUrl, /^data:image\/svg\+xml;base64,/);
+
+      // Switch to Histogram while X="region" (VARCHAR) -> preserves X and offers quick-fix
+      const typeSel = document.getElementById("chart-type");
+      const xSel = document.getElementById("chart-x-col");
+      const beforeHistQueries = posted.filter((m) => m.type === "getChartQuery").length;
+      typeSel.value = "histogram";
+      typeSel.dispatchEvent(new win.Event("change", { bubbles: true }));
+      assert.equal(xSel.value, "region");
+      assert.equal(document.getElementById("chart-y-group").style.display, "none");
+      assert.equal(document.getElementById("chart-bins-group").style.display, "");
+      assert.equal(
+        posted.filter((m) => m.type === "getChartQuery").length,
+        beforeHistQueries,
+        "should not fire a failing DuckDB query for incompatible histogram X"
+      );
+      const histFixBtns = [...document.querySelectorAll(".chart-empty-actions button")];
+      const useRevBtn = histFixBtns.find((b) => b.textContent === "Use rev");
+      assert.ok(useRevBtn, "expected 'Use rev' quick-fix button for Histogram");
+      assert.ok(
+        histFixBtns.some((b) => b.textContent === "Bar (Count)"),
+        "expected 'Bar (Count)' quick-fix button for Histogram"
+      );
+
+      // Clicking "Use rev" applies the suggested column and queries DuckDB
+      useRevBtn.click();
+      assert.equal(xSel.value, "rev");
+      req = posted.findLast((m) => m.type === "getChartQuery");
+      assert.equal(req.request.chartType, "histogram");
+      assert.equal(req.request.xCol, "rev");
+      send({
+        type: "chartResult",
+        resultId: 40,
+        requestKey: req.requestKey,
+        result: {
+          request: req.request,
+          xLabel: "rev",
+          yLabel: "Count",
+          payload: {
+            kind: "histogram",
+            axisKind: "numeric",
+            bins: [{ low: 0, high: 100, count: 10, lowLabel: "0", highLabel: "100" }],
+            nonNullCount: 10,
+            nullCount: 0,
+            minLabel: "0",
+            maxLabel: "100",
+          },
+          sql: "SELECT 1",
+        },
+      });
+      assert.ok(document.querySelector("#chart-canvas svg rect.chart-mark"));
+
+      // Switch X back to "region", then switch to Scatter -> preserves X and offers quick-fix on empty result
+      xSel.value = "region";
+      xSel.dispatchEvent(new win.Event("change", { bubbles: true }));
+      typeSel.value = "scatter";
+      typeSel.dispatchEvent(new win.Event("change", { bubbles: true }));
+      assert.equal(xSel.value, "region");
+      assert.equal(document.getElementById("chart-y-group").style.display, "");
+      assert.equal(document.getElementById("chart-bins-group").style.display, "none");
+      assert.equal(document.getElementById("chart-agg-group").style.display, "none");
+      req = posted.findLast((m) => m.type === "getChartQuery");
+      assert.equal(req.request.chartType, "scatter");
+      assert.equal(req.request.xCol, "region");
+      send({
+        type: "chartResult",
+        resultId: 40,
+        requestKey: req.requestKey,
+        result: {
+          request: req.request,
+          xLabel: "region",
+          yLabel: "rev",
+          payload: {
+            kind: "scatter",
+            series: [],
+            totalPairs: 0,
+            sampled: false,
+          },
+          sql: "SELECT region, rev FROM sales",
+          note: 'No numeric (X, Y) pairs in "region" & "rev"',
+        },
+      });
+      const scatterFixBtn = [
+        ...document.querySelectorAll(".chart-empty-actions button"),
+      ].find((b) => b.textContent === "Use qty for X");
+      assert.ok(scatterFixBtn, "expected 'Use qty for X' quick-fix button for Scatter");
+      scatterFixBtn.click();
+      assert.equal(xSel.value, "qty");
+      req = posted.findLast((m) => m.type === "getChartQuery");
+      assert.equal(req.request.xCol, "qty");
+      send({
+        type: "chartResult",
+        resultId: 40,
+        requestKey: req.requestKey,
+        result: {
+          request: req.request,
+          xLabel: "qty",
+          yLabel: "rev",
+          payload: {
+            kind: "scatter",
+            series: [{ name: "rev", points: [{ x: 1, y: 2 }, { x: 3, y: 4 }] }],
+            totalPairs: 2,
+            sampled: false,
+          },
+          sql: "SELECT qty, rev FROM sales",
+        },
+      });
+      assert.ok(document.querySelector("#chart-canvas svg circle"));
+
+      // Switch to Line -> shows Agg
+      typeSel.value = "line";
+      typeSel.dispatchEvent(new win.Event("change", { bubbles: true }));
+      assert.equal(document.getElementById("chart-agg-group").style.display, "");
+      req = posted.findLast((m) => m.type === "getChartQuery");
+      assert.equal(req.request.chartType, "line");
+      send({
+        type: "chartResult",
+        resultId: 40,
+        requestKey: req.requestKey,
+        result: {
+          request: req.request,
+          xLabel: "rev",
+          yLabel: "AVG(qty)",
+          payload: {
+            kind: "line",
+            xScale: "numeric",
+            series: [{ name: "AVG(qty)", points: [{ x: 1, xLabel: "1", y: 2 }, { x: 2, xLabel: "2", y: 5 }] }],
+            truncatedPoints: false,
+          },
+          sql: "SELECT rev, AVG(qty) FROM sales GROUP BY 1",
+        },
+      });
+      assert.ok(document.querySelector("#chart-canvas svg polyline"));
+
+      // Edit in SQL switches back to Table view and runs the chart SQL
+      document.getElementById("chart-edit-sql-btn").click();
+      assert.equal(document.getElementById("grid-wrapper").style.display, "flex");
+      const runMsg = posted.findLast((m) => m.type === "runQuery");
+      assert.equal(runMsg?.sql, "SELECT rev, AVG(qty) FROM sales GROUP BY 1");
+
+      // Native engine mode disables Chart button and bounces back to Table if currently on Chart
+      chartBtn.click();
+      assert.equal(document.getElementById("chart-panel").style.display, "flex");
+      send({
+        type: "engineState",
+        engineKind: "native",
+        sqlDialect: "mysql",
+        isRemote: true,
+        remoteDialect: "mysql",
+        canSwitchEngine: true,
+        switchTarget: "duckdb",
+      });
+      assert.equal(chartBtn.disabled, true);
+      assert.match(chartBtn.title, /DuckDB/);
+      assert.equal(document.getElementById("grid-wrapper").style.display, "flex");
+      assert.equal(document.getElementById("chart-panel").style.display, "none");
+
+      // Clicking disabled button / trying to enter chart stays on table
+      chartBtn.click();
+      assert.equal(document.getElementById("chart-panel").style.display, "none");
+    } finally {
+      await view.close();
+    }
+  });
+
+  it("skips ID-like columns when choosing default chart X and Y axes", async () => {
+    const view = await mountWebview();
+    try {
+      const { document, posted, send } = view;
+      send({
+        type: "queryResult",
+        resultId: 55,
+        columns: [
+          { name: "order_id", type: "INTEGER" },
+          { name: "customer_id", type: "VARCHAR" },
+          { name: "region", type: "VARCHAR" },
+          { name: "revenue", type: "DOUBLE" },
+        ],
+        rows: [[1, "c1", "EMEA", 250.5]],
+        totalRows: 1,
+        timeMs: 1,
+        table: "orders",
+      });
+      document.getElementById("chart-view-btn").click();
+      const req = posted.findLast((m) => m.type === "getChartQuery");
+      assert.equal(req?.request.xCol, "region");
+      assert.equal(req?.request.yCol, "revenue");
     } finally {
       await view.close();
     }

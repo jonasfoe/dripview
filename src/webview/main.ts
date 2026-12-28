@@ -457,7 +457,19 @@ sidebar = createSidebarController({
     grid.showColumnContextMenu(pos, colName, colIdx, tableName),
 });
 
-const charts = createChartsController({ state, els, bridge });
+const charts = createChartsController({
+  state,
+  els,
+  bridge,
+  onOpenChartSql: (sql) => {
+    switchView("table");
+    editor.setValue(sql);
+    state.editorDirty = true;
+    updateResetButtonVisibility();
+    editor.focus();
+    runQuery();
+  },
+});
 
 const diff = createDiffController({
   state,
@@ -712,8 +724,9 @@ function renderResult(result: QueryResultMsg): void {
 
   ui.setViewControlsVisible(state.columns.length > 0);
   els.diffViewBtn.style.display = state.diff.hasDiff ? "" : "none";
+  syncChartAvailability();
 
-  if (state.activeView === "chart") {
+  if (state.activeView === "chart" && state.engineState.engineKind !== "native") {
     els.gridWrapper.style.display = "none";
     els.chartPanel.style.display = "flex";
     els.diffPanel.style.display = "none";
@@ -753,7 +766,25 @@ function renderResult(result: QueryResultMsg): void {
   }
 }
 
+function syncChartAvailability(): void {
+  const isNative = state.engineState.engineKind === "native";
+  els.chartViewBtn.disabled = isNative;
+  if (isNative) {
+    els.chartViewBtn.title = state.engineState.canSwitchEngine
+      ? "Charts require the DuckDB engine — switch to DuckDB in the toolbar to enable charts"
+      : "Charts require the DuckDB engine (unavailable on direct native database connections)";
+    if (state.activeView === "chart") {
+      switchView("table");
+    }
+  } else {
+    els.chartViewBtn.title = "Chart view";
+  }
+}
+
 function switchView(view: "table" | "chart" | "diff"): void {
+  if (view === "chart" && state.engineState.engineKind === "native") {
+    return;
+  }
   if (
     view === "table" &&
     state.source.kind === "empty" &&
@@ -997,6 +1028,7 @@ bridge.onMessage((msg: WebviewIncomingMessage) => {
         fallbackReason: msg.fallbackReason,
       };
       renderEngineModeButton();
+      syncChartAvailability();
       syncEmptyState();
       if (state.schemaTables.length > 0) {
         editor.updateSchema(state.schemaTables, state.engineState.sqlDialect);
@@ -1047,8 +1079,8 @@ bridge.onMessage((msg: WebviewIncomingMessage) => {
     case "tableCountUpdated":
       grid.handleTableCountUpdated(msg);
       break;
-    case "chartData":
-      charts.handleChartData(msg);
+    case "chartResult":
+      charts.handleChartResult(msg);
       break;
     case "columnSummary":
       inspector.handleColumnSummary(msg);
@@ -1395,4 +1427,5 @@ document.addEventListener("click", () => {
   els.actionsDropdown.style.display = "none";
 });
 
+syncChartAvailability();
 bridge.postMessage({ type: "ready" });

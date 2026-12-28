@@ -30,7 +30,6 @@ import {
   formatRangeAsJson,
 } from "../shared/exportFormat";
 import {
-  CHART_MAX_ROWS,
   DEFAULT_VIEWER_SETTINGS,
   MAX_QUERY_ROWS,
   PAGE_SIZE,
@@ -45,9 +44,11 @@ import {
   formatRangeAsTsv,
   imageMimeToExt,
   normalizePageSize,
+  runDuckDbChartQuery,
   sortRowsByColumn,
   truncatePageRows,
-  type ChartDataMsg,
+  type ChartQueryRequest,
+  type ChartResultMsg,
   type ColumnFilter,
   type ColumnInfo,
   type CopyRangeFormat,
@@ -222,6 +223,7 @@ export class WebSessionController {
   private nextResultId = 1;
   private navGen = 0;
   private sparklineGen = 0;
+  private chartGen = 0;
   private isRemotePrimary = false;
   private readonly remoteAttachedAliases = new Set<string>();
   private activeResult: ActiveResultState | null = null;
@@ -261,6 +263,7 @@ export class WebSessionController {
     }
     this.cachedSchema = null;
     this.sparklineGen++;
+    this.chartGen++;
     this.isRemotePrimary = Boolean(payload.remoteUrl);
     this.remoteAttachedAliases.clear();
     this.activeResult = null;
@@ -514,8 +517,12 @@ export class WebSessionController {
         case "countTableRows":
           await this.handleCountTableRows(msg.table, msg.resultId);
           break;
-        case "getChartData":
-          this.handleGetChartData();
+        case "getChartQuery":
+          await this.handleGetChartQuery(
+            msg.resultId,
+            msg.requestKey,
+            msg.request
+          );
           break;
         case "takeSnapshot":
           this.handleTakeSnapshot();
@@ -646,6 +653,7 @@ export class WebSessionController {
       sortDir,
       filters: cleanFilters,
     };
+    this.chartGen++;
     this.activeResult = {
       resultId,
       source,
@@ -707,6 +715,7 @@ export class WebSessionController {
     };
 
     const pageSize = this.currentPageSize;
+    this.chartGen++;
     this.activeResult = {
       resultId,
       source,
@@ -802,6 +811,7 @@ export class WebSessionController {
       ? filterRowsByColumnFilters(active.rows, active.columns, filters)
       : active.rows;
     const resultId = this.nextResultId++;
+    this.chartGen++;
     this.activeResult = {
       ...active,
       resultId,
@@ -1033,19 +1043,49 @@ export class WebSessionController {
     });
   }
 
-  private handleGetChartData(): void {
+  private async handleGetChartQuery(
+    resultId: number | undefined,
+    requestKey: string,
+    request: ChartQueryRequest
+  ): Promise<void> {
     const active = this.activeResult;
     if (!active) return;
-    const limit = Math.min(active.rows.length, CHART_MAX_ROWS);
-    const msg: ChartDataMsg = {
-      type: "chartData",
-      resultId: active.resultId,
-      columns: active.columns,
-      rows: active.rows.slice(0, limit),
-      totalRows: active.rows.length,
-      truncated: active.rows.length > CHART_MAX_ROWS || Boolean(active.truncated),
-    };
-    this.postToUi(msg);
+    if (resultId !== undefined && active.resultId !== resultId) return;
+    const targetResultId = active.resultId;
+    const myChartGen = ++this.chartGen;
+    const isStale = () =>
+      this.disposed ||
+      this.chartGen !== myChartGen ||
+      this.activeResult?.resultId !== targetResultId;
+    try {
+      const provider = await this.ensureProvider();
+      if (isStale()) return;
+      const result = await runDuckDbChartQuery({
+        runner: (sql, maxRows) => provider.runQuery(sql, maxRows),
+        source: active.source,
+        columns: active.columns,
+        schemaTables: this.cachedSchema?.tables,
+        request,
+        isStale,
+      });
+      if (isStale()) return;
+      const msg: ChartResultMsg = {
+        type: "chartResult",
+        resultId: targetResultId,
+        requestKey,
+        result,
+      };
+      this.postToUi(msg);
+    } catch (err: unknown) {
+      if (isStale()) return;
+      const msg: ChartResultMsg = {
+        type: "chartResult",
+        resultId: targetResultId,
+        requestKey,
+        error: err instanceof Error ? err.message : String(err),
+      };
+      this.postToUi(msg);
+    }
   }
 
   private handleTakeSnapshot(): void {
@@ -1374,6 +1414,7 @@ export class WebSessionController {
     if (!provider.describeTable) return;
     const res = await provider.describeTable(table);
     const resultId = this.nextResultId++;
+    this.chartGen++;
     this.activeResult = {
       resultId,
       source: {
@@ -1607,6 +1648,7 @@ export class WebSessionController {
     if (this.disposed) return;
     this.disposed = true;
     this.sparklineGen++;
+    this.chartGen++;
     this.provider?.dispose();
     this.provider = null;
   }

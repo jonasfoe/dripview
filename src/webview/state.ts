@@ -10,6 +10,11 @@ import {
   type CellImageBadge,
   type CellImagePreview,
   type CellRange,
+  type ChartAgg,
+  type ChartDateGranularity,
+  type ChartQueryResult,
+  type ChartSort,
+  type ChartType,
   type ColumnFilter,
   type ColumnInfo,
   type ColumnSparklineData,
@@ -85,15 +90,18 @@ export interface DiffPageState {
 }
 
 export interface ChartState {
-  type: "bar" | "line" | "scatter";
-  xCol: number;
-  yCol: number;
+  type: ChartType;
   xColName: string | null;
   yColName: string | null;
-  dataKey: string | null;
-  rows: unknown[][];
-  totalRows: number;
-  truncated: boolean;
+  agg: ChartAgg;
+  groupColName: string | null;
+  sort: ChartSort;
+  bins: number;
+  dateGranularity: ChartDateGranularity;
+  requestKey: string | null;
+  pendingRequestKey: string | null;
+  result: ChartQueryResult | null;
+  error: string | null;
   loading: boolean;
 }
 
@@ -268,14 +276,17 @@ export function createInitialState(): ViewerState {
     },
     chart: {
       type: "bar",
-      xCol: 0,
-      yCol: 1,
       xColName: null,
       yColName: null,
-      dataKey: null,
-      rows: [],
-      totalRows: 0,
-      truncated: false,
+      agg: "sum",
+      groupColName: null,
+      sort: "value_desc",
+      bins: 20,
+      dateGranularity: "auto",
+      requestKey: null,
+      pendingRequestKey: null,
+      result: null,
+      error: null,
       loading: false,
     },
     diff: {

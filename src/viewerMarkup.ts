@@ -231,20 +231,73 @@ ${bodyPrefixBlock}  <div class="app">
         <div class="chart-panel" id="chart-panel" style="display:none">
           <div class="chart-controls">
             <div class="chart-control-group">
-              <label>Type</label>
+              <label for="chart-type">Type</label>
               <select class="builder-select" id="chart-type">
                 <option value="bar">Bar</option>
+                <option value="hbar">Horizontal Bar</option>
                 <option value="line">Line</option>
                 <option value="scatter">Scatter</option>
+                <option value="histogram">Histogram</option>
               </select>
             </div>
             <div class="chart-control-group">
-              <label>X Axis</label>
+              <label for="chart-x-col">X</label>
               <select class="builder-select" id="chart-x-col"></select>
             </div>
-            <div class="chart-control-group">
-              <label>Y Axis</label>
+            <button type="button" class="icon-btn chart-swap-btn" id="chart-swap-btn" title="Swap X and Y axes" aria-label="Swap X and Y axes">⇄</button>
+            <div class="chart-control-group" id="chart-y-group">
+              <label for="chart-y-col">Y</label>
               <select class="builder-select" id="chart-y-col"></select>
+            </div>
+            <div class="chart-control-group" id="chart-agg-group">
+              <label for="chart-agg">Agg</label>
+              <select class="builder-select" id="chart-agg">
+                <option value="count">Count</option>
+                <option value="sum">Sum</option>
+                <option value="avg">Avg</option>
+                <option value="median">Median</option>
+                <option value="min">Min</option>
+                <option value="max">Max</option>
+                <option value="none">None</option>
+              </select>
+            </div>
+            <div class="chart-control-group" id="chart-group-group">
+              <label for="chart-group-col">Color</label>
+              <select class="builder-select" id="chart-group-col"></select>
+            </div>
+            <div class="chart-control-group" id="chart-sort-group">
+              <label for="chart-sort">Sort</label>
+              <select class="builder-select" id="chart-sort">
+                <option value="value_desc">Value ↓</option>
+                <option value="value_asc">Value ↑</option>
+                <option value="label_asc">Label A–Z</option>
+              </select>
+            </div>
+            <div class="chart-control-group" id="chart-bins-group" style="display:none">
+              <label for="chart-bins">Bins</label>
+              <select class="builder-select" id="chart-bins">
+                <option value="10">10</option>
+                <option value="15">15</option>
+                <option value="20" selected>20</option>
+                <option value="30">30</option>
+                <option value="50">50</option>
+              </select>
+            </div>
+            <div class="chart-control-group" id="chart-date-gran-group" style="display:none">
+              <label for="chart-date-gran">Interval</label>
+              <select class="builder-select" id="chart-date-gran">
+                <option value="auto">Auto</option>
+                <option value="none">Exact</option>
+                <option value="hour">Hour</option>
+                <option value="day">Day</option>
+                <option value="week">Week</option>
+                <option value="month">Month</option>
+                <option value="year">Year</option>
+              </select>
+            </div>
+            <div class="chart-actions">
+              <button type="button" class="btn btn-secondary btn-sm" id="chart-edit-sql-btn" title="Open generated DuckDB chart query in SQL editor" disabled>Edit in SQL</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="chart-export-svg-btn" title="Save chart as SVG image" disabled>Save SVG</button>
             </div>
           </div>
           <div class="chart-canvas" id="chart-canvas"></div>

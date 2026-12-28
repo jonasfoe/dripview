@@ -61,7 +61,6 @@ import {
 } from "./sessionExport";
 import { getViewerHtml } from "./viewerHtml";
 import {
-  CHART_MAX_ROWS,
   MAX_IMAGE_PREVIEW_BYTES,
   MAX_QUERY_ROWS,
   PAGE_SIZE,
@@ -78,9 +77,10 @@ import {
   normalizeMaxAutoColWidth,
   normalizePageSize,
   resolveSchemaTargetMode,
+  runDuckDbChartQuery,
   sortRowsByColumn,
   truncatePageRows,
-  type ChartDataMsg,
+  type ChartResultMsg,
   type ColumnFilter,
   type ColumnInfo,
   type CopyRangeFormat,
@@ -176,6 +176,7 @@ export class DripViewSession implements vscode.Disposable {
   private navGen = 0;
   private summaryGen = 0;
   private sparklineGen = 0;
+  private chartGen = 0;
   private engineOverride?: "duckdb" | "native";
   private readonly attachedSourceAliases = new Map<string, string>();
   private activeResult: {
@@ -920,6 +921,7 @@ export class DripViewSession implements vscode.Disposable {
 
     this.diffCtrl.clearTransientOnQueryResult();
     this.sparklineGen++;
+    this.chartGen++;
     const cellImageByRow = buildCellImageRowMap(result.rows, result.cellImages);
     this.activeResult = {
       id,
@@ -2281,7 +2283,7 @@ export class DripViewSession implements vscode.Disposable {
           });
           break;
         }
-        case "getChartData": {
+        case "getChartQuery": {
           if (!this.activeResult || !this.provider) break;
           if (
             msg.resultId !== undefined &&
@@ -2290,18 +2292,49 @@ export class DripViewSession implements vscode.Disposable {
             break;
           }
           const resultId = this.activeResult.id;
-          const dataset = await this.collectActiveDatasetRows(CHART_MAX_ROWS);
-          if (!dataset || this.activeResult?.id !== resultId) break;
-          const { rows: wireRows } = truncatePageRows(dataset.rows, 200);
-          const chartMsg: ChartDataMsg = {
-            type: "chartData",
-            resultId: dataset.resultId,
-            columns: dataset.columns,
-            rows: wireRows,
-            totalRows: dataset.totalRows,
-            truncated: dataset.truncated,
-          };
-          await this.webview.postMessage(chartMsg);
+          if (this.provider.engineKind === "native") {
+            const chartErrMsg: ChartResultMsg = {
+              type: "chartResult",
+              resultId,
+              requestKey: msg.requestKey,
+              error: "Charts require the DuckDB engine.",
+            };
+            await this.webview.postMessage(chartErrMsg);
+            break;
+          }
+          const myChartGen = ++this.chartGen;
+          const isStale = () =>
+            this.disposed ||
+            this.chartGen !== myChartGen ||
+            this.activeResult?.id !== resultId;
+          try {
+            const result = await runDuckDbChartQuery({
+              runner: (sql, maxRows) => this.provider!.runQuery(sql, maxRows),
+              source: this.activeResult.source,
+              columns: this.activeResult.columns,
+              schemaTables: this.cachedSchema?.tables,
+              request: msg.request,
+              isStale,
+            });
+            if (isStale()) break;
+            const chartMsg: ChartResultMsg = {
+              type: "chartResult",
+              resultId,
+              requestKey: msg.requestKey,
+              result,
+            };
+            await this.webview.postMessage(chartMsg);
+          } catch (chartErr: unknown) {
+            if (isStale()) break;
+            const chartErrMsg: ChartResultMsg = {
+              type: "chartResult",
+              resultId,
+              requestKey: msg.requestKey,
+              error:
+                chartErr instanceof Error ? chartErr.message : String(chartErr),
+            };
+            await this.webview.postMessage(chartErrMsg);
+          }
           break;
         }
         case "takeSnapshot": {
@@ -2880,6 +2913,7 @@ export class DripViewSession implements vscode.Disposable {
     this.disposed = true;
     this.navGen++;
     this.sparklineGen++;
+    this.chartGen++;
     this.prefetchedInitial = null;
     this.activeResult = null;
     this.diffCtrl.clearAll();

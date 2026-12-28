@@ -2100,8 +2100,13 @@ body.vscode-high-contrast-light .btn-ai {
   transition: background 0.12s, color 0.12s;
 }
 
-.view-btn:hover {
+.view-btn:hover:not(:disabled) {
   background: var(--vscode-list-hoverBackground);
+}
+
+.view-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .view-btn.active {
@@ -2200,7 +2205,7 @@ body.vscode-high-contrast-light .btn-ai {
 .chart-controls {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 8px 12px;
   padding: 8px 14px;
   border-bottom: 1px solid var(--vscode-panel-border, transparent);
   flex-shrink: 0;
@@ -2210,7 +2215,7 @@ body.vscode-high-contrast-light .btn-ai {
 .chart-control-group {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   font-size: 11px;
   color: var(--vscode-descriptionForeground);
 }
@@ -2220,28 +2225,161 @@ body.vscode-high-contrast-light .btn-ai {
   white-space: nowrap;
 }
 
+.chart-swap-btn {
+  padding: 2px 5px;
+  font-size: 12px;
+  line-height: 1;
+}
+
+.chart-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
 .chart-canvas {
+  position: relative;
   flex: 1;
-  padding: 14px;
-  overflow: auto;
+  min-height: 0;
+  padding: 10px 12px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  gap: 6px;
+}
+
+.chart-svg-wrap {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.chart-svg-wrap-scroll {
+  align-items: flex-start;
+  overflow-y: auto;
+}
+
+.chart-svg {
+  display: block;
+  max-width: 100%;
+}
+
+.chart-mark {
+  transition: opacity 0.1s ease;
+  cursor: default;
+}
+
+.chart-mark.is-active {
+  filter: brightness(1.14);
+}
+
+.chart-legend {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px 14px;
+  font-size: 11px;
+  color: var(--vscode-descriptionForeground);
+  flex-shrink: 0;
+}
+
+.chart-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.chart-legend-swatch {
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+  flex-shrink: 0;
+}
+
+.chart-empty {
+  flex: 1;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-}
-
-.chart-empty {
+  gap: 10px;
   color: var(--vscode-descriptionForeground);
   font-style: italic;
   font-size: 13px;
+  text-align: center;
+  padding: 24px;
 }
 
-.chart-truncated {
+.chart-empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  font-style: normal;
+}
+
+.chart-footer {
   color: var(--vscode-descriptionForeground);
   font-size: 11px;
   font-style: italic;
-  margin-top: 8px;
   text-align: center;
+  flex-shrink: 0;
+}
+
+.chart-tooltip {
+  position: absolute;
+  z-index: 20;
+  pointer-events: none;
+  min-width: 110px;
+  max-width: 280px;
+  padding: 6px 9px;
+  border-radius: 4px;
+  background: var(--vscode-editorHoverWidget-background, var(--vscode-editorWidget-background, #252526));
+  border: 1px solid var(--vscode-editorHoverWidget-border, var(--vscode-widget-border, rgba(128,128,128,0.35)));
+  color: var(--vscode-editorHoverWidget-foreground, var(--vscode-editor-foreground));
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.28);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.chart-tooltip-title {
+  font-weight: 600;
+  margin-bottom: 3px;
+  word-break: break-word;
+}
+
+.chart-tooltip-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.chart-tooltip-swatch {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  flex-shrink: 0;
+}
+
+.chart-tooltip-label {
+  color: var(--vscode-descriptionForeground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chart-tooltip-val {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+  white-space: nowrap;
 }
 
 /* ─── Diff Panel ─── */

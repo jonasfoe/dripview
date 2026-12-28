@@ -16,6 +16,7 @@ import {
   type SchemaInfo,
   type SortDir,
 } from "./primitives";
+import type { ChartQueryRequest, ChartQueryResult } from "./charts";
 import type { CellImageBadge, CellImagePreview } from "./imagePreview";
 import type { ColumnSparklineData, SparklineScanMode } from "./sparklines";
 import type { ColumnSummaryStats } from "./summary";
@@ -26,6 +27,7 @@ export * from "./diff";
 export * from "./summary";
 export * from "./sparklines";
 export * from "./imagePreview";
+export * from "./charts";
 
 export interface GitRevisionContext {
   workingFilePath: string;
@@ -548,7 +550,12 @@ export type ExtensionMessage =
       table: string;
       resultId?: number;
     }
-  | { type: "getChartData"; resultId?: number }
+  | {
+      type: "getChartQuery";
+      resultId?: number;
+      requestKey: string;
+      request: ChartQueryRequest;
+    }
   | { type: "takeSnapshot"; resultId?: number }
   | {
       type: "compareSnapshot";
@@ -646,13 +653,12 @@ export interface CellValueMsg {
   imageOmittedReason?: string;
 }
 
-export interface ChartDataMsg {
-  type: "chartData";
+export interface ChartResultMsg {
+  type: "chartResult";
   resultId: number;
-  columns: ColumnInfo[];
-  rows: unknown[][];
-  totalRows: number;
-  truncated: boolean;
+  requestKey: string;
+  result?: ChartQueryResult;
+  error?: string;
 }
 
 export interface SnapshotSavedMsg {
@@ -782,7 +788,7 @@ export type WebviewIncomingMessage =
   | QueryResultMsg
   | TableCountUpdatedMsg
   | CellValueMsg
-  | ChartDataMsg
+  | ChartResultMsg
   | SnapshotSavedMsg
   | DiffResultMsg
   | SchemaLoadedMsg

@@ -924,4 +924,115 @@ describe("web extension foundation", () => {
       provider.dispose();
     }
   });
+
+  it("executes DuckDB-Wasm getChartQuery (bar, line, histogram, scatter sampling) end-to-end", async () => {
+    const duckdb = require("@duckdb/duckdb-wasm/blocking");
+    const distDir = join(REPO_ROOT, "node_modules/@duckdb/duckdb-wasm/dist");
+    const sharedDb = await duckdb.createDuckDB(
+      {
+        mvp: {
+          mainModule: join(distDir, "duckdb-mvp.wasm"),
+          mainWorker: join(distDir, "duckdb-node-mvp.worker.cjs"),
+        },
+        eh: {
+          mainModule: join(distDir, "duckdb-eh.wasm"),
+          mainWorker: join(distDir, "duckdb-node-eh.worker.cjs"),
+        },
+      },
+      new duckdb.VoidLogger(),
+      duckdb.NODE_RUNTIME
+    );
+    await sharedDb.instantiate();
+    sharedDb.open({});
+
+    const rows = ["cat,grp,dt,val,score"];
+    for (let i = 0; i < 2100; i++) {
+      const cat = `c${i % 4}`;
+      const grp = `g${i % 8}`;
+      const day = String((i % 28) + 1).padStart(2, "0");
+      rows.push(`${cat},${grp},2026-03-${day},${i},${i * 2}`);
+    }
+    const bytes = new TextEncoder().encode(rows.join("\n"));
+    const posted = [];
+    const session = new webMods.WebSessionController({
+      postToUi: (m) => posted.push(m),
+      hostActions: {
+        requestReload: () => {},
+        requestAttachFile: () => {},
+        saveExport: () => {},
+        writeClipboard: () => {},
+        saveHistory: () => {},
+        notify: () => {},
+      },
+      createProvider: (init) =>
+        new webMods.DuckDBWasmProvider({
+          fileName: init.fileName,
+          filePath: init.filePath,
+          bytes: init.bytes,
+          getSharedDb: async () => sharedDb,
+        }),
+    });
+
+    try {
+      await session.initFile({ fileName: "charts.csv", filePath: "charts.csv", bytes });
+      await session.handleUiMessage({ type: "ready" });
+      const qr = posted.find((m) => m.type === "queryResult");
+      assert.ok(qr);
+
+      // Grouped bar
+      await session.handleUiMessage({
+        type: "getChartQuery",
+        resultId: qr.resultId,
+        requestKey: "w-bar",
+        request: { chartType: "bar", xCol: "cat", yCol: "val", agg: "sum", groupCol: "grp", sort: "value_desc" },
+      });
+      const barRes = posted.at(-1);
+      assert.equal(barRes.type, "chartResult");
+      assert.equal(barRes.error, undefined);
+      assert.equal(barRes.result.payload.kind, "category");
+      assert.equal(barRes.result.payload.series.length, 7);
+
+      // Date line
+      await session.handleUiMessage({
+        type: "getChartQuery",
+        resultId: qr.resultId,
+        requestKey: "w-line",
+        request: { chartType: "line", xCol: "dt", yCol: "val", agg: "avg", dateGranularity: "auto" },
+      });
+      const lineRes = posted.at(-1);
+      assert.equal(lineRes.type, "chartResult");
+      assert.equal(lineRes.error, undefined);
+      assert.equal(lineRes.result.payload.kind, "line");
+
+      // Histogram
+      await session.handleUiMessage({
+        type: "getChartQuery",
+        resultId: qr.resultId,
+        requestKey: "w-hist",
+        request: { chartType: "histogram", xCol: "val", agg: "none", bins: 10 },
+      });
+      const histRes = posted.at(-1);
+      assert.equal(histRes.type, "chartResult");
+      assert.equal(histRes.error, undefined);
+      assert.equal(histRes.result.payload.kind, "histogram");
+      assert.equal(histRes.result.payload.nonNullCount, 2100);
+
+      // Scatter with reservoir sampling (>2000 rows)
+      await session.handleUiMessage({
+        type: "getChartQuery",
+        resultId: qr.resultId,
+        requestKey: "w-scatter",
+        request: { chartType: "scatter", xCol: "val", yCol: "score", agg: "none" },
+      });
+      const scRes = posted.at(-1);
+      assert.equal(scRes.type, "chartResult");
+      assert.equal(scRes.error, undefined);
+      assert.equal(scRes.result.payload.kind, "scatter");
+      assert.equal(scRes.result.payload.totalPairs, 2100);
+      assert.equal(scRes.result.payload.sampled, true);
+      assert.equal(scRes.result.payload.series[0].points.length, 2000);
+    } finally {
+      session.dispose();
+    }
+  });
 });

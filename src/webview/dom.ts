@@ -59,7 +59,7 @@ export interface WebviewElements {
   viewToggleLeft: HTMLElement;
   viewToggleRight: HTMLElement;
   tableViewBtn: HTMLElement;
-  chartViewBtn: HTMLElement;
+  chartViewBtn: HTMLButtonElement;
   diffViewBtn: HTMLElement;
   gitUnifiedDiffBtn: HTMLButtonElement;
   sparklinesBtn: HTMLButtonElement;
@@ -68,7 +68,21 @@ export interface WebviewElements {
   chartPanel: HTMLElement;
   chartTypeSelect: HTMLSelectElement;
   chartXColSelect: HTMLSelectElement;
+  chartSwapBtn: HTMLButtonElement;
+  chartYGroup: HTMLElement;
   chartYColSelect: HTMLSelectElement;
+  chartAggGroup: HTMLElement;
+  chartAggSelect: HTMLSelectElement;
+  chartGroupGroup: HTMLElement;
+  chartGroupColSelect: HTMLSelectElement;
+  chartSortGroup: HTMLElement;
+  chartSortSelect: HTMLSelectElement;
+  chartBinsGroup: HTMLElement;
+  chartBinsSelect: HTMLSelectElement;
+  chartDateGranGroup: HTMLElement;
+  chartDateGranSelect: HTMLSelectElement;
+  chartEditSqlBtn: HTMLButtonElement;
+  chartExportSvgBtn: HTMLButtonElement;
   chartCanvas: HTMLElement;
   diffPanel: HTMLElement;
   diffSummary: HTMLElement;
@@ -143,7 +157,7 @@ export function getElements(): WebviewElements {
     viewToggleLeft: $("view-toggle-left"),
     viewToggleRight: $("view-toggle-right"),
     tableViewBtn: $("table-view-btn"),
-    chartViewBtn: $("chart-view-btn"),
+    chartViewBtn: $("chart-view-btn") as HTMLButtonElement,
     diffViewBtn: $("diff-view-btn"),
     gitUnifiedDiffBtn: $("git-unified-diff-btn") as HTMLButtonElement,
     sparklinesBtn: $("sparklines-btn") as HTMLButtonElement,
@@ -152,7 +166,21 @@ export function getElements(): WebviewElements {
     chartPanel: $("chart-panel"),
     chartTypeSelect: $("chart-type") as HTMLSelectElement,
     chartXColSelect: $("chart-x-col") as HTMLSelectElement,
+    chartSwapBtn: $("chart-swap-btn") as HTMLButtonElement,
+    chartYGroup: $("chart-y-group"),
     chartYColSelect: $("chart-y-col") as HTMLSelectElement,
+    chartAggGroup: $("chart-agg-group"),
+    chartAggSelect: $("chart-agg") as HTMLSelectElement,
+    chartGroupGroup: $("chart-group-group"),
+    chartGroupColSelect: $("chart-group-col") as HTMLSelectElement,
+    chartSortGroup: $("chart-sort-group"),
+    chartSortSelect: $("chart-sort") as HTMLSelectElement,
+    chartBinsGroup: $("chart-bins-group"),
+    chartBinsSelect: $("chart-bins") as HTMLSelectElement,
+    chartDateGranGroup: $("chart-date-gran-group"),
+    chartDateGranSelect: $("chart-date-gran") as HTMLSelectElement,
+    chartEditSqlBtn: $("chart-edit-sql-btn") as HTMLButtonElement,
+    chartExportSvgBtn: $("chart-export-svg-btn") as HTMLButtonElement,
     chartCanvas: $("chart-canvas"),
     diffPanel: $("diff-panel"),
     diffSummary: $("diff-summary"),

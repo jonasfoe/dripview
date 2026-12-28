@@ -238,8 +238,9 @@ export function initPlayground(opts: PlaygroundBootOptions = {}): {
   worker: PlaygroundWorkerLike;
 } {
   const fetchFn = opts.fetchImpl ?? window.fetch.bind(window);
+  const workerSrc = document.body?.dataset?.workerSrc || "./worker.js";
   const worker: PlaygroundWorkerLike =
-    opts.worker ?? new Worker("./worker.js");
+    opts.worker ?? new Worker(workerSrc);
   const wasmUrl =
     opts.wasmUrl ??
     new URL("./wasm/duckdb-eh.wasm", window.location.href).href;

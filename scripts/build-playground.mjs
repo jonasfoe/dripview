@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -262,10 +263,19 @@ async function build() {
   const csp =
     "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; connect-src 'self' data: blob: https:; img-src 'self' data: blob:;";
 
+  function versionedAsset(relPath) {
+    const hash = crypto
+      .createHash("sha256")
+      .update(fs.readFileSync(path.join(OUT_DIR, relPath)))
+      .digest("hex")
+      .slice(0, 8);
+    return `./${relPath}?v=${hash}`;
+  }
+
   const headExtra = [
     `  <link rel="icon" type="image/png" href="./icon.png">`,
-    `  <link href="./playground.css" rel="stylesheet">`,
-    `  <script nonce="playground" src="./embed-init.js"></script>`,
+    `  <link href="${versionedAsset("playground.css")}" rel="stylesheet">`,
+    `  <script nonce="playground" src="${versionedAsset("embed-init.js")}"></script>`,
     `  <meta name="description" content="Try DripView directly in your browser with DuckDB-Wasm. Drag and drop Parquet, DuckDB, Arrow/Feather, CSV, TSV, or JSON/JSONL files — 100% local, zero uploads.">`,
     `  <meta property="og:type" content="website">`,
     `  <meta property="og:title" content="DripView Playground — Local DuckDB-Wasm Data Viewer">`,
@@ -276,13 +286,16 @@ async function build() {
   const html = renderViewerDocumentHtml({
     filePath: PLAYGROUND_SAMPLES[0].fileName,
     displayLabel: PLAYGROUND_SAMPLES[0].fileName,
-    styleHref: "./style.css",
-    scriptHref: "./webview.js",
-    editorHref: "./editor.js",
+    styleHref: versionedAsset("style.css"),
+    scriptHref: versionedAsset("webview.js"),
+    editorHref: versionedAsset("editor.js"),
     nonce: "playground",
     csp,
     modKey: "Ctrl",
-    preScripts: ["./playground.js"],
+    preScripts: [versionedAsset("playground.js")],
+    bodyDataAttrs: {
+      "worker-src": versionedAsset("worker.js"),
+    },
     initialLoading: true,
     initialLoadingTitle: "Compiling DuckDB-Wasm…",
     initialLoadingSubtitle:

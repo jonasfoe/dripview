@@ -76,6 +76,26 @@ describe("DripView Web Playground build & isolation", () => {
     assert.ok(initIdx >= 0, "index.html must load ./embed-init.js");
     assert.ok(pgIdx > initIdx, "./embed-init.js must load before ./playground.js");
     assert.ok(wvIdx > pgIdx, "./playground.js must load before ./webview.js");
+    for (const asset of [
+      "embed-init.js",
+      "playground.js",
+      "webview.js",
+      "editor.js",
+      "style.css",
+      "playground.css",
+    ]) {
+      const escaped = asset.replace(".", "\\.");
+      assert.match(
+        html,
+        new RegExp(`\\./${escaped}\\?v=[0-9a-f]{8}`),
+        `index.html must cache-bust ${asset} with ?v=<8-char hex>`
+      );
+    }
+    assert.match(
+      html,
+      /data-worker-src="\.\/worker\.js\?v=[0-9a-f]{8}"/,
+      "index.html must include content-hashed data-worker-src"
+    );
     assert.match(html, /'wasm-unsafe-eval'/);
     assert.match(html, /worker-src 'self'/);
     assert.match(html, /connect-src 'self' data: blob: https:/);

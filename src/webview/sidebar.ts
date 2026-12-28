@@ -339,18 +339,9 @@ export function createSidebarController(deps: {
     return li;
   }
 
-  function renderSchemaTree(): void {
-    els.tableList.innerHTML = "";
-    if (state.schemaTables.length === 0) {
-      const li = document.createElement("li");
-      li.className = "table-empty";
-      li.textContent = "No tables found";
-      els.tableList.appendChild(li);
-      return;
-    }
-
+  function getVisibleSchemaTables(): SchemaTable[] {
     const needle = state.schemaFilterText.trim().toLowerCase();
-    const filteredTables = needle
+    return needle
       ? state.schemaTables.filter(
           (t) =>
             t.name.toLowerCase().includes(needle) ||
@@ -359,6 +350,42 @@ export function createSidebarController(deps: {
             t.columns.some((c) => c.name.toLowerCase().includes(needle))
         )
       : state.schemaTables;
+  }
+
+  function syncToggleAllButton(visibleTables: readonly SchemaTable[]): void {
+    const btn = els.schemaToggleAllBtn;
+    if (!btn) return;
+    if (state.schemaTables.length === 0) {
+      btn.style.display = "none";
+      return;
+    }
+    btn.style.display = "";
+    btn.disabled = visibleTables.length === 0;
+    const anyExpanded = visibleTables.some((t) =>
+      state.expandedTables.has(t.name)
+    );
+    const label = anyExpanded ? "Collapse all tables" : "Expand all tables";
+    btn.title = label;
+    btn.setAttribute("aria-label", label);
+    btn.innerHTML = anyExpanded
+      ? `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7 20 5-5 5 5"/><path d="m7 4 5 5 5-5"/></svg>`
+      : `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7 15 5 5 5-5"/><path d="m7 9 5-5 5 5"/></svg>`;
+  }
+
+  function renderSchemaTree(): void {
+    els.tableList.innerHTML = "";
+    if (state.schemaTables.length === 0) {
+      syncToggleAllButton([]);
+      const li = document.createElement("li");
+      li.className = "table-empty";
+      li.textContent = "No tables found";
+      els.tableList.appendChild(li);
+      return;
+    }
+
+    const needle = state.schemaFilterText.trim().toLowerCase();
+    const filteredTables = getVisibleSchemaTables();
+    syncToggleAllButton(filteredTables);
 
     if (filteredTables.length === 0) {
       const li = document.createElement("li");
@@ -489,6 +516,24 @@ export function createSidebarController(deps: {
 
   els.schemaFilterInput.addEventListener("input", () => {
     state.schemaFilterText = els.schemaFilterInput.value;
+    renderSchemaTree();
+  });
+
+  els.schemaToggleAllBtn?.addEventListener("click", () => {
+    const visibleTables = getVisibleSchemaTables();
+    if (visibleTables.length === 0) return;
+    const anyExpanded = visibleTables.some((t) =>
+      state.expandedTables.has(t.name)
+    );
+    if (anyExpanded) {
+      for (const t of visibleTables) {
+        state.expandedTables.delete(t.name);
+      }
+    } else {
+      for (const t of visibleTables) {
+        state.expandedTables.add(t.name);
+      }
+    }
     renderSchemaTree();
   });
 

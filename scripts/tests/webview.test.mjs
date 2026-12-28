@@ -1895,6 +1895,37 @@ describe("DripView webview DOM smoke tests", () => {
         },
       });
       assert.equal(document.querySelectorAll(".tree-col-name").length, 0);
+
+      // Expand/collapse all toggle button cycles visible tables
+      const toggleAllBtn = document.getElementById("schema-toggle-all-btn");
+      assert.ok(toggleAllBtn);
+      assert.equal(toggleAllBtn.style.display, "");
+      assert.equal(toggleAllBtn.title, "Expand all tables");
+
+      toggleAllBtn.click();
+      assert.deepEqual(
+        Array.from(document.querySelectorAll(".tree-col-name")).map(
+          (el) => el.textContent
+        ),
+        ["id", "name"]
+      );
+      assert.equal(toggleAllBtn.title, "Collapse all tables");
+
+      toggleAllBtn.click();
+      assert.equal(document.querySelectorAll(".tree-col-name").length, 0);
+      assert.equal(toggleAllBtn.title, "Expand all tables");
+
+      // If one table is expanded, toggle-all collapses all
+      document.querySelector(".tree-toggle").click();
+      assert.equal(document.querySelectorAll(".tree-col-name").length, 1);
+      assert.equal(toggleAllBtn.title, "Collapse all tables");
+      toggleAllBtn.click();
+      assert.equal(document.querySelectorAll(".tree-col-name").length, 0);
+      assert.equal(toggleAllBtn.title, "Expand all tables");
+
+      // Hidden when schema is empty
+      send({ type: "schemaLoaded", schema: { tables: [] } });
+      assert.equal(toggleAllBtn.style.display, "none");
     } finally {
       await view.close();
     }

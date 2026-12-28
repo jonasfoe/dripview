@@ -15,6 +15,7 @@ export interface WebviewElements {
   exportParquetBtn: HTMLButtonElement;
   exportJsonBtn: HTMLButtonElement;
   refreshBtn: HTMLElement;
+  schemaToggleAllBtn: HTMLButtonElement | null;
   statusBar: HTMLElement;
   datasetBadge: HTMLElement;
   snapshotSelect: HTMLSelectElement;
@@ -113,6 +114,9 @@ export function getElements(): WebviewElements {
     exportParquetBtn: $("export-parquet-btn") as HTMLButtonElement,
     exportJsonBtn: $("export-json-btn") as HTMLButtonElement,
     refreshBtn: $("refresh-btn"),
+    schemaToggleAllBtn: document.getElementById(
+      "schema-toggle-all-btn"
+    ) as HTMLButtonElement | null,
     statusBar: $("status-bar"),
     datasetBadge: $("dataset-badge"),
     snapshotSelect: $("snapshot-select") as HTMLSelectElement,

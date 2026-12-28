@@ -98,6 +98,9 @@ export function createFiltersController(deps: {
     pop.appendChild(title);
 
     const select = document.createElement("select");
+    select.id = "filter-popover-op";
+    select.name = "filterOp";
+    select.setAttribute("aria-label", "Filter operator");
     select.className = "filter-popover-select";
     for (const item of FILTER_OPS) {
       const opt = document.createElement("option");
@@ -109,6 +112,10 @@ export function createFiltersController(deps: {
     pop.appendChild(select);
 
     const input = document.createElement("input");
+    input.id = "filter-popover-value";
+    input.name = "filterValue";
+    input.autocomplete = "off";
+    input.setAttribute("aria-label", "Filter value");
     input.type = "text";
     input.className = "filter-popover-input";
     input.placeholder = isNumericColumnType(opts.columnType)

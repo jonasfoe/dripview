@@ -118,6 +118,7 @@ export function createDiffController(deps: {
         label.className = "diff-key-option";
         const cb = document.createElement("input");
         cb.type = "checkbox";
+        cb.name = "diffKeyColumn";
         cb.value = colName;
         cb.checked = selectedSet.has(colName);
         const span = document.createElement("span");

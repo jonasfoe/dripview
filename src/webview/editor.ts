@@ -35,6 +35,9 @@ export function createEditor(
   options: CreateEditorOptions
 ): EditorController {
   const textarea = document.createElement("textarea");
+  textarea.id = "query-editor-input";
+  textarea.name = "query";
+  textarea.setAttribute("aria-label", "SQL query");
   textarea.className = "query-textarea";
   textarea.rows = 1;
   textarea.spellcheck = false;

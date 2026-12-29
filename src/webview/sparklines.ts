@@ -330,6 +330,7 @@ export function createSparklinesController(deps: {
       resultId,
       columns: missing,
       mode: state.sparklines.scanMode,
+      requestGen: state.sparklines.requestGen,
       ...(state.sparklines.allowRemoteScan ? { allowRemoteScan: true } : {}),
     });
   }
@@ -402,7 +403,12 @@ export function createSparklinesController(deps: {
   function handleMessage(msg: ColumnSparklinesMsg): void {
     const activeId = getResultId(state.source);
     if (activeId !== null && msg.resultId !== activeId) return;
-    state.sparklines.loading = false;
+    if (
+      msg.requestGen !== undefined &&
+      msg.requestGen !== state.sparklines.requestGen
+    ) {
+      return;
+    }
     let sawSampled = state.sparklines.activeScope === "sampled";
     for (const item of msg.sparklines) {
       if (item.scope === "sampled") sawSampled = true;
@@ -413,6 +419,14 @@ export function createSparklinesController(deps: {
         patchDom(colIdx, item);
       }
     }
+    let hasPending = false;
+    for (const reqCol of state.sparklines.requestedColumns) {
+      if (!state.sparklines.byColumn.has(reqCol)) {
+        hasPending = true;
+        break;
+      }
+    }
+    state.sparklines.loading = hasPending;
     const first = msg.sparklines[0];
     if (first) {
       state.sparklines.activeScope = sawSampled ? "sampled" : first.scope;
@@ -445,10 +459,12 @@ export function createSparklinesController(deps: {
       state.sparklines.visible = true;
     }
     if (modeChanged || state.sparklines.byColumn.size === 0) {
+      state.sparklines.requestGen++;
       state.sparklines.byColumn.clear();
       state.sparklines.requestedColumns.clear();
       state.sparklines.activeScope = null;
       state.sparklines.activeRowCount = null;
+      state.sparklines.loading = false;
     }
     syncButton();
     onRerenderGrid();

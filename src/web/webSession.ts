@@ -228,6 +228,7 @@ export class WebSessionController {
   private nextResultId = 1;
   private navGen = 0;
   private sparklineGen = 0;
+  private lastSparklineSig: string | null = null;
   private chartGen = 0;
   private isRemotePrimary = false;
   private readonly remoteAttachedAliases = new Set<string>();
@@ -589,7 +590,8 @@ export class WebSessionController {
             msg.columns,
             msg.resultId,
             Boolean(msg.allowRemoteScan),
-            msg.mode ?? "auto"
+            msg.mode ?? "auto",
+            msg.requestGen
           );
           break;
         case "hideAskAiButton":
@@ -1630,12 +1632,18 @@ export class WebSessionController {
     columns?: string[],
     resultId?: number,
     allowRemoteScan = false,
-    mode: SparklineScanMode = "auto"
+    mode: SparklineScanMode = "auto",
+    requestGen?: number
   ): Promise<void> {
     const active = this.activeResult;
     if (!active) return;
     if (resultId !== undefined && active.resultId !== resultId) return;
-    const mySparklineGen = ++this.sparklineGen;
+    const sparklineSig = `${active.resultId}|${mode}|${allowRemoteScan ? 1 : 0}`;
+    const mySparklineGen =
+      this.lastSparklineSig === sparklineSig
+        ? this.sparklineGen
+        : ++this.sparklineGen;
+    this.lastSparklineSig = sparklineSig;
     const isStale = () =>
       this.disposed ||
       this.sparklineGen !== mySparklineGen ||
@@ -1664,6 +1672,7 @@ export class WebSessionController {
           type: "columnSparklines",
           resultId: active.resultId,
           sparklines,
+          ...(requestGen !== undefined ? { requestGen } : {}),
         });
       },
     });

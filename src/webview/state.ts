@@ -149,6 +149,7 @@ export interface SparklinesState {
   activeRowCount: number | null;
   loading: boolean;
   resultId: number | null;
+  requestGen: number;
   byColumn: Map<string, ColumnSparklineData>;
   requestedColumns: Set<string>;
 }
@@ -170,6 +171,8 @@ export interface ViewerState {
   truncatedCellSet: Set<string>;
   imageCellMap: Map<string, CellImageBadge>;
   expandedTables: Set<string>;
+  autoExpandedTable: string | null;
+  lastActiveTable: string | null;
   schemaTables: SchemaTable[];
   schemaFilterText: string;
   sidebarCollapsed: boolean;
@@ -218,6 +221,8 @@ export function createInitialState(): ViewerState {
     truncatedCellSet: new Set<string>(),
     imageCellMap: new Map<string, CellImageBadge>(),
     expandedTables: new Set<string>(),
+    autoExpandedTable: null,
+    lastActiveTable: null,
     schemaTables: [],
     schemaFilterText: "",
     sidebarCollapsed: false,
@@ -273,6 +278,7 @@ export function createInitialState(): ViewerState {
       activeRowCount: null,
       loading: false,
       resultId: null,
+      requestGen: 0,
       byColumn: new Map<string, ColumnSparklineData>(),
       requestedColumns: new Set<string>(),
     },
@@ -431,6 +437,7 @@ export function applyQueryResultToState(
 
   if (state.sparklines.resultId !== nextResultId) {
     state.sparklines.resultId = nextResultId;
+    state.sparklines.requestGen++;
     state.sparklines.byColumn.clear();
     state.sparklines.requestedColumns.clear();
     state.sparklines.allowRemoteScan = false;

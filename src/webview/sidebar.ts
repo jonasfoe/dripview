@@ -17,6 +17,7 @@ import {
 export interface SidebarController {
   renderSchemaTree(): void;
   syncSidebarActiveState(): void;
+  syncExpandedForActiveTable(activeTable: string | null): boolean;
   setSidebarCollapsed(collapsed: boolean, opts?: { manual?: boolean }): void;
 }
 
@@ -205,6 +206,9 @@ export function createSidebarController(deps: {
     toggle.textContent = "▶";
     toggle.addEventListener("click", (e) => {
       e.stopPropagation();
+      if (t.name === state.autoExpandedTable) {
+        state.autoExpandedTable = null;
+      }
       if (state.expandedTables.has(t.name)) {
         state.expandedTables.delete(t.name);
       } else {
@@ -542,6 +546,7 @@ export function createSidebarController(deps: {
   els.schemaToggleAllBtn?.addEventListener("click", () => {
     const visibleTables = getVisibleSchemaTables();
     if (visibleTables.length === 0) return;
+    state.autoExpandedTable = null;
     const anyExpanded = visibleTables.some((t) =>
       state.expandedTables.has(t.name)
     );
@@ -557,6 +562,31 @@ export function createSidebarController(deps: {
     renderSchemaTree();
   });
 
+  function syncExpandedForActiveTable(activeTable: string | null): boolean {
+    if (!activeTable || activeTable === state.lastActiveTable) {
+      return false;
+    }
+    if (!state.schemaTables.some((t) => t.name === activeTable)) {
+      return false;
+    }
+    state.lastActiveTable = activeTable;
+    if (
+      state.autoExpandedTable &&
+      state.autoExpandedTable !== activeTable
+    ) {
+      state.expandedTables.delete(state.autoExpandedTable);
+    }
+    if (!state.expandedTables.has(activeTable)) {
+      state.expandedTables.add(activeTable);
+      state.autoExpandedTable = activeTable;
+    } else {
+      // User already expanded this table manually; preserve it when switching away.
+      state.autoExpandedTable = null;
+    }
+    renderSchemaTree();
+    return true;
+  }
+
   els.attachFileBtn.addEventListener("click", () => {
     bridge.postMessage({ type: "requestAttachFile" });
   });
@@ -564,6 +594,7 @@ export function createSidebarController(deps: {
   return {
     renderSchemaTree,
     syncSidebarActiveState,
+    syncExpandedForActiveTable,
     setSidebarCollapsed,
   };
 }

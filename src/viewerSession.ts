@@ -176,6 +176,7 @@ export class DripViewSession implements vscode.Disposable {
   private navGen = 0;
   private summaryGen = 0;
   private sparklineGen = 0;
+  private lastSparklineSig: string | null = null;
   private chartGen = 0;
   private engineOverride?: "duckdb" | "native";
   private readonly attachedSourceAliases = new Map<string, string>();
@@ -2711,7 +2712,14 @@ export class DripViewSession implements vscode.Disposable {
             break;
           }
           const resultId = this.activeResult.id;
-          const mySparklineGen = ++this.sparklineGen;
+          const reqMode = msg.mode ?? "auto";
+          const reqAllowRemote = Boolean(msg.allowRemoteScan);
+          const sparklineSig = `${resultId}|${reqMode}|${reqAllowRemote ? 1 : 0}`;
+          const mySparklineGen =
+            this.lastSparklineSig === sparklineSig
+              ? this.sparklineGen
+              : ++this.sparklineGen;
+          this.lastSparklineSig = sparklineSig;
           const isStale = () =>
             this.disposed ||
             this.sparklineGen !== mySparklineGen ||
@@ -2741,8 +2749,8 @@ export class DripViewSession implements vscode.Disposable {
             requestedColumns: Array.isArray(msg.columns)
               ? msg.columns
               : undefined,
-            allowRemoteScan: Boolean(msg.allowRemoteScan),
-            mode: msg.mode ?? "auto",
+            allowRemoteScan: reqAllowRemote,
+            mode: reqMode,
             isRemote,
             provider: this.provider,
             schemaTables: this.cachedSchema?.tables,
@@ -2752,6 +2760,9 @@ export class DripViewSession implements vscode.Disposable {
                 type: "columnSparklines",
                 resultId,
                 sparklines,
+                ...(msg.requestGen !== undefined
+                  ? { requestGen: msg.requestGen }
+                  : {}),
               });
             },
           });

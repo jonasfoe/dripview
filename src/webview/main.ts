@@ -127,7 +127,17 @@ function recordViewTransition(label: string): void {
   }
 }
 
-function restoreViewSnapshot(snap: ViewSnapshot): void {
+function isRestorableSnapshot(snap: ViewSnapshot): boolean {
+  return (
+    (snap.kind === "table" && Boolean(snap.table)) ||
+    (snap.kind === "query" && Boolean(snap.baseSql))
+  );
+}
+
+function restoreViewSnapshot(snap: ViewSnapshot): boolean {
+  if (!isRestorableSnapshot(snap)) {
+    return false;
+  }
   pendingColumnFocus = null;
   pendingInspectorColumn = null;
   pendingResetEditorDirty = false;
@@ -140,6 +150,7 @@ function restoreViewSnapshot(snap: ViewSnapshot): void {
     if (snap.kind === "table" && snap.table) {
       state.pendingTable = snap.table;
       state.isLoadingResult = true;
+      sidebar.syncExpandedForActiveTable(snap.table);
       sidebar.syncSidebarActiveState();
       bridge.postMessage({
         type: "selectTable",
@@ -163,12 +174,19 @@ function restoreViewSnapshot(snap: ViewSnapshot): void {
         skipHistory: true,
       });
     }
+    return true;
   } finally {
     isRestoringHistory = false;
   }
 }
 
 function undoView(): boolean {
+  if (pendingHistoryOp !== null) return false;
+  while (viewHistory.undoStack.length > 0) {
+    const candidate = viewHistory.undoStack[viewHistory.undoStack.length - 1];
+    if (isRestorableSnapshot(candidate)) break;
+    viewHistory.undoStack.pop();
+  }
   const top = viewHistory.undoStack[viewHistory.undoStack.length - 1];
   const cur = captureCurrentSnapshot("Undo");
   if (!top || !cur) return false;
@@ -178,11 +196,20 @@ function undoView(): boolean {
     current: cur,
     notice: `Undid ${top.label}`,
   };
-  restoreViewSnapshot(top);
+  if (!restoreViewSnapshot(top)) {
+    pendingHistoryOp = null;
+    return false;
+  }
   return true;
 }
 
 function redoView(): boolean {
+  if (pendingHistoryOp !== null) return false;
+  while (viewHistory.redoStack.length > 0) {
+    const candidate = viewHistory.redoStack[viewHistory.redoStack.length - 1];
+    if (isRestorableSnapshot(candidate)) break;
+    viewHistory.redoStack.pop();
+  }
   const top = viewHistory.redoStack[viewHistory.redoStack.length - 1];
   const cur = captureCurrentSnapshot("Redo");
   if (!top || !cur) return false;
@@ -192,7 +219,10 @@ function redoView(): boolean {
     current: cur,
     notice: `Redid ${top.label}`,
   };
-  restoreViewSnapshot(top);
+  if (!restoreViewSnapshot(top)) {
+    pendingHistoryOp = null;
+    return false;
+  }
   return true;
 }
 
@@ -578,6 +608,7 @@ function selectTable(
   clearHighlightTarget(state);
   ui.showLoading();
   ui.clearError();
+  sidebar.syncExpandedForActiveTable(name);
   sidebar.syncSidebarActiveState();
   bridge.postMessage({
     type: "selectTable",
@@ -656,6 +687,7 @@ function renderResult(result: QueryResultMsg): void {
       search: null,
     };
   }
+  sidebar.syncExpandedForActiveTable(getActiveTable(state.source));
   sidebar.syncSidebarActiveState();
 
   if (restoreEditor) {
@@ -1009,12 +1041,6 @@ function triggerExport(format: "csv" | "parquet" | "json"): void {
   });
 }
 
-function getSingleSchemaTableName(
-  tables: readonly SchemaTable[]
-): string | null {
-  return tables.length === 1 ? tables[0].name : null;
-}
-
 function syncAskAiButtonVisibility(): void {
   const visible =
     state.hasAiChat && state.settings.showAskAiButton !== false;
@@ -1078,14 +1104,75 @@ bridge.onMessage((msg: WebviewIncomingMessage) => {
       grid.applySettings(msg.settings);
       syncAskAiButtonVisibility();
       break;
-    case "schemaLoaded": {
-      const prevSingleTable = getSingleSchemaTableName(state.schemaTables);
-      state.schemaTables = msg.schema.tables;
-      const nextSingleTable = getSingleSchemaTableName(state.schemaTables);
-      if (nextSingleTable && nextSingleTable !== prevSingleTable) {
-        state.expandedTables.add(nextSingleTable);
+    case "sessionReset":
+      viewHistory.undoStack.length = 0;
+      viewHistory.redoStack.length = 0;
+      pendingHistoryOp = null;
+      pendingHistoryTransition = null;
+      pendingColumnFocus = null;
+      pendingInspectorColumn = null;
+      pendingRestoreEditor = null;
+      pendingResetEditorDirty = false;
+      state.pendingTable = null;
+      state.isLoadingResult = false;
+      state.expandedTables.clear();
+      state.autoExpandedTable = null;
+      state.lastActiveTable = null;
+      state.schemaFilterText = "";
+      els.schemaFilterInput.value = "";
+      state.editorDirty = false;
+      state.diff.hasSnapshot = false;
+      state.diff.hasDiff = false;
+      state.diff.pageState = null;
+      state.diff.tables = [];
+      els.diffViewBtn.style.display = "none";
+      inspector.close();
+      state.chart.result = null;
+      state.chart.error = null;
+      state.chart.loading = false;
+      state.chart.requestKey = null;
+      state.chart.pendingRequestKey = null;
+      state.sparklines.requestGen++;
+      state.sparklines.byColumn.clear();
+      state.sparklines.requestedColumns.clear();
+      state.sparklines.activeScope = null;
+      state.sparklines.activeRowCount = null;
+      state.sparklines.loading = false;
+      state.sparklines.resultId = null;
+      state.source = { kind: "empty" };
+      state.columns = [];
+      state.rows = [];
+      if (state.activeView !== "table") {
+        switchView("table");
       }
-      sidebar.renderSchemaTree();
+      ui.clearError();
+      ui.showLoading();
+      break;
+    case "schemaLoaded": {
+      state.schemaTables = msg.schema.tables;
+      const validNames = new Set(state.schemaTables.map((t) => t.name));
+      if (state.autoExpandedTable && !validNames.has(state.autoExpandedTable)) {
+        state.autoExpandedTable = null;
+      }
+      if (state.lastActiveTable && !validNames.has(state.lastActiveTable)) {
+        state.lastActiveTable = null;
+      }
+      const activeTable = state.pendingTable ?? getActiveTable(state.source);
+      if (activeTable) {
+        if (!sidebar.syncExpandedForActiveTable(activeTable)) {
+          sidebar.renderSchemaTree();
+        }
+      } else if (state.schemaTables.length === 1) {
+        const single = state.schemaTables[0].name;
+        if (!state.expandedTables.has(single) && state.lastActiveTable !== single) {
+          state.expandedTables.add(single);
+          state.autoExpandedTable = single;
+          state.lastActiveTable = single;
+        }
+        sidebar.renderSchemaTree();
+      } else {
+        sidebar.renderSchemaTree();
+      }
       editor.updateSchema(state.schemaTables, state.engineState.sqlDialect);
       syncEmptyState();
       if (!state.isLoadingResult) {

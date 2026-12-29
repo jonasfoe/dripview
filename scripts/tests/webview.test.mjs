@@ -2054,4 +2054,174 @@ describe("DripView webview DOM smoke tests", () => {
       await view.close();
     }
   });
+
+  it("auto-expands active table with accordion behavior while preserving manual pins and collapses", async () => {
+    const view = mountWebview();
+    try {
+      const { document, send } = view;
+      const multiSchema = {
+        tables: [
+          { name: "orders", rowCount: 10, columns: [{ name: "order_id", type: "INTEGER" }] },
+          { name: "customers", rowCount: 5, columns: [{ name: "customer_name", type: "VARCHAR" }] },
+          { name: "products", rowCount: 3, columns: [{ name: "sku", type: "VARCHAR" }] },
+        ],
+      };
+
+      send({ type: "schemaLoaded", schema: multiSchema });
+      assert.equal(document.querySelectorAll(".tree-col-name").length, 0);
+
+      // Opening `orders` auto-expands it
+      send({
+        type: "queryResult",
+        resultId: 1,
+        table: "orders",
+        columns: [{ name: "order_id", type: "INTEGER" }],
+        rows: [[1]],
+        totalRows: 10,
+        timeMs: 1,
+      });
+      assert.deepEqual(
+        Array.from(document.querySelectorAll(".tree-col-name")).map((el) => el.textContent),
+        ["order_id"]
+      );
+
+      // Switching to `customers` collapses auto-expanded `orders` and expands `customers`
+      send({
+        type: "queryResult",
+        resultId: 2,
+        table: "customers",
+        columns: [{ name: "customer_name", type: "VARCHAR" }],
+        rows: [["Alice"]],
+        totalRows: 5,
+        timeMs: 1,
+      });
+      assert.deepEqual(
+        Array.from(document.querySelectorAll(".tree-col-name")).map((el) => el.textContent),
+        ["customer_name"]
+      );
+
+      // Manually expanding `products` pins it even when switching back to `orders`
+      document.querySelectorAll(".tree-toggle")[2].click();
+      assert.deepEqual(
+        Array.from(document.querySelectorAll(".tree-col-name")).map((el) => el.textContent),
+        ["customer_name", "sku"]
+      );
+      send({
+        type: "queryResult",
+        resultId: 3,
+        table: "orders",
+        columns: [{ name: "order_id", type: "INTEGER" }],
+        rows: [[1]],
+        totalRows: 10,
+        timeMs: 1,
+      });
+      assert.deepEqual(
+        Array.from(document.querySelectorAll(".tree-col-name")).map((el) => el.textContent),
+        ["order_id", "sku"]
+      );
+
+      // Manually collapsing auto-expanded `orders` stays collapsed across schema refresh
+      document.querySelectorAll(".tree-toggle")[0].click();
+      send({ type: "schemaLoaded", schema: multiSchema });
+      assert.deepEqual(
+        Array.from(document.querySelectorAll(".tree-col-name")).map((el) => el.textContent),
+        ["sku"]
+      );
+
+      // sessionReset clears expanded state & filter input
+      const filterInput = document.getElementById("schema-filter-input");
+      if (filterInput) filterInput.value = "ord";
+      send({ type: "sessionReset" });
+      assert.equal(filterInput?.value ?? "", "");
+      send({ type: "schemaLoaded", schema: multiSchema });
+      assert.equal(document.querySelectorAll(".tree-col-name").length, 0);
+    } finally {
+      await view.close();
+    }
+  });
+
+  it("ignores stale chart results after cache hit and guards rapid undo and sparkline scroll requestGen", async () => {
+    const view = mountWebview();
+    try {
+      const { document, posted, send } = view;
+      send({
+        type: "queryResult",
+        resultId: 20,
+        table: "metrics",
+        columns: [
+          { name: "cat", type: "VARCHAR" },
+          { name: "val", type: "DOUBLE" },
+        ],
+        rows: [
+          ["A", 10],
+          ["B", 20],
+        ],
+        totalRows: 2,
+        timeMs: 1,
+      });
+
+      // Stale chart result with pendingRequestKey === null must be ignored
+      document.getElementById("chart-view-btn").click();
+      const chartReq = posted.filter((m) => m.type === "getChartQuery").at(-1);
+      assert.ok(chartReq);
+      send({
+        type: "chartResult",
+        resultId: 20,
+        requestKey: chartReq.requestKey,
+        result: {
+          request: chartReq.request,
+          xLabel: "val",
+          yLabel: "Count",
+          payload: {
+            kind: "histogram",
+            axisKind: "numeric",
+            bins: [{ low: 0, high: 20, count: 2, lowLabel: "0", highLabel: "20" }],
+            nonNullCount: 2,
+            nullCount: 0,
+            minLabel: "10",
+            maxLabel: "20",
+          },
+          sql: "SELECT 1",
+        },
+      });
+      send({
+        type: "chartResult",
+        resultId: 20,
+        requestKey: "stale-key-999",
+        error: "SHOULD BE IGNORED",
+      });
+      assert.equal(
+        document.getElementById("chart-panel")?.textContent?.includes("SHOULD BE IGNORED"),
+        false
+      );
+
+      // Sparkline message with mismatched requestGen must be ignored
+      document.getElementById("table-view-btn").click();
+      const sparkReq = posted.filter((m) => m.type === "getColumnSparklines").at(-1);
+      assert.ok(sparkReq);
+      assert.equal(typeof sparkReq.requestGen, "number");
+      send({
+        type: "columnSparklines",
+        resultId: 20,
+        requestGen: sparkReq.requestGen + 99,
+        sparklines: [
+          {
+            column: "val",
+            scope: "table",
+            totalRows: 999999,
+            nonNullCount: 999999,
+            nullCount: 0,
+            distinctCount: 5,
+            distinctEstimated: false,
+            kind: "numeric",
+            bins: [1, 2, 3],
+          },
+        ],
+      });
+      const sparkBtn = document.getElementById("sparklines-btn");
+      assert.equal(sparkBtn?.textContent?.includes("1M"), false);
+    } finally {
+      await view.close();
+    }
+  });
 });

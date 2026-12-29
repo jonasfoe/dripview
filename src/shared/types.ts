@@ -604,6 +604,7 @@ export type ExtensionMessage =
       columns?: string[];
       allowRemoteScan?: boolean;
       mode?: SparklineScanMode;
+      requestGen?: number;
     }
   | { type: "switchEngine"; target: "duckdb" | "native" }
   | { type: "selectDatasetSnapshot"; snapshotId: string | null };
@@ -758,6 +759,7 @@ export interface ColumnSparklinesMsg {
   type: "columnSparklines";
   resultId: number;
   sparklines: ColumnSparklineData[];
+  requestGen?: number;
 }
 
 export interface EngineStateMsg {

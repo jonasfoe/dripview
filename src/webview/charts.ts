@@ -1434,6 +1434,7 @@ export function createChartsController(deps: {
       state.chart.result = null;
       state.chart.error = null;
       state.chart.loading = false;
+      state.chart.pendingRequestKey = null;
       renderChart();
       return;
     }
@@ -1455,6 +1456,7 @@ export function createChartsController(deps: {
     }
     const req = buildCurrentRequest();
     if (!req) {
+      state.chart.pendingRequestKey = null;
       renderChart();
       return;
     }
@@ -1465,11 +1467,13 @@ export function createChartsController(deps: {
       (state.chart.result !== null || state.chart.error !== null)
     ) {
       state.chart.loading = false;
+      state.chart.pendingRequestKey = null;
       renderChart();
       return;
     }
     const resultId = getResultId(state.source);
     if (resultId === null) {
+      state.chart.pendingRequestKey = null;
       renderChart();
       return;
     }
@@ -1488,7 +1492,7 @@ export function createChartsController(deps: {
   function handleChartResult(msg: ChartResultMsg): void {
     if (msg.resultId !== getResultId(state.source)) return;
     if (
-      state.chart.pendingRequestKey !== null &&
+      state.chart.pendingRequestKey === null ||
       msg.requestKey !== state.chart.pendingRequestKey
     ) {
       return;

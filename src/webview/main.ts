@@ -509,6 +509,9 @@ const diff = createDiffController({
   ui,
   onRenderPagination: () => grid.renderPagination(),
   onDiffTablesUpdated: () => sidebar.renderSchemaTree(),
+  onViewChanged: (view) => {
+    inspector.syncVisibilityForActiveView(view);
+  },
 });
 
 // ─── Core orchestration ───
@@ -775,7 +778,9 @@ function renderResult(result: QueryResultMsg): void {
     els.gridWrapper.style.display = "flex";
     els.chartPanel.style.display = "none";
     els.diffPanel.style.display = "none";
+    inspector.syncVisibilityForActiveView("table");
     sidebar.syncSidebarActiveState();
+    sparklines.syncTableView();
     grid.renderGrid();
   } else {
     els.diffViewBtn.classList.remove("active");

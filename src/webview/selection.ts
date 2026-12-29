@@ -558,6 +558,11 @@ export function createSelectionController(deps: {
           `tbody tr[data-row="${focusRow}"]`
         ) as HTMLTableRowElement | null);
     const targetCell = targetTr?.cells[state.selection.focus.col + 1];
+    const theadHeight =
+      els.dataGrid.querySelector("thead")?.getBoundingClientRect().height ?? 0;
+    if (theadHeight > 0) {
+      els.gridContainer.style.scrollPaddingTop = `${Math.ceil(theadHeight) + 4}px`;
+    }
     targetCell?.scrollIntoView({ block: "nearest", inline: "nearest" });
   });
 

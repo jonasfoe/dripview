@@ -697,7 +697,9 @@ body.vscode-high-contrast-light .btn-ai {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 10px;
+  row-gap: 4px;
   padding: 3px 14px;
   border-bottom: 1px solid var(--vscode-panel-border, transparent);
   min-height: 26px;
@@ -1916,6 +1918,8 @@ body.vscode-high-contrast-light .btn-ai {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
+  row-gap: 4px;
   padding: 5px 14px;
   border-top: 1px solid var(--vscode-panel-border, transparent);
   font-size: 12px;
@@ -1931,6 +1935,7 @@ body.vscode-high-contrast-light .btn-ai {
 .pagination-controls {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 4px;
 }
 
@@ -2102,6 +2107,8 @@ body.vscode-high-contrast-light .btn-ai {
 .view-toggle-right {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
+  max-width: 100%;
   gap: 4px;
   flex-shrink: 0;
 }

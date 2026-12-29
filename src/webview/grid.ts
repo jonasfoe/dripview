@@ -1568,9 +1568,9 @@ export function createGridController(deps: {
         ? !state.hasMore
         : viewPage >= viewTotalPages - 1;
     const lastDisabled =
-      (!isDiff && isEstimated) || viewPage >= viewTotalPages - 1;
+      (!isDiff && (unknownTotal || isEstimated)) || viewPage >= viewTotalPages - 1;
     const lastTitle =
-      !isDiff && isEstimated
+      !isDiff && (unknownTotal || isEstimated)
         ? "Run Exact count to jump to the last page"
         : "Last page";
 

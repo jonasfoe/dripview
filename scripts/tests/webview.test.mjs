@@ -2224,4 +2224,150 @@ describe("DripView webview DOM smoke tests", () => {
       await view.close();
     }
   });
+
+  it("disables Last page for unknown totals, closes inspector & cleans up diff popover listeners, and exports SVG legends without CSS vars", async () => {
+    const view = mountWebview();
+    try {
+      const { document, posted, send } = view;
+
+      // 1. Unknown total row count disables #last-btn
+      send({
+        type: "queryResult",
+        resultId: 30,
+        table: "stream_items",
+        columns: [
+          { name: "cat", type: "VARCHAR" },
+          { name: "val", type: "DOUBLE" },
+        ],
+        rows: Array.from({ length: 10 }, (_, i) => [i % 2 === 0 ? "A" : "B", i + 1]),
+        totalRows: -1,
+        hasMore: true,
+        timeMs: 1,
+      });
+      const lastBtn = document.getElementById("last-btn");
+      assert.ok(lastBtn);
+      assert.equal(lastBtn.disabled, true);
+      assert.equal(lastBtn.title, "Run Exact count to jump to the last page");
+
+      // 2. Diff transition hides open inspector & cleans up key popover listeners
+      const inspectBtn = document.querySelector(".col-inspect-btn");
+      assert.ok(inspectBtn);
+      inspectBtn.click();
+      const drawer = document.getElementById("column-inspector");
+      assert.ok(drawer);
+      assert.notEqual(drawer.style.display, "none");
+
+      const diffPayload = {
+        type: "diffResult",
+        snapshotLabel: "v1",
+        currentLabel: "v2",
+        columns: [
+          { name: "id", type: "BIGINT" },
+          { name: "val", type: "DOUBLE" },
+        ],
+        sharedColumns: ["id", "val"],
+        keyColumns: ["id"],
+        autoKeyColumns: ["id"],
+        rows: [{ status: "changed", rowIndex: 0, cells: [1, 20], changedCells: [{ col: 1, oldVal: 10, newVal: 20 }] }],
+        summary: { added: 0, removed: 0, changed: 1, unchanged: 0 },
+        page: 0,
+        pageSize: 100,
+        totalRows: 1,
+        onlyChanges: false,
+      };
+      send(diffPayload);
+      assert.equal(drawer.style.display, "none");
+
+      const origAdd = document.addEventListener.bind(document);
+      const origRemove = document.removeEventListener.bind(document);
+      let addedClicks = 0;
+      let removedClicks = 0;
+      document.addEventListener = (type, listener, opts) => {
+        if (type === "click") addedClicks++;
+        return origAdd(type, listener, opts);
+      };
+      document.removeEventListener = (type, listener, opts) => {
+        if (type === "click") removedClicks++;
+        return origRemove(type, listener, opts);
+      };
+      try {
+        const keyBtn = document.getElementById("diff-key-btn");
+        assert.ok(keyBtn);
+        keyBtn.click();
+        await new Promise((r) => setTimeout(r, 15));
+        assert.equal(addedClicks, 1);
+        send(diffPayload);
+        assert.equal(removedClicks, 1);
+        assert.equal(document.querySelector(".diff-key-popover"), null);
+
+        // Also test closing before the setTimeout(0) registers listener
+        keyBtn.click();
+        send(diffPayload);
+        await new Promise((r) => setTimeout(r, 15));
+        assert.equal(addedClicks, 1);
+      } finally {
+        document.addEventListener = origAdd;
+        document.removeEventListener = origRemove;
+      }
+
+      // Leaving diff via queryResult restores table sparkline state & inspector visibility
+      send({
+        type: "queryResult",
+        resultId: 31,
+        table: "stream_items",
+        columns: [
+          { name: "cat", type: "VARCHAR" },
+          { name: "val", type: "DOUBLE" },
+        ],
+        rows: [
+          ["A", 10],
+          ["B", 20],
+        ],
+        totalRows: 2,
+        timeMs: 1,
+      });
+      assert.equal(document.getElementById("grid-wrapper").style.display, "flex");
+      assert.notEqual(drawer.style.display, "none");
+
+      // 3. Exported grouped chart SVG includes legend labels and resolves var(--vscode-font-family)
+      document.getElementById("chart-view-btn").click();
+      const chartReq = posted.filter((m) => m.type === "getChartQuery").at(-1);
+      assert.ok(chartReq);
+      send({
+        type: "chartResult",
+        resultId: 31,
+        requestKey: chartReq.requestKey,
+        result: {
+          request: chartReq.request,
+          xLabel: "cat",
+          yLabel: "val",
+          payload: {
+            kind: "category",
+            horizontal: false,
+            categories: ["A", "B"],
+            series: [
+              { name: "North", values: [10, 20] },
+              { name: "South", values: [15, 5] },
+            ],
+          },
+          sql: "SELECT 1",
+        },
+      });
+      const exportBtn = document.getElementById("chart-export-svg-btn");
+      assert.ok(exportBtn);
+      assert.equal(exportBtn.disabled, false);
+      exportBtn.click();
+      const saveMsg = posted.filter((m) => m.type === "saveImage").at(-1);
+      assert.ok(saveMsg);
+      const b64 = saveMsg.dataUrl.split(",")[1];
+      const svgText = Buffer.from(b64, "base64").toString("utf8");
+      assert.match(svgText, /chart-export-legend/);
+      assert.match(svgText, />North</);
+      assert.match(svgText, />South</);
+      assert.equal(svgText.includes("var(--vscode-font-family"), false);
+      assert.equal(svgText.includes("var("), false);
+    } finally {
+      await view.close();
+    }
+  });
 });

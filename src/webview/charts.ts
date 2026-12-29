@@ -156,6 +156,7 @@ export function createChartsController(deps: {
   let lastWidth = 0;
   let lastHeight = 0;
   let resizeRaf: number | null = null;
+  let lastRenderedLegend: { name: string; color: string }[] = [];
 
   function syncActionButtons(): void {
     const hasResult = Boolean(state.chart.result) && !state.chart.loading;
@@ -1094,6 +1095,7 @@ export function createChartsController(deps: {
 
   function renderChart(): void {
     syncControlVisibility();
+    lastRenderedLegend = [];
 
     if (!state.columns.length) {
       els.chartCanvas.innerHTML =
@@ -1277,6 +1279,7 @@ export function createChartsController(deps: {
       ctx = renderHistogram(result, payload, width, height);
     }
 
+    lastRenderedLegend = ctx.legend;
     const legendHtml =
       ctx.legend.length > 0
         ? `<div class="chart-legend">${ctx.legend
@@ -1323,22 +1326,105 @@ export function createChartsController(deps: {
     const styles = getComputedStyle(document.documentElement);
     const bgColor =
       styles.getPropertyValue("--vscode-editor-background").trim() || "#1e1e1e";
+    const resolvedFontFamily = resolveCssVarExpr(FONT_FAMILY, styles);
     const vb = clone.getAttribute("viewBox")?.split(/\s+/).map(Number) ?? [
       0,
       0,
       640,
       360,
     ];
-    const bgRect = document.createElementNS("http://www.w3.org/2000/svg", "rect");
-    bgRect.setAttribute("x", String(vb[0] ?? 0));
-    bgRect.setAttribute("y", String(vb[1] ?? 0));
-    bgRect.setAttribute("width", String(vb[2] ?? 640));
-    bgRect.setAttribute("height", String(vb[3] ?? 360));
+    const vbX = Number.isFinite(vb[0]) ? vb[0] : 0;
+    const vbY = Number.isFinite(vb[1]) ? vb[1] : 0;
+    const vbW = Number.isFinite(vb[2]) && vb[2] > 0 ? vb[2] : 640;
+    const vbH = Number.isFinite(vb[3]) && vb[3] > 0 ? vb[3] : 360;
+
+    const svgNs = "http://www.w3.org/2000/svg";
+    let legendPad = 0;
+    const legendRows: { name: string; color: string; x: number; w: number }[][] = [];
+    if (lastRenderedLegend.length > 0) {
+      const maxRowW = Math.max(120, vbW - 24);
+      let currentRow: { name: string; color: string; x: number; w: number }[] = [];
+      let cursorX = 0;
+      for (const item of lastRenderedLegend) {
+        const label = truncateLabel(item.name, 26);
+        const itemW = Math.ceil(14 + estimateTextWidth(label, 10) + 14);
+        if (currentRow.length > 0 && cursorX + itemW > maxRowW) {
+          legendRows.push(currentRow);
+          currentRow = [];
+          cursorX = 0;
+        }
+        currentRow.push({ name: label, color: item.color, x: cursorX, w: itemW });
+        cursorX += itemW;
+      }
+      if (currentRow.length > 0) legendRows.push(currentRow);
+      legendPad = legendRows.length * 18 + 8;
+    }
+
+    if (legendPad > 0) {
+      const contentGroup = document.createElementNS(svgNs, "g");
+      contentGroup.setAttribute("transform", `translate(0, ${legendPad})`);
+      while (clone.firstChild) {
+        contentGroup.appendChild(clone.firstChild);
+      }
+      clone.appendChild(contentGroup);
+      clone.setAttribute(
+        "viewBox",
+        `${vbX} ${vbY} ${vbW} ${vbH + legendPad}`
+      );
+      const rawHeight = Number(clone.getAttribute("height"));
+      if (clone.hasAttribute("height") && Number.isFinite(rawHeight)) {
+        clone.setAttribute("height", String(rawHeight + legendPad));
+      }
+    }
+
+    const bgRect = document.createElementNS(svgNs, "rect");
+    bgRect.setAttribute("x", String(vbX));
+    bgRect.setAttribute("y", String(vbY));
+    bgRect.setAttribute("width", String(vbW));
+    bgRect.setAttribute("height", String(vbH + legendPad));
     bgRect.setAttribute("fill", bgColor);
     clone.insertBefore(bgRect, clone.firstChild);
 
+    if (legendRows.length > 0) {
+      const legendGroup = document.createElementNS(svgNs, "g");
+      legendGroup.setAttribute("class", "chart-export-legend");
+      const textFill = resolveCssVarExpr(AXIS_TEXT_COLOR, styles);
+      for (let ri = 0; ri < legendRows.length; ri++) {
+        const row = legendRows[ri];
+        const rowW = row.reduce((sum, item) => sum + item.w, 0) - 14;
+        const startX = vbX + Math.max(12, (vbW - rowW) / 2);
+        const rowY = vbY + 14 + ri * 18;
+        for (const item of row) {
+          const swatch = document.createElementNS(svgNs, "rect");
+          swatch.setAttribute("x", (startX + item.x).toFixed(1));
+          swatch.setAttribute("y", (rowY - 8).toFixed(1));
+          swatch.setAttribute("width", "10");
+          swatch.setAttribute("height", "10");
+          swatch.setAttribute("rx", "2");
+          swatch.setAttribute("fill", resolveCssVarExpr(item.color, styles));
+          legendGroup.appendChild(swatch);
+
+          const text = document.createElementNS(svgNs, "text");
+          text.setAttribute("x", (startX + item.x + 14).toFixed(1));
+          text.setAttribute("y", rowY.toFixed(1));
+          text.setAttribute("fill", textFill);
+          text.setAttribute("font-size", "10");
+          text.setAttribute("font-family", resolvedFontFamily);
+          text.textContent = item.name;
+          legendGroup.appendChild(text);
+        }
+      }
+      clone.insertBefore(legendGroup, bgRect.nextSibling);
+    }
+
+    clone.setAttribute("font-family", resolvedFontFamily);
+    const rootStyle = clone.getAttribute("style");
+    if (rootStyle && rootStyle.includes("var(")) {
+      clone.setAttribute("style", resolveCssVarExpr(rootStyle, styles));
+    }
+
     clone.querySelectorAll("*").forEach((el) => {
-      for (const attr of ["fill", "stroke", "color"]) {
+      for (const attr of ["fill", "stroke", "color", "font-family"]) {
         const val = el.getAttribute(attr);
         if (val && val.includes("var(")) {
           el.setAttribute(attr, resolveCssVarExpr(val, styles));

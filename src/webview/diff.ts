@@ -21,8 +21,19 @@ export function createDiffController(deps: {
   ui: UiChrome;
   onRenderPagination: () => void;
   onDiffTablesUpdated?: () => void;
+  onViewChanged?: (view: "diff") => void;
 }): DiffController {
-  const { state, els, bridge, ui, onRenderPagination, onDiffTablesUpdated } = deps;
+  const {
+    state,
+    els,
+    bridge,
+    ui,
+    onRenderPagination,
+    onDiffTablesUpdated,
+    onViewChanged,
+  } = deps;
+  let activeDocClickHandler: ((ev: MouseEvent) => void) | null = null;
+  let activeDocClickTimer: ReturnType<typeof setTimeout> | null = null;
 
   function takeSnapshot(): void {
     const resultId = getResultId(state.source);
@@ -70,6 +81,14 @@ export function createDiffController(deps: {
   }
 
   function closeKeyPopover(): void {
+    if (activeDocClickTimer !== null) {
+      clearTimeout(activeDocClickTimer);
+      activeDocClickTimer = null;
+    }
+    if (activeDocClickHandler) {
+      document.removeEventListener("click", activeDocClickHandler);
+      activeDocClickHandler = null;
+    }
     document.querySelectorAll(".diff-key-popover").forEach((el) => el.remove());
   }
 
@@ -170,10 +189,13 @@ export function createDiffController(deps: {
       const target = ev.target as HTMLElement | null;
       if (target?.closest(".diff-key-popover") || target === anchor) return;
       closeKeyPopover();
-      document.removeEventListener("click", onDocClick);
     };
-    setTimeout(() => {
-      document.addEventListener("click", onDocClick);
+    activeDocClickHandler = onDocClick;
+    activeDocClickTimer = setTimeout(() => {
+      activeDocClickTimer = null;
+      if (activeDocClickHandler === onDocClick) {
+        document.addEventListener("click", onDocClick);
+      }
     }, 0);
   }
 
@@ -437,6 +459,7 @@ export function createDiffController(deps: {
     els.diffViewBtn.classList.add("active");
     els.sparklinesBtn.style.display = "none";
     ui.setViewControlsVisible(true);
+    onViewChanged?.("diff");
     onRenderPagination();
     onDiffTablesUpdated?.();
   }

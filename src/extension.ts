@@ -5,6 +5,7 @@ import { ensureAiNoticeAcknowledged } from "./aiNotice";
 import { registerDripViewTools } from "./aiTools";
 import {
   listRemoteConnections,
+  registerRawRemoteDatasetUri,
   setTransientMotherDuckToken,
 } from "./connectionResolver";
 import { receiveConnectionParams } from "./credentialInbox";
@@ -536,10 +537,9 @@ export function activate(context: vscode.ExtensionContext): DripViewApi {
       setTransientMotherDuckToken(parsed.normalizedUri, motherDuckToken);
     }
 
-    await DripViewPanel.createOrShow(
-      context,
-      vscode.Uri.parse(parsed.normalizedUri)
-    );
+    const targetUri = vscode.Uri.parse(parsed.normalizedUri);
+    registerRawRemoteDatasetUri(targetUri.toString(), parsed.normalizedUri);
+    await DripViewPanel.createOrShow(context, targetUri);
   };
 
   let scratchpadCounter = 0;

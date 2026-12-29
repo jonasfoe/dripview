@@ -1,5 +1,6 @@
 import * as vscode from "vscode";
 import * as path from "path";
+import { resolveRawRemoteDatasetUri } from "./connectionResolver";
 import { formatVirtualDisplayLabel } from "./gitSupport";
 import {
   isRemoteDatasetUri,
@@ -23,7 +24,7 @@ function initialTabLabel(uri: vscode.Uri): string {
   if (uri.scheme.toLowerCase() === SCRATCHPAD_URI_SCHEME) {
     return formatScratchpadLabel(uri);
   }
-  const raw = uri.toString(true);
+  const raw = resolveRawRemoteDatasetUri(uri);
   if (isRemoteDatasetUri(raw)) {
     try {
       return parseRemoteDatasetUri(raw).displayLabel;

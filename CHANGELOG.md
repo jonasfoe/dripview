@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **MySQL filter literal escaping:** Escaped backslashes and NUL bytes when generating MySQL filter SQL string literals (preventing literal breakout and preserving literal `%`/`_`/`\` in `contains` filters).
 - **Git revision validation:** Rejected Git refs starting with `-` or containing control characters before invoking `git show` in Git Diff.
 
+### Fixed
+- **Provider reconnect & Scratchpad idle-detach stability:** Serialized `reconnect()` through the connection operation queue, avoided duplicate `git_base_2` attachments on refresh, and detached only local DuckDB/SQLite file attachments on idle so in-memory Scratchpad/XLSX tables stay intact.
+- **Attached files, URLs, and presigned remote URIs:** Kept attached non-DB files and remote URLs visible in the Schema tree without duplicates or read-only errors, returned accurate `isInMemoryDataSource` state for attached remote databases, and preserved raw percent-encoded / presigned remote dataset URLs.
+
 ## [0.11.0] - 2026-12-28
 
 ### Added

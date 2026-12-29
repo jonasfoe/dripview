@@ -215,6 +215,7 @@ export class DuckDBProvider implements IDataProvider {
   private tableCatalog = new Map<string, TableCatalogEntry>();
   private readonly tableRowCountCache = new Map<string, RowCountCacheEntry>();
   private attachedSources: AttachedSource[] = [];
+  private readonly detachedLocalDbAliases = new Set<string>();
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
   private activeOps = 0;
   private opChain: Promise<void> = Promise.resolve();
@@ -272,6 +273,10 @@ export class DuckDBProvider implements IDataProvider {
     return this.connection !== null;
   }
 
+  hasAttachedAlias(alias: string): boolean {
+    return this.attachedSources.some((s) => s.alias === alias);
+  }
+
   async connect(): Promise<void> {
     this.disposed = false;
     await this.ensureConnected();
@@ -279,13 +284,36 @@ export class DuckDBProvider implements IDataProvider {
   }
 
   async reconnect(): Promise<void> {
-    this.adapter.onReconnect?.();
-    this.tableRowCountCache.clear();
-    await this.closeHandlesAsync();
-    if (this.onReconnectCallback) {
-      await this.onReconnectCallback();
+    if (this.disposed) {
+      return;
     }
-    await this.connect();
+    const run = this.opChain.then(async () => {
+      if (this.disposed) {
+        return;
+      }
+      this.clearIdleTimer();
+      this.activeOps++;
+      try {
+        this.adapter.onReconnect?.();
+        this.tableRowCountCache.clear();
+        this.detachedLocalDbAliases.clear();
+        await this.closeHandlesAsync();
+        if (this.onReconnectCallback) {
+          await this.onReconnectCallback();
+        }
+        await this.ensureConnected();
+      } finally {
+        this.activeOps--;
+        if (this.activeOps === 0) {
+          this.scheduleIdleClose();
+        }
+      }
+    });
+    this.opChain = run.then(
+      () => undefined,
+      () => undefined
+    );
+    return run;
   }
 
   setRemoteRowEstimates(estimates: ReadonlyMap<string, number>): void {
@@ -364,18 +392,61 @@ export class DuckDBProvider implements IDataProvider {
     const hasLocalDbAttachment = this.attachedSources.some(
       (s) => s.kind === "duckdb" || s.kind === "sqlite"
     );
-    if (
-      (!hasLocalDbAttachment && !this.adapter.holdsFileLock()) ||
-      this.disposed
-    ) {
+    const holdsPrimaryLock = this.adapter.holdsFileLock();
+    if ((!hasLocalDbAttachment && !holdsPrimaryLock) || this.disposed) {
       return;
     }
     this.clearIdleTimer();
     this.idleTimer = setTimeout(() => {
       this.idleTimer = null;
-      if (this.activeOps === 0 && !this.disposed) {
-        void this.closeHandlesAsync();
+      if (this.activeOps !== 0 || this.disposed) {
+        return;
       }
+      if (holdsPrimaryLock) {
+        const run = this.opChain.then(async () => {
+          if (this.activeOps === 0 && !this.disposed) {
+            await this.closeHandlesAsync();
+          }
+        });
+        this.opChain = run.then(
+          () => undefined,
+          () => undefined
+        );
+        return;
+      }
+      // For in-memory/scratchpad/XLSX sessions, only detach local DB files on idle so
+      // in-memory tables and loaded sheets stay intact while OS file locks are released.
+      const run = this.opChain.then(async () => {
+        if (this.activeOps !== 0 || this.disposed || !this.connection) {
+          return;
+        }
+        const conn = this.connection;
+        const localDbSources = this.attachedSources.filter(
+          (s) =>
+            (s.kind === "duckdb" || s.kind === "sqlite") &&
+            !this.detachedLocalDbAliases.has(s.alias)
+        );
+        if (localDbSources.length === 0) {
+          return;
+        }
+        try {
+          await conn.run("USE memory");
+        } catch {
+          /* ignore */
+        }
+        for (const src of localDbSources) {
+          try {
+            await conn.run(`DETACH IF EXISTS ${quoteIdent(src.alias)}`);
+            this.detachedLocalDbAliases.add(src.alias);
+          } catch {
+            /* ignore detach errors on idle */
+          }
+        }
+      });
+      this.opChain = run.then(
+        () => undefined,
+        () => undefined
+      );
     }, DuckDBProvider.IDLE_CLOSE_MS);
     this.idleTimer.unref?.();
   }
@@ -420,6 +491,7 @@ export class DuckDBProvider implements IDataProvider {
     this.connection = null;
     this.instance = null;
     this.ownsInstance = false;
+    this.detachedLocalDbAliases.clear();
     if (owns) {
       this.loadedExtensions.clear();
     }
@@ -476,6 +548,18 @@ export class DuckDBProvider implements IDataProvider {
       this.activeOps++;
       try {
         const conn = await this.ensureConnected();
+        if (this.detachedLocalDbAliases.size > 0) {
+          const extSet = this.effectiveLoadedExtensions();
+          for (const src of this.attachedSources) {
+            if (this.detachedLocalDbAliases.has(src.alias)) {
+              await applyAttachedSource(conn, src, {
+                isRemotePrimary: this.adapter.kind === "remote",
+                loadedExtensions: extSet,
+              });
+              this.detachedLocalDbAliases.delete(src.alias);
+            }
+          }
+        }
         return await fn(conn);
       } finally {
         this.activeOps--;
@@ -546,7 +630,10 @@ export class DuckDBProvider implements IDataProvider {
   private excludeTempNames(): ReadonlySet<string> | undefined {
     const names: string[] = [];
     for (const src of this.attachedSources) {
-      if (src.kind === "file" && src.useTempView) {
+      if (
+        (src.kind === "file" && src.useTempView) ||
+        (src.kind === "remote-url" && !src.isAttachedDb && src.useTempView)
+      ) {
         names.push(src.alias);
       }
     }
@@ -731,6 +818,7 @@ export class DuckDBProvider implements IDataProvider {
     this.interrupt();
     const drain = this.opChain.catch(() => undefined);
     this.attachedSources = [];
+    this.detachedLocalDbAliases.clear();
     this.tableCatalog.clear();
     this.tableRowCountCache.clear();
     void this.closeHandlesAsync(drain).finally(() => {
@@ -827,10 +915,7 @@ export class DuckDBProvider implements IDataProvider {
               kind: "file",
               filePath,
               alias: safeAlias,
-              useTempView:
-                !this.useDedicatedInstance ||
-                (!this.adapter.isInMemoryDataSource &&
-                  this.adapter.kind !== "remote"),
+              useTempView: true,
             };
       await this.attachSource(activeConn, src);
       return safeAlias;
@@ -888,11 +973,7 @@ export class DuckDBProvider implements IDataProvider {
         alias || parsed.tableName,
         existingDbs
       );
-      const useTempView =
-        !isAttachedDb &&
-        (!this.useDedicatedInstance ||
-          (!this.adapter.isInMemoryDataSource &&
-            this.adapter.kind !== "remote"));
+      const useTempView = !isAttachedDb;
       const src: AttachedSource = {
         kind: "remote-url",
         parsed,

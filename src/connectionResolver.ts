@@ -466,6 +466,20 @@ export async function inspectRemoteEngineSwitch(
 }
 
 const transientMotherDuckTokens = new Map<string, string>();
+const rawRemoteDatasetUris = new Map<string, string>();
+
+export function registerRawRemoteDatasetUri(
+  vscodeUriKey: string,
+  normalizedUri: string
+): void {
+  if (vscodeUriKey && normalizedUri) {
+    rawRemoteDatasetUris.set(vscodeUriKey, normalizedUri);
+  }
+}
+
+export function resolveRawRemoteDatasetUri(uri: vscode.Uri): string {
+  return rawRemoteDatasetUris.get(uri.toString()) ?? uri.toString(false);
+}
 
 export function setTransientMotherDuckToken(
   normalizedUri: string,
@@ -503,6 +517,7 @@ export async function createProviderForUri(
     });
   }
 
+  const rawRemoteCandidate = resolveRawRemoteDatasetUri(uri);
   const uriStr = uri.toString(true);
   if (uri.scheme.toLowerCase() === SCRATCHPAD_URI_SCHEME) {
     const label = formatScratchpadLabel(uri);
@@ -511,8 +526,8 @@ export async function createProviderForUri(
       sourceTooltip: `${label} (in-memory DuckDB)`,
     });
   }
-  if (isRemoteDatasetUri(uriStr)) {
-    const parsed = parseRemoteDatasetUri(uriStr);
+  if (isRemoteDatasetUri(rawRemoteCandidate)) {
+    const parsed = parseRemoteDatasetUri(rawRemoteCandidate);
     const motherDuckToken = consumeTransientMotherDuckToken(parsed.normalizedUri);
     return new DuckDBProvider(parsed.normalizedUri, undefined, undefined, {
       sourceLabel: parsed.displayLabel,

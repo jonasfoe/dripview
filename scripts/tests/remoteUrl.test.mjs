@@ -17,6 +17,7 @@ async function loadModules() {
         export * from "./src/scratchpadUri";
         export { createDuckDBSourceAdapter, RemoteUrlAdapter, ScratchpadAdapter } from "./src/duckdbAdapters";
         export { DuckDBProvider } from "./src/duckdbProvider";
+        export { registerRawRemoteDatasetUri, resolveRawRemoteDatasetUri } from "./src/connectionResolver";
       `,
       resolveDir: REPO_ROOT,
       loader: "ts",
@@ -232,6 +233,63 @@ describe("remoteDatasetUri parsing and browser URL resolution", () => {
       assert.equal(typeof provider.attachRemoteUrl, "function");
     } finally {
       provider.dispose();
+    }
+  });
+
+  it("preserves raw percent-encoded presigned URLs, detaches only local DBs on idle, and serializes reconnect", async () => {
+    const mod = await loadModules();
+    const { mkdtempSync, rmSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const rawPresigned =
+      "https://example.com/bucket/a%2Fb%2Bc.parquet?X-Amz-Signature=abc%2F123%2B456%3D%3D";
+    const fakeUri = {
+      toString(skipEncoding) {
+        return skipEncoding
+          ? "https://example.com/bucket/a/b+c.parquet?X-Amz-Signature=abc/123+456=="
+          : "https://example.com/bucket/a%252Fb%252Bc.parquet?X-Amz-Signature=abc%252F123%252B456%253D%253D";
+      },
+    };
+    mod.registerRawRemoteDatasetUri(fakeUri.toString(false), rawPresigned);
+    assert.equal(mod.resolveRawRemoteDatasetUri(fakeUri), rawPresigned);
+
+    // Scratchpad + attached local DB: idle detach must keep in-memory tables intact and re-attach DB on next query.
+    const tmpDir = mkdtempSync(join(tmpdir(), "dripview-trackc-"));
+    const dbPath = join(tmpDir, "side.duckdb");
+    try {
+      const creator = new mod.DuckDBProvider(mod.createScratchpadUriString(90));
+      try {
+        await creator.runQuery(`ATTACH '${dbPath.replace(/'/g, "''")}' AS side`);
+        await creator.runQuery("CREATE TABLE side.items AS SELECT 7 AS id, 'ok' AS label");
+        await creator.runQuery("DETACH side");
+      } finally {
+        creator.dispose();
+      }
+
+      const sp = new mod.DuckDBProvider(mod.createScratchpadUriString(91));
+      try {
+        await sp.runQuery("CREATE TABLE local_mem AS SELECT 42 AS answer");
+        const dbAlias = await sp.attachDatabase(dbPath, "side");
+        assert.equal(sp.hasAttachedAlias(dbAlias), true);
+
+        // Wait past 1s IDLE_CLOSE_MS so idle handler detaches `side` without closing Scratchpad.
+        await new Promise((resolve) => setTimeout(resolve, 1150));
+
+        // In-memory table must still exist AND attached DB must auto-reattach seamlessly.
+        const memRes = await sp.runQuery("SELECT answer FROM local_mem");
+        assert.equal(Number(memRes.rows[0][0]), 42);
+        const sideRes = await sp.runQuery(`SELECT label FROM "${dbAlias}".items`);
+        assert.equal(sideRes.rows[0][0], "ok");
+
+        // Serialized reconnect() must succeed and preserve attached alias.
+        await Promise.all([sp.reconnect(), sp.reconnect()]);
+        assert.equal(sp.hasAttachedAlias(dbAlias), true);
+        const afterReconn = await sp.runQuery(`SELECT label FROM "${dbAlias}".items`);
+        assert.equal(afterReconn.rows[0][0], "ok");
+      } finally {
+        sp.dispose();
+      }
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 });

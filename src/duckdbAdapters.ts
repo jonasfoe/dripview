@@ -1175,10 +1175,13 @@ export class RemoteDbAdapter implements DuckDBSourceAdapter {
 
 export class RemoteUrlAdapter implements DuckDBSourceAdapter {
   readonly kind = "remote-url" as const;
-  readonly isInMemoryDataSource = true;
   private isShared = false;
   private attachedAlias: string | null = null;
   private isAttachedDb = false;
+
+  get isInMemoryDataSource(): boolean {
+    return !this.isAttachedDb;
+  }
 
   constructor(
     private readonly parsed: ParsedRemoteDatasetUri,

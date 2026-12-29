@@ -1534,10 +1534,19 @@ export class DripViewSession implements vscode.Disposable {
           if (isRefresh) {
             this.activeResult = null;
             this.diffCtrl.clearForSwitchOrRefresh();
-            this.attachedSourceAliases.clear();
+            if (!(this.provider instanceof DuckDBProvider)) {
+              this.attachedSourceAliases.clear();
+            }
             await this.provider.reconnect();
             if (isStale()) break;
-            if (this.gitDiffConfig && this.provider instanceof DuckDBProvider) {
+            if (
+              this.gitDiffConfig &&
+              this.provider instanceof DuckDBProvider &&
+              !(
+                this.diffCtrl.baseAlias &&
+                this.provider.hasAttachedAlias(this.diffCtrl.baseAlias)
+              )
+            ) {
               await this.diffCtrl.attachGitBase(
                 this.provider,
                 this.gitDiffConfig

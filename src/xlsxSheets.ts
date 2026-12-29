@@ -32,17 +32,36 @@ interface ZipEntryInfo {
   localHeaderOffset: number;
 }
 
-function decodeXmlEntities(str: string): string {
-  return str
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/&#(\d+);/g, (_m, dec) => String.fromCodePoint(Number(dec)))
-    .replace(/&#x([0-9a-fA-F]+);/g, (_m, hex) =>
-      String.fromCodePoint(parseInt(hex, 16))
-    );
+export function decodeXmlEntities(str: string): string {
+  return str.replace(
+    /&(?:(amp|lt|gt|quot|apos)|#(\d+)|#x([0-9a-fA-F]+));/g,
+    (match, named, dec, hex) => {
+      if (named) {
+        switch (named) {
+          case "amp":
+            return "&";
+          case "lt":
+            return "<";
+          case "gt":
+            return ">";
+          case "quot":
+            return '"';
+          case "apos":
+            return "'";
+        }
+      }
+      const cp = dec ? Number.parseInt(dec, 10) : Number.parseInt(hex, 16);
+      if (!Number.isFinite(cp) || cp < 0 || cp > 0x10ffff) return match;
+      return String.fromCodePoint(cp);
+    }
+  );
+}
+
+function getXmlAttr(attrs: string, namePattern: string): string | undefined {
+  const re = new RegExp(`(?:^|\\s)(?:${namePattern})\\s*=\\s*(?:"([^"]*)"|'([^']*)')`);
+  const match = re.exec(attrs);
+  if (!match) return undefined;
+  return match[1] ?? match[2];
 }
 
 function indexZipEntries(buf: Buffer): Map<string, ZipEntryInfo> | null {
@@ -143,11 +162,11 @@ function parseWorkbookRels(relsXml: string): Map<string, string> {
   let match: RegExpExecArray | null;
   while ((match = relRegex.exec(relsXml)) !== null) {
     const attrs = match[1];
-    const idMatch = /\bId="([^"]+)"/.exec(attrs);
-    const targetMatch = /\bTarget="([^"]+)"/.exec(attrs);
-    if (!idMatch || !targetMatch) continue;
-    const id = decodeXmlEntities(idMatch[1]);
-    const target = normalizeWorksheetTarget(decodeXmlEntities(targetMatch[1]));
+    const idRaw = getXmlAttr(attrs, "Id");
+    const targetRaw = getXmlAttr(attrs, "Target");
+    if (!idRaw || !targetRaw) continue;
+    const id = decodeXmlEntities(idRaw);
+    const target = normalizeWorksheetTarget(decodeXmlEntities(targetRaw));
     relMap.set(id, target);
   }
   return relMap;
@@ -535,16 +554,16 @@ export function readXlsxSheetMetadata(filePath: string): XlsxSheetMeta[] {
     let match: RegExpExecArray | null;
     while ((match = sheetRegex.exec(workbookXml)) !== null) {
       const attrs = match[1];
-      const nameMatch = /\bname="([^"]*)"/.exec(attrs);
-      if (!nameMatch) continue;
-      const name = decodeXmlEntities(nameMatch[1]);
+      const nameRaw = getXmlAttr(attrs, "name");
+      if (nameRaw === undefined) continue;
+      const name = decodeXmlEntities(nameRaw);
       if (!name.trim()) continue;
 
       let estimatedRows = -1;
       let columns: SchemaColumn[] = [];
-      const ridMatch = /(?:\br:id|\bid)="([^"]+)"/.exec(attrs);
-      const relTarget = ridMatch
-        ? relMap.get(decodeXmlEntities(ridMatch[1]))
+      const ridRaw = getXmlAttr(attrs, "r:id|id");
+      const relTarget = ridRaw
+        ? relMap.get(decodeXmlEntities(ridRaw))
         : undefined;
       if (relTarget) {
         const sheetEntry = entries.get(relTarget);

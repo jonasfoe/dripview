@@ -10,10 +10,10 @@ import {
   getRemoteConnectionSchema,
   listRemoteConnections,
   resolveRemoteConnectionParams,
+  unwrapDuckDbProvider,
 } from "./connectionResolver";
 import type { DataConnectionSummary, IDataProvider } from "./dataProvider";
 import { stripDataExtension } from "./duckdbFormats";
-import { DuckDBProvider } from "./duckdbProvider";
 import { promptRemoteDatasetUri } from "./remoteUrlPrompt";
 import {
   ATTACHABLE_DATA_EXTENSIONS,
@@ -83,7 +83,8 @@ export async function seedRemoteEstimatesForAlias(
   uri: string,
   alias: string
 ): Promise<void> {
-  if (!(provider instanceof DuckDBProvider)) return;
+  const duck = unwrapDuckDbProvider(provider);
+  if (!duck) return;
   try {
     const remoteSchema = await getRemoteConnectionSchema(uri);
     if (!remoteSchema) return;
@@ -94,7 +95,7 @@ export async function seedRemoteEstimatesForAlias(
       }
     }
     if (map.size > 0) {
-      provider.setRemoteRowEstimates(map);
+      duck.setRemoteRowEstimates(map);
     }
   } catch {
     // Best-effort estimate seeding

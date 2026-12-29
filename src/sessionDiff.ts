@@ -17,6 +17,7 @@ import {
   type PairedDiffTable,
 } from "./duckdbDiff";
 import { isSqliteFile, quoteTableRef } from "./duckdbFormats";
+import { unwrapDuckDbProvider } from "./connectionResolver";
 import { DuckDBProvider } from "./duckdbProvider";
 import {
   computeTableDiff,
@@ -49,6 +50,7 @@ export function isLocalDatabasePath(filePath: string): boolean {
   return (
     lower.endsWith(".duckdb") ||
     lower.endsWith(".ddb") ||
+    lower.endsWith(".db") ||
     lower.endsWith(".sqlite") ||
     lower.endsWith(".sqlite3") ||
     isSqliteFile(filePath)
@@ -150,15 +152,12 @@ export class SessionDiffController {
   ): Promise<void> {
     const cacheName = this.activeCacheTable;
     this.activeCacheTable = null;
-    if (
-      !cacheName ||
-      !(provider instanceof DuckDBProvider) ||
-      !provider.isConnectionOpen()
-    ) {
+    const duck = unwrapDuckDbProvider(provider);
+    if (!cacheName || !duck || !duck.isConnectionOpen()) {
       return;
     }
     try {
-      await provider.runQuery(buildDropDiffCacheSql(cacheName), 1);
+      await duck.runQuery(buildDropDiffCacheSql(cacheName), 1);
     } catch {
       /* ignore cleanup errors */
     }

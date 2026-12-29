@@ -47,6 +47,7 @@ import type {
 } from "./shared/types";
 import {
   detectFolderDataset,
+  escapeDuckDbGlobLiteral,
   formatFolderDatasetBadge,
   isDirectoryPath,
   type DetectedFolderDataset,
@@ -337,9 +338,9 @@ export class XlsxAdapter implements DuckDBSourceAdapter {
     ) {
       return;
     }
-    const lowerSql = sql.toLowerCase();
+    const normalizedSql = sql.replace(/""/g, '"').toLowerCase();
     const referenced = this.xlsxSheets.filter((sheet) =>
-      lowerSql.includes(sheet.toLowerCase())
+      normalizedSql.includes(sheet.toLowerCase())
     );
     const toLoad = referenced.length > 0 ? referenced : this.xlsxSheets;
     for (const sheet of toLoad) {
@@ -688,10 +689,30 @@ export class FolderDatasetAdapter implements DuckDBSourceAdapter {
         }
 
         case "hive-parquet": {
-          const escapedGlob = escapeSqlLiteral(detected.globPattern);
+          const allGeoParquet = detected.parquetFiles.every((f) =>
+            f.toLowerCase().endsWith(".geoparquet")
+          );
+          const extGlob = allGeoParquet ? "*.geoparquet" : "*.parquet";
+          let sourceSql: string;
+          if (!detected.truncated && detected.parquetFiles.length > 0) {
+            const fileList = detected.parquetFiles
+              .map((f) => `'${escapeSqlLiteral(f)}'`)
+              .join(", ");
+            sourceSql = `[${fileList}]`;
+          } else if (detected.hiveDirPaths.length > 0) {
+            const globs = detected.hiveDirPaths
+              .map(
+                (d) =>
+                  `'${escapeSqlLiteral(escapeDuckDbGlobLiteral(d.replace(/\\/g, "/")))}/**/${extGlob}'`
+              )
+              .join(", ");
+            sourceSql = `[${globs}]`;
+          } else {
+            sourceSql = `'${escapeSqlLiteral(detected.globPattern)}'`;
+          }
           await runWithGeoCrsFallback(connection, ctx.loadedExtensions, () =>
             connection.run(
-              `CREATE OR REPLACE ${scope} data AS SELECT * FROM read_parquet('${escapedGlob}', hive_partitioning = true, union_by_name = true)`
+              `CREATE OR REPLACE ${scope} data AS SELECT * FROM read_parquet(${sourceSql}, hive_partitioning = true, union_by_name = true)`
             )
           );
           this.orderedTables = ["data"];

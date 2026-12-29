@@ -62,6 +62,8 @@ export type DetectedFolderDataset =
       globPattern: string;
       partitionKeys: string[];
       parquetFiles: string[];
+      hiveDirPaths: string[];
+      truncated: boolean;
       tableName: "data";
     }
   | {
@@ -81,6 +83,23 @@ const MAX_SCAN_DEPTH = 6;
 const MAX_SCANNED_FILES = 2000;
 const HIVE_PARTITION_DIR_RE = /^[A-Za-z0-9_.-]+=.+$/;
 const COLUMNAR_FORMAT_IDS = new Set(["parquet", "vortex", "arrow_ipc"]);
+
+export function escapeDuckDbGlobLiteral(rawPath: string): string {
+  return rawPath.replace(/[[\]*?]/g, (ch) => {
+    switch (ch) {
+      case "[":
+        return "[[]";
+      case "]":
+        return "[]]";
+      case "*":
+        return "[*]";
+      case "?":
+        return "[?]";
+      default:
+        return ch;
+    }
+  });
+}
 
 export function isDirectoryPath(filePath: string): boolean {
   if (!filePath) return false;
@@ -448,6 +467,7 @@ export function detectFolderDataset(
     const budget = { remaining: MAX_SCANNED_FILES };
     const parquetFiles: string[] = [];
     const partitionKeys: string[] = [];
+    const hiveDirPaths: string[] = [];
     const seenKeys = new Set<string>();
     for (const hDir of hiveDirs) {
       const key = hDir.name.slice(0, hDir.name.indexOf("="));
@@ -455,8 +475,10 @@ export function detectFolderDataset(
         seenKeys.add(key);
         partitionKeys.push(key);
       }
+      const fullHiveDir = path.join(dirPath, hDir.name);
+      hiveDirPaths.push(fullHiveDir);
       parquetFiles.push(
-        ...collectParquetFilesBounded(path.join(dirPath, hDir.name), budget, 1)
+        ...collectParquetFilesBounded(fullHiveDir, budget, 1)
       );
       if (budget.remaining <= 0) break;
     }
@@ -464,15 +486,17 @@ export function detectFolderDataset(
       const allGeoParquet = parquetFiles.every((f) =>
         f.toLowerCase().endsWith(".geoparquet")
       );
-      const globPattern = path
-        .join(dirPath, "**", allGeoParquet ? "*.geoparquet" : "*.parquet")
-        .replace(/\\/g, "/");
+      const extGlob = allGeoParquet ? "*.geoparquet" : "*.parquet";
+      const escapedBase = escapeDuckDbGlobLiteral(dirPath.replace(/\\/g, "/"));
+      const globPattern = `${escapedBase}/**/${extGlob}`;
       return {
         kind: "hive-parquet",
         dirPath,
         globPattern,
         partitionKeys,
         parquetFiles,
+        hiveDirPaths,
+        truncated: budget.remaining <= 0,
         tableName: "data",
       };
     }

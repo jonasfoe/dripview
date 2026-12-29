@@ -252,7 +252,8 @@ describe("DripView pure unit tests", () => {
     assert.equal(isZipContainerFile("/data/sample.parquet"), false);
     assert.ok(SUPPORTED_DATA_EXTENSIONS.includes("tacozip"));
     assert.ok(SUPPORTED_DATA_EXTENSIONS.includes("zip"));
-    assert.equal(ATTACHABLE_DATA_EXTENSIONS.includes("zip"), false);
+    assert.ok(ATTACHABLE_DATA_EXTENSIONS.includes("tacozip"));
+    assert.ok(ATTACHABLE_DATA_EXTENSIONS.includes("zip"));
     assert.equal(isZipContainerMemberSupported("spectra_metadata.parquet"), true);
     assert.equal(isZipContainerMemberSupported("mzpeak_index.json"), true);
     assert.equal(isZipContainerMemberSupported("events.vortex"), false);
@@ -3169,5 +3170,77 @@ describe("DripView pure unit tests", () => {
     assert.equal(histRes.payload.kind, "histogram");
     assert.equal(histRes.payload.bins.length, 3);
     assert.match(seenHistSql, /LEAST\(2,/);
+  });
+
+  it("handles Wave 3 backend checks (.db diff, nonce CSPRNG, attachable zip, xml entities, hive glob)", async () => {
+    const {
+      ATTACHABLE_DATA_EXTENSIONS,
+      DuckDBProvider,
+      decodeXmlEntities,
+      escapeDuckDbGlobLiteral,
+      getNonce,
+      isLocalDatabasePath,
+    } = env.exports;
+
+    if (typeof isLocalDatabasePath === "function") {
+      assert.equal(isLocalDatabasePath("/tmp/example.db"), true);
+    }
+    assert.ok(ATTACHABLE_DATA_EXTENSIONS.includes("tacozip"));
+    assert.ok(ATTACHABLE_DATA_EXTENSIONS.includes("zip"));
+
+    if (typeof getNonce === "function") {
+      const n1 = getNonce();
+      const n2 = getNonce();
+      assert.match(n1, /^[A-Za-z0-9]{32}$/);
+      assert.match(n2, /^[A-Za-z0-9]{32}$/);
+      assert.notEqual(n1, n2);
+    }
+
+    if (typeof decodeXmlEntities === "function") {
+      assert.equal(
+        decodeXmlEntities("&amp;lt;tag&amp;gt; &amp;#65; &lt;ok&gt;"),
+        "&lt;tag&gt; &#65; <ok>"
+      );
+    }
+
+    if (typeof escapeDuckDbGlobLiteral === "function") {
+      assert.equal(
+        escapeDuckDbGlobLiteral("/data/a[1]/b*c?d"),
+        "/data/a[[]1[]]/b[*]c[?]d"
+      );
+    }
+
+    // Real DuckDB check: hive-partitioned folder with [brackets] and a non-hive sibling dir
+    const rootDir = join(env.workDir, "hive[2025]");
+    const pDir = join(rootDir, "year=2025");
+    const nonHiveDir = join(rootDir, "other_notes");
+    mkdirSync(pDir, { recursive: true });
+    mkdirSync(nonHiveDir, { recursive: true });
+
+    const { DuckDBInstance } = await import("@duckdb/node-api");
+    const inst = await DuckDBInstance.create();
+    const conn = await inst.connect();
+    try {
+      const pqGood = join(pDir, "part1.parquet").replace(/\\/g, "/");
+      const pqSkip = join(nonHiveDir, "unrelated.parquet").replace(/\\/g, "/");
+      await conn.run(
+        `COPY (SELECT 1 AS id, 'hive_ok' AS label) TO '${pqGood}' (FORMAT PARQUET)`
+      );
+      await conn.run(
+        `COPY (SELECT 999 AS id, 'should_not_load' AS label) TO '${pqSkip}' (FORMAT PARQUET)`
+      );
+    } finally {
+      conn.closeSync?.();
+      inst.closeSync?.();
+    }
+
+    const hiveProvider = new DuckDBProvider(rootDir);
+    await hiveProvider.connect();
+    try {
+      const res = await hiveProvider.runQuery("SELECT id, label FROM data ORDER BY id", 10);
+      assert.deepEqual(res.rows, [[1, "hive_ok"]]);
+    } finally {
+      hiveProvider.dispose();
+    }
   });
 });

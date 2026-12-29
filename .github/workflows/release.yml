@@ -114,6 +114,7 @@ jobs:
         if: matrix.target != 'web'
         run: |
           npm run build
+          npm run smoke-test
           npx --yes @vscode/vsce package --target ${{ matrix.target }}
       - name: Build and package web VSIX
         if: matrix.target == 'web'

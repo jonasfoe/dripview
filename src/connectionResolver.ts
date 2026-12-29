@@ -380,9 +380,58 @@ class AutoRemoteProvider implements IDataProvider {
     return this.active.attachRemoteDatabase(params, alias);
   }
 
+  getDuckDbProvider(): DuckDBProvider | null {
+    return this.active instanceof DuckDBProvider ? this.active : null;
+  }
+
+  interrupt(): void {
+    this.active.interrupt?.();
+  }
+
+  getDatasetState() {
+    return this.active.getDatasetState?.();
+  }
+
+  async selectDatasetSnapshot(snapshotId: string | null): Promise<void> {
+    if (this.active.selectDatasetSnapshot) {
+      await this.active.selectDatasetSnapshot(snapshotId);
+    }
+  }
+
+  resolveDeepLinkTable(
+    target: Parameters<NonNullable<IDataProvider["resolveDeepLinkTable"]>>[0],
+    tableNames: readonly string[]
+  ): string | undefined {
+    return this.active.resolveDeepLinkTable?.(target, tableNames);
+  }
+
+  async attachRemoteUrl(
+    rawUri: string,
+    alias?: string,
+    motherDuckToken?: string
+  ): Promise<string> {
+    if (!this.active.attachRemoteUrl) {
+      throw new Error(
+        "Attaching remote URLs is only supported in DuckDB engine mode."
+      );
+    }
+    return this.active.attachRemoteUrl(rawUri, alias, motherDuckToken);
+  }
+
   dispose(): void {
     this.active.dispose();
   }
+}
+
+export function unwrapDuckDbProvider(
+  provider: IDataProvider | null | undefined
+): DuckDBProvider | null {
+  if (!provider) return null;
+  if (provider instanceof DuckDBProvider) return provider;
+  if (provider instanceof AutoRemoteProvider) {
+    return provider.getDuckDbProvider();
+  }
+  return null;
 }
 
 export interface RemoteEngineInspection {

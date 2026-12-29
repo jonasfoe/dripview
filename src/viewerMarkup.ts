@@ -383,9 +383,11 @@ ${preScriptsBlock}  <script nonce="${opts.nonce}" src="${opts.scriptHref}"></scr
 export function getNonce(): string {
   const chars =
     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+  const bytes = new Uint8Array(32);
+  globalThis.crypto.getRandomValues(bytes);
   let nonce = "";
-  for (let i = 0; i < 32; i++) {
-    nonce += chars.charAt(Math.floor(Math.random() * chars.length));
+  for (let i = 0; i < bytes.length; i++) {
+    nonce += chars.charAt(bytes[i] % chars.length);
   }
   return nonce;
 }

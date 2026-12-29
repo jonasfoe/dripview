@@ -100,24 +100,39 @@ export async function attachPrimarySqlite(
 
   // Tier 3: copy to a local OS temp dir (bypasses cross-FS/9P UNC locks like \\wsl.localhost)
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "dripview-sqlite-"));
-  const baseName = path.basename(filePath) || "database.sqlite";
-  const localDb = path.join(tmpDir, baseName);
-  fs.copyFileSync(filePath, localDb);
-  const walSrc = `${filePath}-wal`;
-  if (fs.existsSync(walSrc)) {
-    try {
-      fs.copyFileSync(walSrc, `${localDb}-wal`);
-    } catch {
-      /* optional wal copy */
+  try {
+    const baseName = path.basename(filePath) || "database.sqlite";
+    const localDb = path.join(tmpDir, baseName);
+    fs.copyFileSync(filePath, localDb);
+    const walSrc = `${filePath}-wal`;
+    if (fs.existsSync(walSrc)) {
+      try {
+        fs.copyFileSync(walSrc, `${localDb}-wal`);
+      } catch {
+        /* optional wal copy */
+      }
     }
+    const escapedLocal = escapeSqlLiteral(localDb);
+    await conn.run(
+      `ATTACH '${escapedLocal}' AS ${qAlias} (TYPE sqlite, READ_ONLY)`
+    );
+    await conn.run(`USE ${qAlias}`);
+    await conn.runAndReadAll(probeSql);
+    return { mode: "snapshot", tempDir: tmpDir };
+  } catch (err) {
+    try {
+      await conn.run("USE memory");
+      await conn.run(`DETACH IF EXISTS ${qAlias}`);
+    } catch {
+      /* ignore cleanup */
+    }
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    } catch {
+      /* ignore cleanup */
+    }
+    throw err;
   }
-  const escapedLocal = escapeSqlLiteral(localDb);
-  await conn.run(
-    `ATTACH '${escapedLocal}' AS ${qAlias} (TYPE sqlite, READ_ONLY)`
-  );
-  await conn.run(`USE ${qAlias}`);
-  await conn.runAndReadAll(probeSql);
-  return { mode: "snapshot", tempDir: tmpDir };
 }
 
 export async function loadXlsxTableOrFallback(

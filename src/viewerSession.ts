@@ -18,6 +18,7 @@ import {
 import {
   createProviderForUri,
   inspectRemoteEngineSwitch,
+  unwrapDuckDbProvider,
 } from "./connectionResolver";
 import { sessionRegistry } from "./sessionRegistry";
 import type { IDataProvider, IQueryResult } from "./dataProvider";
@@ -453,10 +454,10 @@ export class DripViewSession implements vscode.Disposable {
     if (!this.provider || this.provider.engineKind === "native") {
       return "native";
     }
+    const duck = unwrapDuckDbProvider(this.provider);
     const isRemoteDataset =
       isRemoteDatasetUri(this.sourceUri.toString()) ||
-      (this.provider instanceof DuckDBProvider &&
-        isRemoteDatasetUri(this.provider.filePath));
+      Boolean(duck && isRemoteDatasetUri(duck.filePath));
     if (this.provider.dialect !== undefined || isRemoteDataset) {
       return "remote";
     }
@@ -1535,21 +1536,22 @@ export class DripViewSession implements vscode.Disposable {
           if (isRefresh) {
             this.activeResult = null;
             this.diffCtrl.clearForSwitchOrRefresh();
-            if (!(this.provider instanceof DuckDBProvider)) {
+            if (!unwrapDuckDbProvider(this.provider)) {
               this.attachedSourceAliases.clear();
             }
             await this.provider.reconnect();
             if (isStale()) break;
+            const duckAfterReconnect = unwrapDuckDbProvider(this.provider);
             if (
               this.gitDiffConfig &&
-              this.provider instanceof DuckDBProvider &&
+              duckAfterReconnect &&
               !(
                 this.diffCtrl.baseAlias &&
-                this.provider.hasAttachedAlias(this.diffCtrl.baseAlias)
+                duckAfterReconnect.hasAttachedAlias(this.diffCtrl.baseAlias)
               )
             ) {
               await this.diffCtrl.attachGitBase(
-                this.provider,
+                duckAfterReconnect,
                 this.gitDiffConfig
               );
               if (isStale()) break;
@@ -1564,14 +1566,15 @@ export class DripViewSession implements vscode.Disposable {
             type: "schemaLoaded",
             schema,
           });
+          const duckForDiff = unwrapDuckDbProvider(this.provider);
           if (
             isRefresh &&
             this.gitDiffConfig &&
-            this.provider instanceof DuckDBProvider &&
+            duckForDiff &&
             this.diffCtrl.baseAlias
           ) {
             await this.diffCtrl.refreshGitDiff(
-              this.provider,
+              duckForDiff,
               this.gitDiffConfig,
               schema,
               prevGitDiff,
@@ -2725,10 +2728,10 @@ export class DripViewSession implements vscode.Disposable {
             this.sparklineGen !== mySparklineGen ||
             this.activeResult?.id !== resultId;
 
+          const duckSpark = unwrapDuckDbProvider(this.provider);
           const isRemoteDataset =
             isRemoteDatasetUri(this.sourceUri.toString()) ||
-            (this.provider instanceof DuckDBProvider &&
-              isRemoteDatasetUri(this.provider.filePath));
+            Boolean(duckSpark && isRemoteDatasetUri(duckSpark.filePath));
           const isRemote =
             !this.provider ||
             this.provider.dialect !== undefined ||

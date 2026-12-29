@@ -1,5 +1,4 @@
 import {
-  PAGE_SIZE_OPTIONS,
   formatByteSize,
   getColumnTypeFamily,
   type ColumnFilterOp,
@@ -10,15 +9,16 @@ import {
 } from "../shared/types";
 import type { HostBridge } from "./bridge";
 import type { CellPreviewController } from "./cellPreview";
-import { esc, formatTime, type UiChrome, type WebviewElements } from "./dom";
+import { esc, type UiChrome, type WebviewElements } from "./dom";
 import type { EditorController } from "./editor";
+import { createGridMenusController } from "./gridMenus";
+import { createPaginationController } from "./pagination";
 import type { SelectionController } from "./selection";
 import type { SparklinesController } from "./sparklines";
 import {
   VIRTUAL_ROW_HEIGHT,
   VIRTUAL_THRESHOLD,
   buildQueryFromClause,
-  canExportSource,
   canSortSource,
   clearHighlightTarget,
   computeCellBarGeometry,
@@ -28,16 +28,13 @@ import {
   computeRowCenterScrollTop,
   computeVirtualWindow,
   getActiveFilters,
-  getActiveTable,
   getCategoryColorIndex,
   getCellClass,
   getColWidthKey,
-  getContextTable,
   getResultId,
   getSortState,
   isCellTruncated,
   isHighlightedCell,
-  isTruncatedSource,
   quoteIdentSql,
   type ColumnBarScale,
   type ColumnTextMeasurer,
@@ -459,240 +456,32 @@ export function createGridController(deps: {
       });
   }
 
-  function showColumnContextMenu(
-    pos: { x: number; y: number },
-    colName: string,
-    colIdx?: number,
-    tableName?: string
-  ): void {
-    ui.closeContextMenu();
-    const menu = document.createElement("div");
-    menu.className = "context-menu";
-    const dialect = state.engineState.sqlDialect;
-    const qCol = quoteIdentSql(colName, dialect);
-    const { sortColumn, sortDir } = getSortState(state.source);
-    const resultId = getResultId(state.source);
+  const menus = createGridMenusController({
+    state,
+    els,
+    bridge,
+    editor,
+    ui,
+    selection,
+    cellPreview,
+    modKey,
+    applyColumnSort,
+    toggleColumnVisual,
+    runValueCountsForColumn,
+    onApplyFilter,
+    onClearColumnFilters,
+    onOpenFilterPopover,
+    onInspectColumn,
+    onAppendUndoRedoMenu,
+  });
 
-    if (colIdx !== undefined) {
-      ui.addContextMenuItem(menu, "Inspect column", () => {
-        onInspectColumn(colName);
-      });
-      ui.addContextMenuSeparator(menu);
-
-      const isSortedCol = sortColumn === colName;
-      ui.addContextMenuItem(
-        menu,
-        `${isSortedCol && sortDir === "ASC" ? "✓ " : ""}Sort ascending`,
-        () => applyColumnSort(colName, "ASC")
-      );
-      ui.addContextMenuItem(
-        menu,
-        `${isSortedCol && sortDir === "DESC" ? "✓ " : ""}Sort descending`,
-        () => applyColumnSort(colName, "DESC")
-      );
-      if (isSortedCol) {
-        ui.addContextMenuItem(menu, "Clear sort", () =>
-          applyColumnSort(colName, null)
-        );
-      }
-
-      const colType = state.columns[colIdx]?.type ?? "";
-      const fromClause = buildQueryFromClause(
-        state.source,
-        state.schemaTables,
-        dialect
-      );
-      ui.addContextMenuSeparator(menu);
-      ui.addContextMenuItem(menu, "Filter by value…", () => {
-        const th = els.dataGrid.querySelector(
-          `thead th[data-col-idx="${colIdx}"]`
-        ) as HTMLElement | null;
-        const rect = th?.getBoundingClientRect();
-        onOpenFilterPopover({
-          anchorRect: rect
-            ? { left: rect.left, top: rect.top, bottom: rect.bottom }
-            : { left: pos.x, top: pos.y, bottom: pos.y },
-          column: colName,
-          columnType: colType,
-        });
-      });
-      ui.addContextMenuItem(menu, "Filter: Exclude NULLs", () => {
-        onApplyFilter({
-          column: colName,
-          op: "is_not_null",
-          columnType: colType,
-        });
-      });
-      ui.addContextMenuItem(menu, "Filter: Only NULLs", () => {
-        onApplyFilter({
-          column: colName,
-          op: "is_null",
-          columnType: colType,
-        });
-      });
-      if (getActiveFilters(state.source).some((f) => f.column === colName)) {
-        const previewCol =
-          colName.length > 20 ? colName.slice(0, 20) + "…" : colName;
-        ui.addContextMenuItem(menu, `Clear filter on "${previewCol}"`, () => {
-          onClearColumnFilters(colName);
-        });
-      }
-      if (fromClause) {
-        ui.addContextMenuSeparator(menu);
-        ui.addContextMenuItem(menu, "Value counts (GROUP BY)", () => {
-          runValueCountsForColumn(colName);
-        });
-      }
-
-      ui.addContextMenuSeparator(menu);
-      const visKey = getColWidthKey(state.source, colName);
-      const currentVisual = state.layout.columnVisuals.get(visKey);
-      const colFamily = getColumnTypeFamily(state.columns[colIdx]?.type ?? "");
-      if (colFamily === "number") {
-        ui.addContextMenuItem(
-          menu,
-          `${currentVisual === "bars" ? "✓ " : ""}Show data bars`,
-          () => toggleColumnVisual(colName, "bars")
-        );
-      }
-      ui.addContextMenuItem(
-        menu,
-        `${currentVisual === "pills" ? "✓ " : ""}Color by value (pills)`,
-        () => toggleColumnVisual(colName, "pills")
-      );
-
-      ui.addContextMenuSeparator(menu);
-      const hasRows = state.rows.length > 0;
-      const colRange = {
-        minRow: 0,
-        maxRow: Math.max(0, state.rows.length - 1),
-        minCol: colIdx,
-        maxCol: colIdx,
-      };
-      ui.addContextMenuItem(
-        menu,
-        "Select column (page)",
-        () => selection.selectColumn(colIdx, false),
-        "Select all cells in this column on the current page (Alt+Click header, or Ctrl/Cmd+Space)",
-        { disabled: !hasRows, shortcut: "Alt+Click" }
-      );
-      ui.addContextMenuSubmenu(menu, "Copy", (sub) => {
-        ui.addContextMenuItem(sub, "Column name", () => {
-          void navigator.clipboard.writeText(colName);
-        });
-        ui.addContextMenuSeparator(sub);
-        ui.addContextMenuItem(
-          sub,
-          "Values (page)",
-          () => {
-            bridge.postMessage({
-              type: "copyColumn",
-              resultId: resultId ?? undefined,
-              col: colIdx,
-              unique: false,
-            });
-          },
-          undefined,
-          { disabled: !hasRows }
-        );
-        ui.addContextMenuItem(
-          sub,
-          "Values with header (page)",
-          () => {
-            bridge.postMessage({
-              type: "copyRange",
-              resultId: resultId ?? undefined,
-              range: colRange,
-              includeHeaders: true,
-              format: "tsv",
-            });
-          },
-          undefined,
-          { disabled: !hasRows }
-        );
-        ui.addContextMenuItem(
-          sub,
-          "Unique values (page)",
-          () => {
-            bridge.postMessage({
-              type: "copyColumn",
-              resultId: resultId ?? undefined,
-              col: colIdx,
-              unique: true,
-            });
-          },
-          undefined,
-          { disabled: !hasRows }
-        );
-        ui.addContextMenuSeparator(sub);
-        ui.addContextMenuItem(
-          sub,
-          "As JSON (page)",
-          () => {
-            bridge.postMessage({
-              type: "copyRange",
-              resultId: resultId ?? undefined,
-              range: colRange,
-              includeHeaders: true,
-              format: "json",
-            });
-          },
-          undefined,
-          { disabled: !hasRows }
-        );
-        ui.addContextMenuItem(
-          sub,
-          "As CSV (page)",
-          () => {
-            bridge.postMessage({
-              type: "copyRange",
-              resultId: resultId ?? undefined,
-              range: colRange,
-              includeHeaders: true,
-              format: "csv",
-            });
-          },
-          undefined,
-          { disabled: !hasRows }
-        );
-      });
-      ui.addContextMenuSeparator(menu);
-    } else if (tableName) {
-      ui.addContextMenuItem(menu, "Inspect column", () => {
-        onInspectColumn(colName, tableName);
-      });
-      ui.addContextMenuSeparator(menu);
-    }
-
-    ui.addContextMenuItem(menu, `Insert ${qCol} in editor`, () => {
-      editor.insertAtCursor(qCol);
-    });
-    if (colIdx === undefined) {
-      ui.addContextMenuItem(menu, "Copy column name", () => {
-        void navigator.clipboard.writeText(colName);
-      });
-    }
-
-    if (state.hasDripGrep) {
-      ui.addContextMenuSeparator(menu);
-      const preview =
-        colName.length > 28 ? colName.slice(0, 28) + "…" : colName;
-      ui.addContextMenuItem(
-        menu,
-        `Search column ${preview} in DripGrep`,
-        () => {
-          bridge.postMessage({
-            type: "searchColumnInDripGrep",
-            column: colName,
-          });
-        },
-        `Search schema for column "${colName}" across workspace datasets in DripGrep`
-      );
-    }
-
-    onAppendUndoRedoMenu(menu);
-    ui.mountContextMenu(menu, pos, true);
-  }
+  const pagination = createPaginationController({
+    state,
+    els,
+    bridge,
+    ui,
+    onSelectTable,
+  });
 
   function initColumnHeaderContextMenu(): void {
     els.dataGrid.querySelectorAll("th[data-col-idx]").forEach((th) => {
@@ -705,248 +494,13 @@ export function createGridController(deps: {
         const idx = parseInt(th.getAttribute("data-col-idx") ?? "-1", 10);
         const colName = state.columns[idx]?.name;
         if (!colName) return;
-        showColumnContextMenu({ x: me.clientX, y: me.clientY }, colName, idx);
-      });
-    });
-  }
-
-  function showCellContextMenu(e: MouseEvent, ri: number, ci: number): void {
-    ui.closeContextMenu();
-    const value = state.rows[ri]?.[ci];
-    const col = state.columns[ci];
-    const isNull = value === null || value === undefined;
-    const rawValue = isNull ? "NULL" : String(value);
-    const resultId = getResultId(state.source);
-    const truncated = isCellTruncated(state, ri, ci) && resultId !== null;
-
-    const menu = document.createElement("div");
-    menu.className = "context-menu";
-
-    const range = selection.getSelectionRange();
-    const hasMultiSelection = Boolean(
-      range &&
-        (range.maxRow > range.minRow || range.maxCol > range.minCol) &&
-        selection.isCellInSelection(ri, ci)
-    );
-    if (hasMultiSelection) {
-      ui.addContextMenuItem(
-        menu,
-        "Copy selection",
-        () => {
-          selection.copySelectedRange(false, "tsv");
-        },
-        "Copy selected cells as TSV",
-        { shortcut: `${modKey}+C` }
-      );
-      ui.addContextMenuItem(
-        menu,
-        "Copy selection with headers",
-        () => {
-          selection.copySelectedRange(true, "tsv");
-        },
-        "Copy selected cells with column headers as TSV",
-        { shortcut: `${modKey}+Shift+C` }
-      );
-      ui.addContextMenuSubmenu(menu, "Copy selection as", (sub) => {
-        ui.addContextMenuItem(sub, "JSON", () => {
-          selection.copySelectedRange(true, "json");
-        });
-        ui.addContextMenuItem(sub, "CSV (with headers)", () => {
-          selection.copySelectedRange(true, "csv");
-        });
-      });
-      ui.addContextMenuSeparator(menu);
-    }
-
-    ui.addContextMenuItem(menu, "Copy value", () => {
-      if (truncated && resultId !== null) {
-        cellPreview.requestTruncatedCellAction({
-          resultId,
-          row: ri,
-          col: ci,
-          columnName: col?.name ?? "",
-          action: "copy",
-        });
-      } else {
-        void navigator.clipboard.writeText(rawValue);
-      }
-    });
-
-    if (col?.name && !isNull) {
-      ui.addContextMenuItem(menu, "Copy column:value", () => {
-        if (truncated && resultId !== null) {
-          cellPreview.requestTruncatedCellAction({
-            resultId,
-            row: ri,
-            col: ci,
-            columnName: col.name,
-            action: "copyPair",
-          });
-        } else {
-          void navigator.clipboard.writeText(`${col.name}:${rawValue}`);
-        }
-      });
-    }
-
-    ui.addContextMenuItem(menu, "Inspect value", () => {
-      cellPreview.openCellPreview(ri, ci);
-    });
-
-    if (col?.name && state.source.kind !== "empty") {
-      ui.addContextMenuSeparator(menu);
-      if (isNull) {
-        ui.addContextMenuItem(menu, `Filter: ${col.name} IS NULL`, () => {
-          onApplyFilter({
-            column: col.name,
-            op: "is_null",
-            columnType: col.type,
-          });
-        });
-        ui.addContextMenuItem(menu, `Exclude: ${col.name} IS NOT NULL`, () => {
-          onApplyFilter({
-            column: col.name,
-            op: "is_not_null",
-            columnType: col.type,
-          });
-        });
-      } else {
-        const valPreview =
-          rawValue.length > 24 ? rawValue.slice(0, 24) + "…" : rawValue;
-        ui.addContextMenuItem(
-          menu,
-          `Filter: ${col.name} = ${valPreview}`,
-          () => {
-            if (truncated && resultId !== null) {
-              cellPreview.requestTruncatedCellAction({
-                resultId,
-                row: ri,
-                col: ci,
-                columnName: col.name,
-                action: "filterEq",
-              });
-            } else {
-              onApplyFilter({
-                column: col.name,
-                op: "eq",
-                value: rawValue,
-                columnType: col.type,
-              });
-            }
-          },
-          `Filter where ${col.name} = ${rawValue}`
+        menus.showColumnContextMenu(
+          { x: me.clientX, y: me.clientY },
+          colName,
+          idx
         );
-        ui.addContextMenuItem(
-          menu,
-          `Exclude: ${col.name} != ${valPreview}`,
-          () => {
-            if (truncated && resultId !== null) {
-              cellPreview.requestTruncatedCellAction({
-                resultId,
-                row: ri,
-                col: ci,
-                columnName: col.name,
-                action: "filterNeq",
-              });
-            } else {
-              onApplyFilter({
-                column: col.name,
-                op: "neq",
-                value: rawValue,
-                columnType: col.type,
-              });
-            }
-          },
-          `Exclude where ${col.name} = ${rawValue}`
-        );
-      }
-    }
-
-    if (state.hasDripGrep && col?.name) {
-      ui.addContextMenuSeparator(menu);
-
-      if (cellPreview.canSearchCell(col, value)) {
-        const preview =
-          rawValue.length > 24 ? rawValue.slice(0, 24) + "…" : rawValue;
-        ui.addContextMenuItem(
-          menu,
-          `Search ${col.name}:${preview} in DripGrep`,
-          () => {
-            if (truncated && resultId !== null) {
-              cellPreview.requestTruncatedCellAction({
-                resultId,
-                row: ri,
-                col: ci,
-                columnName: col.name,
-                action: "search",
-              });
-            } else {
-              bridge.postMessage({
-                type: "searchInDripGrep",
-                column: col.name,
-                value: rawValue,
-              });
-            }
-          },
-          `Search ${col.name}:${rawValue} across workspace datasets in DripGrep`
-        );
-      }
-
-      const colPreview =
-        col.name.length > 24 ? col.name.slice(0, 24) + "…" : col.name;
-      ui.addContextMenuItem(
-        menu,
-        `Search column ${colPreview} in DripGrep`,
-        () => {
-          bridge.postMessage({
-            type: "searchColumnInDripGrep",
-            column: col.name,
-          });
-        },
-        `Search schema for column "${col.name}" across workspace datasets in DripGrep`
-      );
-    }
-
-    onAppendUndoRedoMenu(menu);
-    ui.mountContextMenu(menu, { x: e.clientX, y: e.clientY }, true);
-  }
-
-  function showRowContextMenu(e: MouseEvent, _ri: number): void {
-    ui.closeContextMenu();
-    const range = selection.getSelectionRange();
-    const rowCount = range ? range.maxRow - range.minRow + 1 : 1;
-    const noun = rowCount === 1 ? "row" : `${rowCount} rows`;
-
-    const menu = document.createElement("div");
-    menu.className = "context-menu";
-
-    ui.addContextMenuItem(
-      menu,
-      `Copy ${noun} with headers`,
-      () => {
-        selection.copySelectedRange(true, "tsv");
-      },
-      `Copy ${noun} with column headers as TSV`,
-      { shortcut: `${modKey}+Shift+C` }
-    );
-    ui.addContextMenuItem(
-      menu,
-      `Copy ${noun}`,
-      () => {
-        selection.copySelectedRange(false, "tsv");
-      },
-      `Copy ${noun} as TSV`,
-      { shortcut: `${modKey}+C` }
-    );
-    ui.addContextMenuSubmenu(menu, `Copy ${noun} as`, (sub) => {
-      ui.addContextMenuItem(sub, "JSON", () => {
-        selection.copySelectedRange(true, "json");
-      });
-      ui.addContextMenuItem(sub, "CSV (with headers)", () => {
-        selection.copySelectedRange(true, "csv");
       });
     });
-
-    ui.mountContextMenu(menu, { x: e.clientX, y: e.clientY }, true);
   }
 
   function renderRowsRangeHtml(
@@ -1393,309 +947,22 @@ export function createGridController(deps: {
     scrollHighlightIntoView();
   }
 
-  function renderStatusBar(): void {
-    const parts: string[] = [];
-    if (state.lastResultTimeMs !== undefined) {
-      parts.push(
-        `<span class="status-item">${formatTime(state.lastResultTimeMs)}</span>`
-      );
-    }
-
-    const activeTable = getActiveTable(state.source);
-    const contextTable = getContextTable(state.source);
-    const resultId = getResultId(state.source);
-    const { sortColumn, sortDir } = getSortState(state.source);
-    const canExport = canExportSource(state.source);
-    const resultTruncated = isTruncatedSource(state.source);
-
-    let rowSummary: string;
-    if ((state.totalRowsEstimated || state.totalRows < 0) && activeTable) {
-      const countLabel =
-        state.totalRows >= 0
-          ? `~${state.totalRows.toLocaleString()} rows`
-          : `${state.rows.length.toLocaleString()}${state.hasMore ? "+" : ""} rows`;
-      rowSummary =
-        `<span class="status-item" title="Estimated row count to avoid expensive COUNT(*) scans on large tables">` +
-        `${countLabel} <button type="button" class="status-link-btn" id="exact-count-btn" title="Run SELECT COUNT(*) on this table">Exact count</button>` +
-        `</span>`;
-    } else if (state.totalRows < 0) {
-      rowSummary = `<span class="status-item">${state.rows.length.toLocaleString()}${state.hasMore ? "+" : ""} rows</span>`;
-    } else {
-      rowSummary = `<span class="status-item">${state.totalRows.toLocaleString()} row${state.totalRows !== 1 ? "s" : ""}</span>`;
-    }
-    parts.push(rowSummary);
-
-    parts.push(
-      `<span class="status-item">${state.columns.length} col${state.columns.length !== 1 ? "s" : ""}</span>`
-    );
-    if (!activeTable && contextTable) {
-      parts.push(
-        `<span class="status-item status-context">From <strong>${esc(contextTable)}</strong> <button type="button" class="status-link-btn" id="browse-context-table-btn" title="Browse all rows of ${esc(contextTable)}">Browse full table</button></span>`
-      );
-    }
-    if (resultTruncated) {
-      const sortUpgradeBtn =
-        sortColumn && canExport && resultId !== null
-          ? ` <button type="button" class="status-link-btn" id="sort-full-sql-btn" title="Re-run the full query in DuckDB with ORDER BY to sort across all rows beyond the 10,000-row cap">Sort full query in SQL</button>`
-          : "";
-      parts.push(
-        `<span class="status-item status-warning" title="Result reached the safety row cap; add a LIMIT/WHERE clause or export to file for full results">capped at ${state.totalRows.toLocaleString()} rows${sortUpgradeBtn}</span>`
-      );
-    }
-    els.statusBar.innerHTML = parts.join('<span style="opacity:0.3">|</span>');
-
-    if ((state.totalRowsEstimated || state.totalRows < 0) && activeTable) {
-      const tbl = activeTable;
-      const rid = resultId ?? undefined;
-      document
-        .getElementById("exact-count-btn")
-        ?.addEventListener("click", () => {
-          ui.showLoading();
-          bridge.postMessage({ type: "countTableRows", table: tbl, resultId: rid });
-        });
-    }
-    if (!activeTable && contextTable) {
-      const ctxTable = contextTable;
-      document
-        .getElementById("browse-context-table-btn")
-        ?.addEventListener("click", () => onSelectTable(ctxTable));
-    }
-    if (resultTruncated && sortColumn && canExport && resultId !== null) {
-      const rid = resultId;
-      const col = sortColumn;
-      const dir = sortDir;
-      document
-        .getElementById("sort-full-sql-btn")
-        ?.addEventListener("click", () => {
-          clearHighlightTarget(state);
-          ui.showLoading();
-          bridge.postMessage({
-            type: "sortQueryResult",
-            resultId: rid,
-            sortColumn: col,
-            sortDir: dir,
-            wrapInSql: true,
-          });
-        });
-    }
-  }
-
-  function handleTableCountUpdated(msg: TableCountUpdatedMsg): void {
-    if (!state.isLoadingResult) {
-      ui.hideLoading();
-    }
-    if (
-      msg.resultId !== undefined &&
-      msg.resultId !== getResultId(state.source)
-    ) {
-      return;
-    }
-    if (msg.table === getActiveTable(state.source)) {
-      state.totalRows = msg.rowCount;
-      state.totalRowsEstimated = Boolean(msg.rowCountEstimated);
-      state.totalPages = Math.max(
-        1,
-        Math.ceil(state.totalRows / state.pageSize)
-      );
-      state.hasMore = (state.page + 1) * state.pageSize < state.totalRows;
-      renderStatusBar();
-      renderPagination();
-    }
-  }
-
-  function shouldShowPagination(): boolean {
-    if (state.activeView === "diff" && state.diff.pageState) {
-      const pages = Math.max(
-        1,
-        Math.ceil(
-          state.diff.pageState.totalRows / state.diff.pageState.pageSize
-        )
-      );
-      return pages > 1 || state.diff.pageState.totalRows > PAGE_SIZE_OPTIONS[0];
-    }
-    const canPaginate = canSortSource(state.source);
-    return (
-      state.activeView === "table" &&
-      canPaginate &&
-      (state.totalPages > 1 ||
-        state.totalRows > PAGE_SIZE_OPTIONS[0] ||
-        Boolean(state.hasMore) ||
-        state.page > 0)
-    );
-  }
-
-  function renderPagination(): void {
-    if (!shouldShowPagination()) {
-      els.pagination.style.display = "none";
-      return;
-    }
-    const diffPageState = state.diff.pageState;
-    const isDiff = state.activeView === "diff" && diffPageState !== null;
-    const viewPageSize = isDiff ? diffPageState.pageSize : state.pageSize;
-    const viewTotalRows = isDiff ? diffPageState.totalRows : state.totalRows;
-    const unknownTotal = !isDiff && viewTotalRows < 0;
-    const isEstimated = !isDiff && state.totalRowsEstimated;
-    const viewTotalPages = unknownTotal
-      ? isDiff
-        ? 1
-        : state.page + 1 + (state.hasMore ? 1 : 0)
-      : Math.max(1, Math.ceil(viewTotalRows / viewPageSize));
-    const viewPage = unknownTotal
-      ? Math.max(0, state.page)
-      : Math.max(
-          0,
-          Math.min(isDiff ? diffPageState.page : state.page, viewTotalPages - 1)
-        );
-
-    els.pagination.style.display = "flex";
-
-    let infoText: string;
-    if (unknownTotal) {
-      const start = state.rows.length > 0 ? viewPage * viewPageSize + 1 : 0;
-      const end = viewPage * viewPageSize + state.rows.length;
-      infoText = `Rows ${start.toLocaleString()} – ${end.toLocaleString()}${state.hasMore ? "+" : ""}`;
-    } else {
-      const start = viewTotalRows === 0 ? 0 : viewPage * viewPageSize + 1;
-      const end = Math.min((viewPage + 1) * viewPageSize, viewTotalRows);
-      const totalLabel = isEstimated
-        ? `~${viewTotalRows.toLocaleString()}`
-        : viewTotalRows.toLocaleString();
-      infoText = `Rows ${start.toLocaleString()} – ${end.toLocaleString()} of ${totalLabel}`;
-    }
-
-    const nextDisabled =
-      !isDiff && isEstimated && state.hasMore !== undefined
-        ? !state.hasMore
-        : viewPage >= viewTotalPages - 1;
-    const lastDisabled =
-      (!isDiff && (unknownTotal || isEstimated)) || viewPage >= viewTotalPages - 1;
-    const lastTitle =
-      !isDiff && (unknownTotal || isEstimated)
-        ? "Run Exact count to jump to the last page"
-        : "Last page";
-
-    const pageIndicatorHtml = unknownTotal
-      ? `<span class="page-indicator">Page <input type="number" class="page-jump-input" id="page-jump-input" min="1" value="${viewPage + 1}" title="Jump to page"></span>`
-      : `<span class="page-indicator">Page <input type="number" class="page-jump-input" id="page-jump-input" min="1" max="${viewTotalPages}" value="${viewPage + 1}" title="Jump to page"> of ${isEstimated ? `~${viewTotalPages.toLocaleString()}` : viewTotalPages.toLocaleString()}</span>`;
-
-    const sizeOptions = PAGE_SIZE_OPTIONS.map(
-      (sz) =>
-        `<option value="${sz}"${sz === viewPageSize ? " selected" : ""}>${sz} / page</option>`
-    ).join("");
-
-    els.pagination.innerHTML =
-      `<span class="pagination-info">${infoText}</span>` +
-      `<div class="pagination-controls">` +
-      `<select class="page-size-select" id="page-size-select" title="Rows per page">${sizeOptions}</select>` +
-      `<button class="page-btn" id="first-btn" title="First page"${viewPage === 0 ? " disabled" : ""}>⟪</button>` +
-      `<button class="page-btn" id="prev-btn"${viewPage === 0 ? " disabled" : ""}>← Prev</button>` +
-      pageIndicatorHtml +
-      `<button class="page-btn" id="next-btn"${nextDisabled ? " disabled" : ""}>Next →</button>` +
-      `<button class="page-btn" id="last-btn" title="${lastTitle}"${lastDisabled ? " disabled" : ""}>⟫</button>` +
-      `</div>`;
-
-    const requestPage = (targetPage: number, targetSize = viewPageSize) => {
-      if (isDiff && diffPageState) {
-        ui.showLoading();
-        bridge.postMessage({
-          type: "getDiffPage",
-          page: targetPage,
-          pageSize: targetSize,
-          onlyChanges: diffPageState.onlyChanges,
-        });
-        return;
-      }
-      clearHighlightTarget(state);
-      ui.showLoading();
-      if (state.source.kind === "table") {
-        state.isLoadingResult = true;
-        bridge.postMessage({
-          type: "selectTable",
-          table: state.source.table,
-          page: targetPage,
-          pageSize: targetSize,
-          sortColumn: state.source.sortColumn,
-          sortDir: state.source.sortDir,
-          filters: state.source.filters,
-        });
-      } else if (state.source.kind === "query" && state.source.resultId !== null) {
-        bridge.postMessage({
-          type: "getQueryPage",
-          resultId: state.source.resultId,
-          page: targetPage,
-          pageSize: targetSize,
-        });
-      }
-    };
-
-    document.getElementById("first-btn")?.addEventListener("click", () => {
-      if (viewPage > 0) requestPage(0);
-    });
-    document.getElementById("prev-btn")?.addEventListener("click", () => {
-      if (viewPage > 0) requestPage(viewPage - 1);
-    });
-    document.getElementById("next-btn")?.addEventListener("click", () => {
-      if (!nextDisabled) requestPage(viewPage + 1);
-    });
-    document.getElementById("last-btn")?.addEventListener("click", () => {
-      if (!lastDisabled && viewPage < viewTotalPages - 1) {
-        requestPage(viewTotalPages - 1);
-      }
-    });
-
-    const pageSizeSelect = document.getElementById(
-      "page-size-select"
-    ) as HTMLSelectElement | null;
-    pageSizeSelect?.addEventListener("change", () => {
-      const nextSize = parseInt(pageSizeSelect.value, 10);
-      if (!Number.isFinite(nextSize) || nextSize <= 0) return;
-      requestPage(0, nextSize);
-    });
-
-    const jumpInput = document.getElementById(
-      "page-jump-input"
-    ) as HTMLInputElement | null;
-    const commitJump = () => {
-      if (!jumpInput) return;
-      const raw = parseInt(jumpInput.value, 10);
-      if (!Number.isFinite(raw)) {
-        jumpInput.value = String(viewPage + 1);
-        return;
-      }
-      const targetPage = unknownTotal
-        ? Math.max(0, raw - 1)
-        : Math.max(0, Math.min(viewTotalPages - 1, raw - 1));
-      if (targetPage !== viewPage) {
-        requestPage(targetPage);
-      } else {
-        jumpInput.value = String(viewPage + 1);
-      }
-    };
-    jumpInput?.addEventListener("keydown", (e) => {
-      if (e.key === "Enter") {
-        e.preventDefault();
-        commitJump();
-      }
-    });
-    jumpInput?.addEventListener("blur", commitJump);
-  }
-
   return {
     applySettings,
     renderGrid,
     rerenderPreservingScroll,
-    renderStatusBar,
-    renderPagination,
-    shouldShowPagination,
-    handleTableCountUpdated,
+    renderStatusBar: pagination.renderStatusBar,
+    renderPagination: pagination.renderPagination,
+    shouldShowPagination: pagination.shouldShowPagination,
+    handleTableCountUpdated: pagination.handleTableCountUpdated,
     focusColumn,
     clearHighlight,
     applyColumnSort,
     toggleColumnVisual,
     runValueCountsForColumn,
     syncInspectedColumnHeader,
-    showColumnContextMenu,
-    showCellContextMenu,
-    showRowContextMenu,
+    showColumnContextMenu: menus.showColumnContextMenu,
+    showCellContextMenu: menus.showCellContextMenu,
+    showRowContextMenu: menus.showRowContextMenu,
   };
 }

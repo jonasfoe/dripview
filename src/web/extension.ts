@@ -374,6 +374,11 @@ async function setupWebSessionPanel(
           void vscode.window.showInformationMessage(message);
         }
       },
+      pickCompareTable: async (sourceTable, candidates) =>
+        vscode.window.showQuickPick(candidates, {
+          title: `Compare "${sourceTable}" with…`,
+          placeHolder: "Select a table to compare against",
+        }),
     },
     createProvider: (init) =>
       new DuckDBWasmProvider({

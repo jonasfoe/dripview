@@ -551,6 +551,7 @@ export class DuckDBWasmProvider implements IDataProvider {
       this.conn.query(
         `ATTACH '${escapeSqlLiteral(vfsPath)}' AS ${quoteIdent(internalCatalog)} (READ_ONLY)`
       );
+      this.conn.query(`USE ${quoteIdent(internalCatalog)}`);
       this.ownedCatalogs.add(internalCatalog);
       this.primaryCatalog = internalCatalog;
       return;
@@ -1232,12 +1233,14 @@ export class DuckDBWasmProvider implements IDataProvider {
       const vfsPath = this.allocVfsPath(fileName);
       this.db.registerFileBuffer(vfsPath, bytes.slice());
       this.registeredVfsFiles.add(vfsPath);
-      const internalCatalog = allocateWebInternalId("db");
       this.conn.query(
-        `ATTACH '${escapeSqlLiteral(vfsPath)}' AS ${quoteIdent(internalCatalog)} (READ_ONLY)`
+        `ATTACH '${escapeSqlLiteral(vfsPath)}' AS ${quoteIdent(displayAlias)} (READ_ONLY)`
       );
-      this.ownedCatalogs.add(internalCatalog);
-      this.attachedCatalogs.push({ internalCatalog, displayAlias });
+      this.ownedCatalogs.add(displayAlias);
+      this.attachedCatalogs.push({
+        internalCatalog: displayAlias,
+        displayAlias,
+      });
       this.cachedSchema = null;
       return displayAlias;
     }
@@ -1276,6 +1279,23 @@ export class DuckDBWasmProvider implements IDataProvider {
       ...Array.from(this.attachedAliases, (k) => k.toLowerCase()),
       ...this.attachedCatalogs.map((c) => c.displayAlias.toLowerCase()),
     ]);
+    if (this.primaryCatalog) {
+      existing.add(this.primaryCatalog.toLowerCase());
+    }
+    if (this.conn) {
+      try {
+        const dbRes = this.runArrowQuerySync(
+          "SELECT database_name FROM duckdb_databases()"
+        );
+        for (const row of dbRes.rows) {
+          if (typeof row[0] === "string" && row[0].length > 0) {
+            existing.add(row[0].toLowerCase());
+          }
+        }
+      } catch {
+        // Ignore metadata query failure
+      }
+    }
     const base = sanitizeIdentifierBase(
       rawAlias || stripDataExtension(baseName(fileName))
     );
@@ -1393,6 +1413,11 @@ export class DuckDBWasmProvider implements IDataProvider {
       }
       this.ownedBackingTables.clear();
 
+      try {
+        conn.query("USE memory");
+      } catch {
+        // Ignore reset errors on close
+      }
       for (const catalog of this.ownedCatalogs) {
         try {
           conn.query(`DETACH IF EXISTS ${quoteIdent(catalog)}`);

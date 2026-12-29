@@ -277,6 +277,7 @@ export function initPlayground(opts: PlaygroundBootOptions = {}): {
     resolveInitialSource(embedMode);
   let wasmReady = false;
   let embedOpenReceived = false;
+  let loadGen = 0;
   let pendingEmbedOpen:
     | { kind: "file"; fileName: string; bytes: Uint8Array; table?: string }
     | { kind: "url"; url: string; table?: string }
@@ -361,6 +362,7 @@ export function initPlayground(opts: PlaygroundBootOptions = {}): {
   };
 
   const loadSample = async (sampleId: string, updateUrl = true) => {
+    const myGen = ++loadGen;
     const sample =
       PLAYGROUND_SAMPLES.find((s) => s.id === sampleId) ?? PLAYGROUND_SAMPLES[0];
     const sampleSelect = document.getElementById(
@@ -390,8 +392,10 @@ export function initPlayground(opts: PlaygroundBootOptions = {}): {
         throw new Error(`HTTP ${resp.status} loading ${sample.fileName}`);
       }
       const bytes = new Uint8Array(await resp.arrayBuffer());
+      if (myGen !== loadGen) return;
       sendOpenFile(sample.fileName, bytes);
     } catch (err) {
+      if (myGen !== loadGen) return;
       const msg = `Failed to load sample ${sample.fileName}: ${err instanceof Error ? err.message : String(err)}`;
       showToast("error", msg);
       for (const h of uiHandlers) {
@@ -463,6 +467,7 @@ export function initPlayground(opts: PlaygroundBootOptions = {}): {
     }
 
     updateActiveFileLabels(displayLabel, trimmed);
+    loadGen++;
     worker.postMessage({
       kind: "openRemoteUrl",
       rawUri: trimmed,
@@ -496,8 +501,10 @@ export function initPlayground(opts: PlaygroundBootOptions = {}): {
   };
 
   const loadLocalFile = async (file: File, mode: "open" | "attach") => {
+    const myGen = mode === "open" ? ++loadGen : loadGen;
     try {
       const bytes = new Uint8Array(await file.arrayBuffer());
+      if (mode === "open" && myGen !== loadGen) return;
       if (mode === "attach") {
         sendAttachFile(file.name, bytes);
         showToast("info", `Attached ${file.name} locally`);
@@ -516,6 +523,7 @@ export function initPlayground(opts: PlaygroundBootOptions = {}): {
         sendOpenFile(file.name, bytes);
       }
     } catch (err) {
+      if (mode === "open" && myGen !== loadGen) return;
       showToast(
         "error",
         `Failed to read ${file.name}: ${err instanceof Error ? err.message : String(err)}`

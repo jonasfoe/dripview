@@ -787,6 +787,10 @@ export interface DatasetStateMsg {
   activeSnapshotId?: string | null;
 }
 
+export interface SessionResetMsg {
+  type: "sessionReset";
+}
+
 export type WebviewIncomingMessage =
   | QueryResultMsg
   | TableCountUpdatedMsg
@@ -807,4 +811,5 @@ export type WebviewIncomingMessage =
   | ColumnSparklinesMsg
   | EngineStateMsg
   | DatasetStateMsg
-  | GitContextMsg;
+  | GitContextMsg
+  | SessionResetMsg;

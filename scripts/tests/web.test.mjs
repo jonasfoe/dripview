@@ -1035,4 +1035,129 @@ describe("web extension foundation", () => {
       session.dispose();
     }
   });
+
+  it("WebSessionController emits sessionReset, preserves originalRows, supports applyToSql, fetches full snapshots, and wires promptCompareTable", async () => {
+    const uiMsgs = [];
+    const pickCalls = [];
+    const getTableCalls = [];
+    const runQueryCalls = [];
+    const allRows = Array.from({ length: 6 }, (_, i) => [i + 1, `u${i + 1}`, (i + 1) * 10]);
+
+    const controller = new webMods.WebSessionController({
+      postToUi: (msg) => uiMsgs.push(msg),
+      hostActions: {
+        requestReload: () => {},
+        requestAttachFile: () => {},
+        saveExport: () => {},
+        writeClipboard: () => {},
+        saveHistory: () => {},
+        notify: () => {},
+        pickCompareTable: async (src, cands) => {
+          pickCalls.push({ src, cands });
+          return cands[0];
+        },
+      },
+      createProvider: () => ({
+        filePath: "vfs://t.csv",
+        sourceLabel: "t.csv",
+        sourceTooltip: "t.csv",
+        engineKind: "duckdb",
+        canAttachFiles: true,
+        connect: async () => {},
+        reconnect: async () => {},
+        dispose: () => {},
+        interrupt: () => {},
+        getSchema: async () => ({
+          tables: [
+            { name: "t1", rowCount: 6, columns: [{ name: "id", type: "BIGINT" }, { name: "name", type: "VARCHAR" }, { name: "val", type: "BIGINT" }] },
+            { name: "t2", rowCount: 6, columns: [{ name: "id", type: "BIGINT" }, { name: "name", type: "VARCHAR" }, { name: "val", type: "BIGINT" }] },
+          ],
+        }),
+        getTableData: async (_t, page, _sc, _sd, _st, pageSize) => {
+          getTableCalls.push({ page, pageSize });
+          const start = page * pageSize;
+          return {
+            columns: [{ name: "id", type: "BIGINT" }, { name: "name", type: "VARCHAR" }, { name: "val", type: "BIGINT" }],
+            rows: allRows.slice(start, start + pageSize),
+            totalRows: 6,
+            hasMore: start + pageSize < 6,
+            timeMs: 1,
+          };
+        },
+        runQuery: async (sql) => {
+          runQueryCalls.push(sql);
+          if (sql.includes("DESCRIBE")) {
+            return { columns: [{ name: "column_name", type: "VARCHAR" }, { name: "column_type", type: "VARCHAR" }], rows: [["id", "BIGINT"], ["name", "VARCHAR"], ["val", "BIGINT"]], totalRows: 3, timeMs: 1 };
+          }
+          if (sql.includes("__dripview_diff_cache")) {
+            return { columns: [{ name: "a", type: "BIGINT" }], rows: [[1, 0, 2, 3, true]], totalRows: 1, timeMs: 1 };
+          }
+          return {
+            columns: [{ name: "id", type: "BIGINT" }, { name: "name", type: "VARCHAR" }, { name: "val", type: "BIGINT" }],
+            rows: allRows.slice(0, 3),
+            totalRows: 3,
+            timeMs: 1,
+          };
+        },
+        countTableRows: async () => 6,
+        attachFileBuffer: async () => "x",
+        exportQueryToBytes: async () => new Uint8Array(),
+      }),
+    });
+
+    try {
+      await controller.handleUiMessage({ type: "ready" });
+      await controller.initFile({
+        fileName: "t.csv",
+        filePath: "vfs://t.csv",
+        bytes: new Uint8Array([1]),
+        defaultPageSize: 2,
+      });
+      assert.ok(uiMsgs.some((m) => m.type === "sessionReset"));
+
+      // Snapshot on table fetches up to SNAPSHOT_MAX_ROWS (not just page 0)
+      await controller.handleUiMessage({ type: "takeSnapshot" });
+      const snapSaved = uiMsgs.find((m) => m.type === "snapshotSaved");
+      assert.equal(snapSaved.rowCount, 6);
+      assert.ok(getTableCalls.some((c) => c.pageSize === 10000));
+
+      // Non-wrappable query keeps originalRows across filter & sort clear
+      await controller.handleUiMessage({ type: "runQuery", sql: "SUMMARIZE t1" });
+      const qRes = uiMsgs.filter((m) => m.type === "queryResult").at(-1);
+      await controller.handleUiMessage({
+        type: "filterQueryResult",
+        resultId: qRes.resultId,
+        filters: [{ id: "f1", column: "name", op: "eq", value: "u2" }],
+      });
+      const filt1 = uiMsgs.filter((m) => m.type === "queryResult").at(-1);
+      assert.equal(filt1.rows.length, 1);
+      await controller.handleUiMessage({
+        type: "filterQueryResult",
+        resultId: filt1.resultId,
+        filters: [],
+      });
+      const cleared = uiMsgs.filter((m) => m.type === "queryResult").at(-1);
+      assert.equal(cleared.rows.length, 3);
+
+      // Wrappable query applyToSql bakes filter into baseSql
+      await controller.handleUiMessage({ type: "runQuery", sql: "SELECT * FROM t1" });
+      const wRes = uiMsgs.filter((m) => m.type === "queryResult").at(-1);
+      await controller.handleUiMessage({
+        type: "filterQueryResult",
+        resultId: wRes.resultId,
+        filters: [{ id: "f2", column: "id", op: "eq", value: "1" }],
+        applyToSql: true,
+      });
+      const baked = uiMsgs.filter((m) => m.type === "queryResult").at(-1);
+      assert.match(baked.executedSql ?? "", /WHERE/i);
+
+      // promptCompareTable picks t2 and preserves duplicateKeys boolean from sumRow[4]
+      await controller.handleUiMessage({ type: "promptCompareTable", table: "t1" });
+      assert.equal(pickCalls.length, 1);
+      const diffMsg = uiMsgs.filter((m) => m.type === "diffResult").at(-1);
+      assert.equal(diffMsg.duplicateKeys, true);
+    } finally {
+      controller.dispose();
+    }
+  });
 });

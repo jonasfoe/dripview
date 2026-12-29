@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - **Provider reconnect & Scratchpad idle-detach stability:** Serialized `reconnect()` through the connection operation queue, avoided duplicate `git_base_2` attachments on refresh, and detached only local DuckDB/SQLite file attachments on idle so in-memory Scratchpad/XLSX tables stay intact.
 - **Attached files, URLs, and presigned remote URIs:** Kept attached non-DB files and remote URLs visible in the Schema tree without duplicates or read-only errors, returned accurate `isInMemoryDataSource` state for attached remote databases, and preserved raw percent-encoded / presigned remote dataset URLs.
+- **DuckDB-Wasm catalogs, `WebSessionController` parity, and Playground switches:** Activated primary `.duckdb` catalogs with `USE` (resetting to `memory` before detach), exposed attached `.duckdb` files under their display alias, preserved `originalRows` across web filtering/sort clearing, wired `applyToSql`, multi-page table snapshots, `duplicateKeys`, and `promptCompareTable` in `WebSessionController`, emitted `sessionReset` on dataset switches, and guarded Playground loads against stale async races.
 
 ## [0.11.0] - 2026-12-28
 

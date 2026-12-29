@@ -90,6 +90,10 @@ export interface WebHostActions {
   notify(level: "info" | "warn" | "error", message: string): void;
   onFileOpened?(fileName: string, tables: string[]): void;
   onFileError?(message: string, fileName?: string): void;
+  pickCompareTable?(
+    sourceTable: string,
+    candidates: string[]
+  ): Promise<string | undefined>;
 }
 
 export interface WebDataProvider extends IDataProvider {
@@ -129,6 +133,7 @@ interface ActiveResultState {
   source: ActiveResultSource;
   columns: ColumnInfo[];
   rows: unknown[][];
+  originalRows: unknown[][];
   cellImageByRow?: WeakMap<unknown[], Map<number, StoredCellImage>>;
   totalRows: number;
   totalRowsEstimated?: boolean;
@@ -269,6 +274,7 @@ export class WebSessionController {
     this.activeResult = null;
     this.snapshot = null;
     this.activeDiff = null;
+    this.postToUi({ type: "sessionReset" });
 
     this.provider = this.createProvider(payload);
     this.initPromise = this.bootstrap();
@@ -525,10 +531,10 @@ export class WebSessionController {
           );
           break;
         case "takeSnapshot":
-          this.handleTakeSnapshot();
+          await this.handleTakeSnapshot();
           break;
         case "compareSnapshot":
-          this.handleCompareSnapshot(Boolean(msg.onlyChanges), msg.keyColumns);
+          await this.handleCompareSnapshot(Boolean(msg.onlyChanges), msg.keyColumns);
           break;
         case "getDiffPage":
           await this.handleGetDiffPage(
@@ -588,12 +594,14 @@ export class WebSessionController {
           break;
         case "hideAskAiButton":
           break;
+        case "promptCompareTable":
+          await this.handlePromptCompareTable(msg.table);
+          break;
         case "openAiChat":
         case "searchInDripGrep":
         case "searchColumnInDripGrep":
         case "switchEngine":
         case "selectDatasetSnapshot":
-        case "promptCompareTable":
         case "openUnifiedGitDiff":
           this.postToUi({
             type: "copied",
@@ -661,6 +669,7 @@ export class WebSessionController {
       source,
       columns: res.columns,
       rows: res.rows,
+      originalRows: res.rows,
       cellImageByRow: buildCellImageRowMap(res.rows, res.cellImages),
       totalRows: res.totalRows,
       totalRowsEstimated: res.totalRowsEstimated,
@@ -723,6 +732,7 @@ export class WebSessionController {
       source,
       columns: res.columns,
       rows: res.rows,
+      originalRows: res.rows,
       cellImageByRow: buildCellImageRowMap(res.rows, res.cellImages),
       totalRows: res.rows.length,
       truncated: res.truncated,
@@ -796,6 +806,27 @@ export class WebSessionController {
     }
 
     const baseSql = active.source.baseSql;
+    if (msg.applyToSql && baseSql && isWrappableSelectSql(baseSql)) {
+      const needsSort = Boolean(
+        active.sortColumn && !active.source.sqlAlreadySorted
+      );
+      const bakedSql = buildWrappedQuerySql(baseSql, {
+        filters,
+        sortColumn: needsSort ? active.sortColumn : undefined,
+        sortDir: active.sortDir,
+        dialect: "duckdb",
+      });
+      if (!bakedSql) return;
+      await this.handleRunQuery({
+        type: "runQuery",
+        sql: bakedSql,
+        sortColumn: active.sortColumn ?? null,
+        sortDir: active.sortDir,
+        contextTable: active.source.contextTable,
+      });
+      return;
+    }
+
     if (baseSql && isWrappableSelectSql(baseSql)) {
       await this.handleRunQuery({
         type: "runQuery",
@@ -810,8 +841,8 @@ export class WebSessionController {
     }
 
     const filteredRows = filters
-      ? filterRowsByColumnFilters(active.rows, active.columns, filters)
-      : active.rows;
+      ? filterRowsByColumnFilters(active.originalRows, active.columns, filters)
+      : active.originalRows;
     const resultId = this.nextResultId++;
     this.chartGen++;
     this.activeResult = {
@@ -863,9 +894,14 @@ export class WebSessionController {
     }
 
     if (!sortCol) {
+      const restored = active.filters
+        ? filterRowsByColumnFilters(active.originalRows, active.columns, active.filters)
+        : active.originalRows;
+      active.rows = restored;
       active.sortColumn = undefined;
       active.sortDir = undefined;
       active.page = 0;
+      active.source = { ...active.source, sortColumn: undefined, sortDir: undefined };
       this.postQueryResultMessage(active, active.rows.slice(0, active.pageSize));
       return;
     }
@@ -1090,16 +1126,43 @@ export class WebSessionController {
     }
   }
 
-  private handleTakeSnapshot(): void {
-    const active = this.activeResult;
-    if (!active) return;
+  private async collectSnapshotRows(active: ActiveResultState): Promise<{
+    rows: unknown[][];
+    truncated: boolean;
+  }> {
+    if (active.source.kind === "table") {
+      const provider = await this.ensureProvider();
+      const res = await provider.getTableData(
+        active.source.table,
+        0,
+        active.sortColumn,
+        active.sortDir,
+        undefined,
+        SNAPSHOT_MAX_ROWS,
+        () => this.disposed,
+        active.filters
+      );
+      const rows = res.rows.slice(0, SNAPSHOT_MAX_ROWS);
+      const truncated =
+        Boolean(res.hasMore) ||
+        res.rows.length > SNAPSHOT_MAX_ROWS ||
+        (res.totalRows >= 0 && res.totalRows > rows.length);
+      return { rows, truncated };
+    }
     const rows = active.rows.slice(0, SNAPSHOT_MAX_ROWS);
-    const label =
-      active.source.kind === "table" ? active.source.table : "Query result";
     const truncated =
       active.rows.length > SNAPSHOT_MAX_ROWS ||
       Boolean(active.truncated) ||
       (active.totalRows >= 0 && active.totalRows > rows.length);
+    return { rows, truncated };
+  }
+
+  private async handleTakeSnapshot(): Promise<void> {
+    const active = this.activeResult;
+    if (!active) return;
+    const { rows, truncated } = await this.collectSnapshotRows(active);
+    const label =
+      active.source.kind === "table" ? active.source.table : "Query result";
     this.snapshot = {
       label,
       columns: active.columns.map((c) => ({ ...c })),
@@ -1115,19 +1178,16 @@ export class WebSessionController {
     });
   }
 
-  private handleCompareSnapshot(
+  private async handleCompareSnapshot(
     onlyChanges: boolean,
     keyColumns?: string[]
-  ): void {
+  ): Promise<void> {
     const active = this.activeResult;
     const snap = this.snapshot;
     if (!active || !snap) return;
 
-    const currRows = active.rows.slice(0, SNAPSHOT_MAX_ROWS);
-    const currTruncated =
-      active.rows.length > SNAPSHOT_MAX_ROWS ||
-      Boolean(active.truncated) ||
-      (active.totalRows >= 0 && active.totalRows > currRows.length);
+    const { rows: currRows, truncated: currTruncated } =
+      await this.collectSnapshotRows(active);
     const currentLabel =
       active.source.kind === "table" ? active.source.table : "Query result";
 
@@ -1253,13 +1313,44 @@ export class WebSessionController {
       sharedColumns: plan.aligned.sharedColumns,
       keyColumns: plan.keyColumns,
       autoKeyColumns: opts.autoKeyColumns,
-      duplicateKeys: false,
+      duplicateKeys: Boolean(sumRow[4]),
       snapshotLabel: opts.snapshotLabel,
       currentLabel: opts.currentLabel,
       onlyChanges: opts.onlyChanges,
       page: opts.page,
     };
     await this.postDiffPage(opts.page, opts.pageSize);
+  }
+
+  private async handlePromptCompareTable(sourceTable: string): Promise<void> {
+    const provider = await this.ensureProvider();
+    const schema =
+      this.cachedSchema ?? (await provider.getSchema({ lazyCounts: true }));
+    const candidates = schema.tables
+      .map((t) => t.name)
+      .filter((name) => name !== sourceTable);
+    if (candidates.length === 0) {
+      this.postToUi({
+        type: "copied",
+        message: "Need at least two tables to compare — attach another file first.",
+      });
+      return;
+    }
+    let targetTable: string | undefined;
+    if (this.host.pickCompareTable) {
+      targetTable = await this.host.pickCompareTable(sourceTable, candidates);
+      if (!targetTable) return;
+    } else {
+      const activeTable =
+        this.activeResult?.source.kind === "table"
+          ? this.activeResult.source.table
+          : undefined;
+      targetTable =
+        activeTable && activeTable !== sourceTable
+          ? activeTable
+          : candidates[0];
+    }
+    await this.handleCompareTables(sourceTable, targetTable);
   }
 
   private async handleGetDiffPage(
@@ -1426,6 +1517,7 @@ export class WebSessionController {
       },
       columns: res.columns,
       rows: res.rows,
+      originalRows: res.rows,
       totalRows: res.rows.length,
       timeMs: res.timeMs,
       page: 0,

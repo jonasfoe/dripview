@@ -130,6 +130,7 @@ describe("remoteDatasetUri parsing and browser URL resolution", () => {
     const server = http.createServer((req, res) => {
       res.setHeader("Access-Control-Allow-Origin", "*");
       res.setHeader("Accept-Ranges", "bytes");
+      res.setHeader("Connection", "close");
       const data = req.url?.endsWith(".csv") ? csvBytes : parquetBytes;
       const contentType = req.url?.endsWith(".csv")
         ? "text/csv"
@@ -184,7 +185,9 @@ describe("remoteDatasetUri parsing and browser URL resolution", () => {
       }
     } finally {
       provider.dispose();
-      await new Promise((resolve) => server.close(resolve));
+      const closed = new Promise((resolve) => server.close(resolve));
+      server.closeAllConnections?.();
+      await closed;
     }
   });
 

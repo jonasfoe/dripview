@@ -1,12 +1,7 @@
-import * as crypto from "crypto";
+import { createCredentialInbox } from "./credentialInboxCore";
 import type { RemoteConnectionParams } from "./dataProvider";
 
-interface PendingCredentialRequest {
-  resolve: (params: RemoteConnectionParams | null) => void;
-  timer: ReturnType<typeof setTimeout>;
-}
-
-const pendingRequests = new Map<string, PendingCredentialRequest>();
+const inbox = createCredentialInbox<RemoteConnectionParams>();
 
 /**
  * Create a single-use, short-lived credential handoff request ID so a trusted
@@ -18,38 +13,7 @@ export function createCredentialRequest(timeoutMs = 5000): {
   promise: Promise<RemoteConnectionParams | null>;
   cancel: () => void;
 } {
-  const requestId = crypto.randomBytes(16).toString("hex");
-  let settled = false;
-
-  let resolveOuter!: (params: RemoteConnectionParams | null) => void;
-  const promise = new Promise<RemoteConnectionParams | null>((resolve) => {
-    resolveOuter = resolve;
-  });
-
-  const finish = (params: RemoteConnectionParams | null) => {
-    if (settled) return;
-    settled = true;
-    const entry = pendingRequests.get(requestId);
-    if (entry) {
-      clearTimeout(entry.timer);
-      pendingRequests.delete(requestId);
-    }
-    resolveOuter(params);
-  };
-
-  const timer = setTimeout(() => finish(null), timeoutMs);
-  timer.unref?.();
-
-  pendingRequests.set(requestId, {
-    resolve: finish,
-    timer,
-  });
-
-  return {
-    requestId,
-    promise,
-    cancel: () => finish(null),
-  };
+  return inbox.createCredentialRequest(timeoutMs);
 }
 
 /**
@@ -60,13 +24,5 @@ export function receiveConnectionParams(
   requestId: string,
   params: RemoteConnectionParams
 ): boolean {
-  if (typeof requestId !== "string" || !requestId || !params) {
-    return false;
-  }
-  const entry = pendingRequests.get(requestId);
-  if (!entry) {
-    return false;
-  }
-  entry.resolve(params);
-  return true;
+  return inbox.receiveConnectionParams(requestId, params);
 }

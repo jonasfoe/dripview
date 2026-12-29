@@ -435,14 +435,14 @@ function buildAggSpec(
   }
 }
 
-function orderExprForCategory(sort: ChartSort): string {
+function orderExprForCategory(sort: ChartSort, xCol = "_x", yCol = "_y"): string {
   switch (sort) {
     case "value_asc":
-      return "_y ASC, _x ASC";
+      return `${yCol} ASC, ${xCol} ASC`;
     case "label_asc":
-      return "_x ASC";
+      return `${xCol} ASC`;
     case "value_desc":
-      return "_y DESC, _x ASC";
+      return `${yCol} DESC, ${xCol} ASC`;
   }
 }
 
@@ -804,32 +804,35 @@ async function runCategoryChartQuery(opts: {
   }
 
   // Grouped category chart (top 6 series + "Other", top `limit` categories)
-  const orderSql = orderExprForCategory(sort);
+  const orderSql = orderExprForCategory(sort, "__dv_x", "__dv_y");
   const topSeriesCte = buildTopGroupsCteSql(groupExpr, null);
-  const seriesExpr = groupCaseExpr(groupExpr);
+  const sXExpr = `COALESCE(CAST(s.${qX} AS VARCHAR), 'NULL')`;
+  const sGroupExpr = `COALESCE(CAST(s.${qGroup} AS VARCHAR), 'NULL')`;
+  const sAggSpec = buildAggSpec(request.agg, yInfo?.name, qY ? `s.${qY}` : null);
+  const sSeriesExpr = groupCaseExpr(sGroupExpr);
   const maxFetch = limit * (CHART_MAX_SERIES + 1) + 10;
   const sql =
     `WITH _src AS (\n${srcCteSql}\n),\n` +
     `${topSeriesCte},\n` +
     `_totals AS (\n` +
-    `  SELECT ${xExpr} AS _x, ${aggSpec.expr} AS _y\n` +
+    `  SELECT ${xExpr} AS __dv_x, ${aggSpec.expr} AS __dv_y\n` +
     `  FROM _src\n` +
-    `  GROUP BY _x\n` +
+    `  GROUP BY __dv_x\n` +
     `  HAVING ${aggSpec.expr} IS NOT NULL AND isfinite(${aggSpec.expr})\n` +
     `),\n` +
     `_top_x AS (\n` +
-    `  SELECT _x, _y AS _sort_y, ROW_NUMBER() OVER (ORDER BY ${orderSql}) AS _ord\n` +
+    `  SELECT __dv_x, __dv_y AS __dv_sort_y, ROW_NUMBER() OVER (ORDER BY ${orderSql}) AS __dv_ord\n` +
     `  FROM _totals\n` +
-    `  ORDER BY _ord\n` +
+    `  ORDER BY __dv_ord\n` +
     `  LIMIT ${limit}\n` +
     `)\n` +
-    `SELECT t._x, ${seriesExpr} AS _s, ${aggSpec.expr} AS _y, ` +
-    `(SELECT COUNT(*)::BIGINT FROM _totals) AS _total_cats, t._ord\n` +
+    `SELECT t.__dv_x, ${sSeriesExpr} AS __dv_s, ${sAggSpec.expr} AS __dv_y, ` +
+    `(SELECT COUNT(*)::BIGINT FROM _totals) AS __dv_total_cats, t.__dv_ord\n` +
     `FROM _src s\n` +
-    `JOIN _top_x t ON ${xExpr.replace(qX, `s.${qX}`)} = t._x\n` +
-    `GROUP BY t._x, _s, t._ord\n` +
-    `HAVING ${aggSpec.expr} IS NOT NULL AND isfinite(${aggSpec.expr})\n` +
-    `ORDER BY t._ord ASC, _s ASC`;
+    `JOIN _top_x t ON ${sXExpr} = t.__dv_x\n` +
+    `GROUP BY t.__dv_x, __dv_s, t.__dv_ord\n` +
+    `HAVING ${sAggSpec.expr} IS NOT NULL AND isfinite(${sAggSpec.expr})\n` +
+    `ORDER BY t.__dv_ord ASC, __dv_s ASC`;
 
   checkStale();
   const res = await runner(sql, maxFetch);

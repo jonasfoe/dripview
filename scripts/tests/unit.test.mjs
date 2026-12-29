@@ -3239,6 +3239,32 @@ describe("DripView pure unit tests", () => {
     try {
       const res = await hiveProvider.runQuery("SELECT id, label FROM data ORDER BY id", 10);
       assert.deepEqual(res.rows, [[1, "hive_ok"]]);
+
+      // Grouped category chart with reserved alias & `$` column names
+      await hiveProvider.runQuery(
+        `CREATE TEMP TABLE grp_collide AS SELECT 'A' AS "_x", 'S1' AS "_ord", 10.0 AS "price$usd", 1 AS "_sort_y" UNION ALL SELECT 'B', 'S2', 20.0, 2`,
+        1
+      );
+      const { runDuckDbChartQuery } = env.exports;
+      const chartRes = await runDuckDbChartQuery({
+        runner: (sql, maxRows) => hiveProvider.runQuery(sql, maxRows),
+        source: { kind: "table", table: "grp_collide" },
+        columns: [
+          { name: "_x", type: "VARCHAR" },
+          { name: "_ord", type: "VARCHAR" },
+          { name: "price$usd", type: "DOUBLE" },
+          { name: "_sort_y", type: "INTEGER" },
+        ],
+        request: {
+          chartType: "bar",
+          xCol: "_x",
+          yCol: "price$usd",
+          groupCol: "_ord",
+          agg: "sum",
+        },
+      });
+      assert.equal(chartRes.payload.kind, "category");
+      assert.deepEqual(chartRes.payload.categories, ["B", "A"]);
     } finally {
       hiveProvider.dispose();
     }

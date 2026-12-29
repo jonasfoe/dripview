@@ -370,6 +370,7 @@ export class DuckDBWasmProvider implements IDataProvider {
   private readonly attachedCatalogs: AttachedCatalogEntry[] = [];
   private readonly ownedCatalogs = new Set<string>();
   private readonly ownedBackingTables = new Set<string>();
+  private readonly preExistingMemoryTables = new Set<string>();
   private readonly registeredVfsFiles = new Set<string>();
   private currentBytes?: Uint8Array;
   private readonly remoteUrl?: string;
@@ -411,6 +412,18 @@ export class DuckDBWasmProvider implements IDataProvider {
       if (this.disposed) return;
       this.db = db;
       this.conn = db.connect();
+      this.preExistingMemoryTables.clear();
+      try {
+        const res = this.runArrowQuerySync(
+          `SELECT table_name FROM information_schema.tables WHERE table_catalog = 'memory' AND table_schema = 'main'`
+        );
+        for (const row of res.rows) {
+          const name = String(row[0] ?? "");
+          if (name) this.preExistingMemoryTables.add(name);
+        }
+      } catch {
+        // Ignore snapshot failures on empty memory catalog.
+      }
       return;
     }
 
@@ -1093,9 +1106,18 @@ export class DuckDBWasmProvider implements IDataProvider {
       cellImages = filtered.size > 0 ? filtered : undefined;
     }
 
-    const descCols = this.fetchExactTypesForRelation(ref);
+    const cachedCols =
+      schemaEntry && schemaEntry.columns.length === dataRes.columns.length
+        ? schemaEntry.columns
+        : undefined;
     const columns =
-      descCols.length === dataRes.columns.length ? descCols : dataRes.columns;
+      cachedCols ??
+      (() => {
+        const descCols = this.fetchExactTypesForRelation(ref);
+        return descCols.length === dataRes.columns.length
+          ? descCols
+          : dataRes.columns;
+      })();
 
     let totalRows: number;
     let totalRowsEstimated: boolean;
@@ -1151,13 +1173,13 @@ export class DuckDBWasmProvider implements IDataProvider {
     if (!this.conn) await this.connect();
     const start = performance.now();
     const trimmed = sql.trim().replace(/;+\s*$/, "");
-    const isSelectLike =
-      /^(?:SELECT|WITH|FROM|VALUES|TABLE|DESCRIBE|SHOW|SUMMARIZE|PRAGMA)\b/i.test(
+    const isWrappableSelect =
+      /^(?:SELECT|WITH|FROM|VALUES|TABLE)\b/i.test(
         trimmed.replace(/^(?:\s|--[^\n]*\n|\/\*[\s\S]*?\*\/)*/g, "")
       );
     const effectiveLimit = Math.max(1, maxRows);
 
-    if (isSelectLike) {
+    if (isWrappableSelect) {
       const wrapped = `SELECT * FROM (\n${trimmed}\n) AS _dv_q LIMIT ${effectiveLimit + 1}`;
       try {
         const res = this.runArrowQuerySync(wrapped);
@@ -1180,8 +1202,12 @@ export class DuckDBWasmProvider implements IDataProvider {
           ...(truncated ? { truncated: true } : {}),
           ...(cellImages ? { cellImages } : {}),
         };
-      } catch {
-        // Fall through to direct execution (e.g., DESCRIBE / EXPLAIN / statements DuckDB won't wrap).
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (!/\bParser Error\b/i.test(msg)) {
+          throw err;
+        }
+        // Fall through to direct execution only for syntax DuckDB cannot wrap as a subquery.
       }
     }
 
@@ -1412,6 +1438,39 @@ export class DuckDBWasmProvider implements IDataProvider {
         }
       }
       this.ownedBackingTables.clear();
+
+      if (this.scratchpad) {
+        try {
+          const curRes = conn.query(
+            `SELECT table_name, table_type FROM information_schema.tables WHERE table_catalog = 'memory' AND table_schema = 'main'`
+          );
+          const curRows = curRes.toArray();
+          for (const row of curRows) {
+            const obj = row.toJSON() as { table_name?: unknown; table_type?: unknown };
+            const name = String(obj.table_name ?? "");
+            const type = String(obj.table_type ?? "").toUpperCase();
+            if (
+              !name ||
+              name.startsWith("__") ||
+              name.startsWith(DIFF_CACHE_TABLE_PREFIX) ||
+              this.preExistingMemoryTables.has(name)
+            ) {
+              continue;
+            }
+            const kind = type.includes("VIEW") ? "VIEW" : "TABLE";
+            try {
+              conn.query(
+                `DROP ${kind} IF EXISTS ${quoteIdent("memory")}.${quoteIdent("main")}.${quoteIdent(name)}`
+              );
+            } catch {
+              // Ignore individual drop errors
+            }
+          }
+        } catch {
+          // Ignore scratchpad metadata lookup errors on close
+        }
+      }
+      this.preExistingMemoryTables.clear();
 
       try {
         conn.query("USE memory");

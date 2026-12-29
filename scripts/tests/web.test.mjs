@@ -1160,4 +1160,76 @@ describe("web extension foundation", () => {
       controller.dispose();
     }
   });
+
+  it("avoids DESCRIBE per page, stops double-executing failing SELECTs, and cleans up scratchpad tables", async () => {
+    const duckdb = require("@duckdb/duckdb-wasm/blocking");
+    const distDir = join(REPO_ROOT, "node_modules/@duckdb/duckdb-wasm/dist");
+    const sharedDb = await duckdb.createDuckDB(
+      {
+        mvp: {
+          mainModule: join(distDir, "duckdb-mvp.wasm"),
+          mainWorker: join(distDir, "duckdb-node-mvp.worker.cjs"),
+        },
+        eh: {
+          mainModule: join(distDir, "duckdb-eh.wasm"),
+          mainWorker: join(distDir, "duckdb-node-eh.worker.cjs"),
+        },
+      },
+      new duckdb.VoidLogger(),
+      duckdb.NODE_RUNTIME
+    );
+    await sharedDb.instantiate();
+    sharedDb.open({});
+
+    const { DuckDBWasmProvider } = webMods;
+    const provider = new DuckDBWasmProvider({
+      fileName: "scratch_cleanup.sql",
+      filePath: "dripview-scratch://cleanup-test",
+      scratchpad: true,
+      getSharedDb: async () => sharedDb,
+    });
+    await provider.connect();
+
+    await provider.runQuery(
+      "CREATE TABLE memory.main.wave3_scratch_tmp AS SELECT 1 AS id, 'a' AS grp UNION ALL SELECT 2, 'b'"
+    );
+    await provider.getSchema({ lazyCounts: true });
+
+    // Intercept conn.query to verify DESCRIBE is skipped on pagination & failing SELECT runs once
+    const queries = [];
+    const origConnQuery = provider.conn.query.bind(provider.conn);
+    provider.conn.query = (sql) => {
+      queries.push(String(sql));
+      return origConnQuery(sql);
+    };
+
+    await provider.getTableData("wave3_scratch_tmp", 0, undefined, undefined, undefined, 10);
+    assert.equal(
+      queries.some((q) => /^\s*DESCRIBE\b/i.test(q)),
+      false,
+      `unexpected DESCRIBE on pagination: ${JSON.stringify(queries)}`
+    );
+
+    queries.length = 0;
+    await assert.rejects(() => provider.runQuery("SELECT * FROM nonexistent_table_wave3"));
+    assert.equal(
+      queries.length,
+      1,
+      `failing SELECT should execute once, got: ${JSON.stringify(queries)}`
+    );
+
+    provider.conn.query = origConnQuery;
+    provider.dispose();
+
+    // Verify user-created table was dropped on dispose
+    const checkConn = sharedDb.connect();
+    try {
+      const checkRes = checkConn.query(
+        "SELECT table_name FROM information_schema.tables WHERE table_catalog = 'memory' AND table_schema = 'main' AND table_name = 'wave3_scratch_tmp'"
+      );
+      assert.equal(checkRes.toArray().length, 0);
+    } finally {
+      checkConn.close();
+    }
+  });
 });

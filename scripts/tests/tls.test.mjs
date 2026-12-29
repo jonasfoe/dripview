@@ -170,6 +170,7 @@ async function startMockPgServer({ allowTls, key, cert }) {
   const sockets = new Set();
   const server = net.createServer((sock) => {
     sockets.add(sock);
+    sock.setTimeout(5000, () => sock.destroy());
     sock.on("close", () => sockets.delete(sock));
     sock.on("error", () => {});
     sock.once("data", (buf) => {
@@ -183,6 +184,7 @@ async function startMockPgServer({ allowTls, key, cert }) {
         sock.write(Buffer.from("S"));
         const tlsSock = new tls.TLSSocket(sock, { isServer: true, key, cert });
         sockets.add(tlsSock);
+        tlsSock.setTimeout(5000, () => tlsSock.destroy());
         tlsSock.on("close", () => sockets.delete(tlsSock));
         tlsSock.on("error", () => tlsSock.destroy());
         tlsSock.on("secure", () => {
@@ -227,6 +229,7 @@ async function startMockMysqlServer({
   const sockets = new Set();
   const server = net.createServer((sock) => {
     sockets.add(sock);
+    sock.setTimeout(5000, () => sock.destroy());
     sock.on("close", () => sockets.delete(sock));
     sock.on("error", () => {});
     events.connected = true;
@@ -246,6 +249,7 @@ async function startMockMysqlServer({
       events.clientRequestedSsl = true;
       const tlsSock = new tls.TLSSocket(sock, { isServer: true, key, cert });
       sockets.add(tlsSock);
+      tlsSock.setTimeout(5000, () => tlsSock.destroy());
       tlsSock.on("close", () => sockets.delete(tlsSock));
       tlsSock.on("error", () => tlsSock.destroy());
       tlsSock.on("secure", () => {

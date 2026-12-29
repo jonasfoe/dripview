@@ -11,6 +11,8 @@ on:
       - "src/shared/**"
       - "src/viewerMarkup.ts"
       - "src/columnSummary.ts"
+      - "src/coreDiff.ts"
+      - "src/coreViewerSession.ts"
       - "src/dataProvider.ts"
       - "src/duckdbDiff.ts"
       - "src/duckdbFormatSpecs.ts"

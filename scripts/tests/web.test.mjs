@@ -1041,7 +1041,7 @@ describe("web extension foundation", () => {
     const pickCalls = [];
     const getTableCalls = [];
     const runQueryCalls = [];
-    const allRows = Array.from({ length: 6 }, (_, i) => [i + 1, `u${i + 1}`, (i + 1) * 10]);
+    const allRows = Array.from({ length: 15 }, (_, i) => [i + 1, `u${i + 1}`, (i + 1) * 10]);
 
     const controller = new webMods.WebSessionController({
       postToUi: (msg) => uiMsgs.push(msg),
@@ -1069,8 +1069,8 @@ describe("web extension foundation", () => {
         interrupt: () => {},
         getSchema: async () => ({
           tables: [
-            { name: "t1", rowCount: 6, columns: [{ name: "id", type: "BIGINT" }, { name: "name", type: "VARCHAR" }, { name: "val", type: "BIGINT" }] },
-            { name: "t2", rowCount: 6, columns: [{ name: "id", type: "BIGINT" }, { name: "name", type: "VARCHAR" }, { name: "val", type: "BIGINT" }] },
+            { name: "t1", rowCount: 15, columns: [{ name: "id", type: "BIGINT" }, { name: "name", type: "VARCHAR" }, { name: "val", type: "BIGINT" }] },
+            { name: "t2", rowCount: 15, columns: [{ name: "id", type: "BIGINT" }, { name: "name", type: "VARCHAR" }, { name: "val", type: "BIGINT" }] },
           ],
         }),
         getTableData: async (_t, page, _sc, _sd, _st, pageSize) => {
@@ -1079,8 +1079,8 @@ describe("web extension foundation", () => {
           return {
             columns: [{ name: "id", type: "BIGINT" }, { name: "name", type: "VARCHAR" }, { name: "val", type: "BIGINT" }],
             rows: allRows.slice(start, start + pageSize),
-            totalRows: 6,
-            hasMore: start + pageSize < 6,
+            totalRows: 15,
+            hasMore: start + pageSize < 15,
             timeMs: 1,
           };
         },
@@ -1111,14 +1111,14 @@ describe("web extension foundation", () => {
         fileName: "t.csv",
         filePath: "vfs://t.csv",
         bytes: new Uint8Array([1]),
-        defaultPageSize: 2,
+        defaultPageSize: 10,
       });
       assert.ok(uiMsgs.some((m) => m.type === "sessionReset"));
 
       // Snapshot on table fetches up to SNAPSHOT_MAX_ROWS (not just page 0)
       await controller.handleUiMessage({ type: "takeSnapshot" });
       const snapSaved = uiMsgs.find((m) => m.type === "snapshotSaved");
-      assert.equal(snapSaved.rowCount, 6);
+      assert.equal(snapSaved.rowCount, 15);
       assert.ok(getTableCalls.some((c) => c.pageSize === 10000));
 
       // Non-wrappable query keeps originalRows across filter & sort clear

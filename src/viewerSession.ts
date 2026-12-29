@@ -10,35 +10,29 @@ import type {
 } from "./aiTypes";
 import { computeTableColumnSparklines } from "./columnSparklines";
 import { computeTableColumnSummary } from "./columnSummary";
-import { isRemoteDatasetUri } from "./remoteDatasetUri";
-import {
-  resolveCellImageForValue,
-  resolveColumnSparklines,
-} from "./sessionHelpers";
 import {
   createProviderForUri,
   inspectRemoteEngineSwitch,
   unwrapDuckDbProvider,
 } from "./connectionResolver";
-import { sessionRegistry } from "./sessionRegistry";
+import { CoreViewerSession, type CoreSessionHost } from "./coreViewerSession";
 import type { IDataProvider, IQueryResult } from "./dataProvider";
 import { quoteTableRef } from "./duckdbFormats";
 import { DuckDBProvider } from "./duckdbProvider";
 import { formatVirtualDisplayLabel } from "./gitSupport";
+import { isRemoteDatasetUri } from "./remoteDatasetUri";
 import { quoteRemoteTable } from "./remoteDbProvider";
-import {
-  SCRATCHPAD_URI_SCHEME,
-  formatScratchpadLabel,
-  isSchemaMutatingSql,
-} from "./scratchpadUri";
 import {
   buildWrappedQuerySql,
   buildWrappedSortedSql,
   deriveActiveResultSql,
   isWrappableSelectSql,
   type ActiveResultSource,
-  type DerivedResultSql,
 } from "./resultState";
+import {
+  SCRATCHPAD_URI_SCHEME,
+  formatScratchpadLabel,
+} from "./scratchpadUri";
 import {
   buildAiTables,
   performAiAttachSource,
@@ -47,58 +41,37 @@ import {
 } from "./sessionAttach";
 import {
   SessionDiffController,
+  canDropDuckDbDiffCache,
   type GitDiffSessionConfig,
   type SessionDiffHost,
 } from "./sessionDiff";
+import { exportSqlToFile, truncateAiPreviewRows } from "./sessionExport";
+import { sessionRegistry } from "./sessionRegistry";
 import {
-  clampCopyRange,
-  exportSqlToFile,
-  formatColumnLines,
-  formatPageAsCsv,
-  formatPageAsJson,
-  formatRangeAsCsv,
-  formatRangeAsJson,
-  truncateAiPreviewRows,
-} from "./sessionExport";
-import { getViewerHtml } from "./viewerHtml";
-import {
-  MAX_IMAGE_PREVIEW_BYTES,
   MAX_QUERY_ROWS,
   PAGE_SIZE,
-  buildCellImageRowMap,
   buildWhereClauseSql,
-  collectPageImageBadges,
-  computeColumnSummaryInMemory,
   decodeImageDataUrl,
   extractHighlightSearch,
-  filterRowsByColumnFilters,
-  formatRangeAsTsv,
   imageMimeLabel,
   imageMimeToExt,
   normalizeMaxAutoColWidth,
   normalizePageSize,
   resolveSchemaTargetMode,
-  runDuckDbChartQuery,
-  sortRowsByColumn,
-  truncatePageRows,
-  type ChartResultMsg,
   type ColumnFilter,
-  type ColumnInfo,
-  type CopyRangeFormat,
   type DatasetStateMsg,
   type DeepLinkTarget,
   type EngineStateMsg,
   type ExtensionMessage,
   type GitContextMsg,
   type HighlightSearch,
-  type QueryResultMsg,
   type SchemaInfo,
   type SettingsUpdatedMsg,
   type SortDir,
   type SqlDialect,
-  type StoredCellImage,
   type ViewerSettings,
 } from "./shared/types";
+import { getViewerHtml } from "./viewerHtml";
 
 export type { GitDiffSessionConfig };
 
@@ -174,31 +147,13 @@ export class DripViewSession implements vscode.Disposable {
   private prefetchedInitial: PrefetchedInitialState | null = null;
   private hasSentInitialTable = false;
   private disposed = false;
-  private navGen = 0;
-  private summaryGen = 0;
-  private sparklineGen = 0;
-  private lastSparklineSig: string | null = null;
-  private chartGen = 0;
   private engineOverride?: "duckdb" | "native";
   private readonly attachedSourceAliases = new Map<string, string>();
-  private activeResult: {
-    id: number;
-    source: ActiveResultSource;
-    columns: ColumnInfo[];
-    rows: unknown[][];
-    originalRows: unknown[][];
-    cellImageByRow: WeakMap<unknown[], Map<number, StoredCellImage>>;
-    totalRows: number;
-    totalRowsEstimated?: boolean;
-    hasMore?: boolean;
-    truncated: boolean;
-    timeMs: number;
-    page: number;
-  } | null = null;
-  private nextResultId = 1;
-  private currentPageSize = PAGE_SIZE;
   private readonly diffCtrl: SessionDiffController = new SessionDiffController(
     this.getDiffHost()
+  );
+  private readonly core: CoreViewerSession = new CoreViewerSession(
+    this.getCoreHost()
   );
 
   private get cachedSchema(): SchemaInfo | null {
@@ -209,7 +164,10 @@ export class DripViewSession implements vscode.Disposable {
     if (schema) {
       this.initState = {
         kind: "ready",
-        gen: this.initState.kind === "ready" ? this.initState.gen : this.navGen,
+        gen:
+          this.initState.kind === "ready"
+            ? this.initState.gen
+            : this.core.getNavGen(),
         schema,
       };
     } else if (this.initState.kind === "ready") {
@@ -227,10 +185,10 @@ export class DripViewSession implements vscode.Disposable {
         return session.cachedSchema;
       },
       get pageSize() {
-        return session.currentPageSize;
+        return session.core.currentPageSize;
       },
       setPageSize: (pageSize: number) => {
-        session.currentPageSize = pageSize;
+        session.core.currentPageSize = pageSize;
       },
       ensureCachedSchema: async () => {
         if (!session.provider) {
@@ -246,11 +204,104 @@ export class DripViewSession implements vscode.Disposable {
       ensureDuckDbEngine: (actionLabel: string) =>
         session.ensureDuckDbEngineForAction(actionLabel),
       collectActiveDatasetRows: (limit: number) =>
-        session.collectActiveDatasetRows(limit),
-      getActiveResultId: () => session.activeResult?.id ?? null,
+        session.core.collectActiveDatasetRows(limit),
+      getActiveResultId: () => session.core.activeResult?.id ?? null,
       getMaxQueryRows: () => session.getMaxQueryRows(),
       postMessage: async (msg) => {
         await session.webview.postMessage(msg);
+      },
+      canDropDiffCache: (provider) => canDropDuckDbDiffCache(provider),
+      pickCompareTable: async (sourceTable, candidates) => {
+        const picked = await vscode.window.showQuickPick(
+          candidates.map((t) => ({
+            label: t.name,
+            description:
+              t.rowCount >= 0
+                ? `${t.rowCount.toLocaleString()} rows · ${t.colCount} cols`
+                : `${t.colCount} cols`,
+          })),
+          {
+            title: `Compare "${sourceTable}" with…`,
+            placeHolder: "Select the target table to compare against",
+          }
+        );
+        return picked?.label;
+      },
+      notifyInfo: (message) => {
+        void vscode.window.showInformationMessage(message);
+      },
+    };
+  }
+
+  private getCoreHost(): CoreSessionHost {
+    const session = this;
+    return {
+      get provider() {
+        return session.provider;
+      },
+      get disposed() {
+        return session.disposed;
+      },
+      get cachedSchema() {
+        return session.cachedSchema;
+      },
+      setCachedSchema: (schema) => {
+        session.cachedSchema = schema;
+      },
+      getMaxQueryRows: () => session.getMaxQueryRows(),
+      getSqlDialect: () => session.getSqlDialect(),
+      quoteTable: (table) =>
+        session.provider?.engineKind === "native"
+          ? quoteRemoteTable(table, session.provider.dialect ?? "mysql")
+          : quoteTableRef(table, session.cachedSchema?.tables),
+      isRemoteSource: () => {
+        const duckSpark = unwrapDuckDbProvider(session.provider);
+        const isRemoteDataset =
+          isRemoteDatasetUri(session.sourceUri.toString()) ||
+          Boolean(duckSpark && isRemoteDatasetUri(duckSpark.filePath));
+        return (
+          !session.provider ||
+          session.provider.dialect !== undefined ||
+          isRemoteDataset
+        );
+      },
+      getSparklinesAutoPaused: (source, pageRowCount, totalRows, hasMore) =>
+        session.getSparklinesAutoPaused(
+          source,
+          pageRowCount,
+          totalRows,
+          hasMore
+        ),
+      postMessage: async (msg) => {
+        await session.webview.postMessage(msg);
+      },
+      writeClipboard: async (text) => {
+        await vscode.env.clipboard.writeText(text);
+      },
+      getHistory: () =>
+        session.context.globalState.get<string[]>(HISTORY_KEY, []),
+      addToHistory: (sql) => session.addToHistory(sql),
+      ensureDuckDbEngine: (actionLabel) =>
+        session.ensureDuckDbEngineForAction(actionLabel),
+      onAfterSelectTable: (table, result) =>
+        session.maybeUpdateLazySchema(table, result),
+      onAfterPostQueryResult: ({ result, source, resultId, navGen }) => {
+        if (
+          source.kind === "table" &&
+          result.totalRowsEstimated &&
+          result.hasMore &&
+          !session.isRemoteSession()
+        ) {
+          void session.runBackgroundRowCount(
+            source.table,
+            resultId,
+            source.filters,
+            navGen
+          );
+        }
+      },
+      get diffCtrl() {
+        return session.diffCtrl;
       },
     };
   }
@@ -292,7 +343,7 @@ export class DripViewSession implements vscode.Disposable {
     private readonly onLabelResolved?: (label: string) => void,
     private readonly gitDiffConfig?: GitDiffSessionConfig
   ) {
-    this.currentPageSize = this.getDefaultPageSize();
+    this.core.currentPageSize = this.getDefaultPageSize();
     const displayPath = gitDiffConfig
       ? gitDiffConfig.workingFilePath
       : sourceUri.scheme === "file"
@@ -337,12 +388,12 @@ export class DripViewSession implements vscode.Disposable {
   }
 
   async initialize(initialTarget?: DeepLinkTarget): Promise<void> {
-    const initGen = ++this.navGen;
+    const initGen = this.core.bumpNavGen();
     this.initState = { kind: "initializing", gen: initGen };
     this.initialStateSent = false;
     this.pendingTarget = initialTarget;
     this.prefetchedInitial = null;
-    this.activeResult = null;
+    this.core.resetForNewSource();
     this.attachedSourceAliases.clear();
     this.diffCtrl.clearAll();
     try {
@@ -367,9 +418,9 @@ export class DripViewSession implements vscode.Disposable {
         const schema = await this.diffCtrl.initializeGitDiff(
           provider,
           cfg,
-          () => this.disposed || this.navGen !== initGen
+          () => this.core.isNavStale(initGen)
         );
-        if (this.disposed || this.navGen !== initGen || !schema) return;
+        if (this.core.isNavStale(initGen) || !schema) return;
         this.initState = { kind: "ready", gen: initGen, schema };
       } else {
         this.provider = await createProviderForUri(
@@ -379,18 +430,18 @@ export class DripViewSession implements vscode.Disposable {
         await this.provider.connect();
         this.onLabelResolved?.(this.provider.sourceLabel);
         const schema = await this.provider.getSchema({ lazyCounts: true });
-        if (this.disposed || this.navGen !== initGen) return;
+        if (this.core.isNavStale(initGen)) return;
         this.initState = { kind: "ready", gen: initGen, schema };
       }
     } catch (err: unknown) {
-      if (this.disposed || this.navGen !== initGen) return;
+      if (this.core.isNavStale(initGen)) return;
       this.initState = {
         kind: "error",
         gen: initGen,
         message: err instanceof Error ? err.message : String(err),
       };
     }
-    if (this.disposed || this.navGen !== initGen) return;
+    if (this.core.isNavStale(initGen)) return;
     if (this.webviewReady) {
       await this.sendInitialState();
       return;
@@ -408,7 +459,7 @@ export class DripViewSession implements vscode.Disposable {
           ? { table: schema.tables[0].name }
           : undefined);
       if (targetToPrefetch) {
-        const isStale = () => this.disposed || this.navGen !== initGen;
+        const isStale = () => this.core.isNavStale(initGen);
         const entry: PrefetchedInitialState = {
           gen: initGen,
           settled: false,
@@ -577,13 +628,13 @@ export class DripViewSession implements vscode.Disposable {
       }
     }
 
-    const prevSource = this.activeResult?.source
-      ? { ...this.activeResult.source }
+    const prevSource = this.core.activeResult?.source
+      ? { ...this.core.activeResult.source }
       : null;
-    const prevPage = this.activeResult?.page ?? 0;
+    const prevPage = this.core.activeResult?.page ?? 0;
 
-    const opGen = ++this.navGen;
-    const isStale = () => this.disposed || this.navGen !== opGen;
+    const opGen = this.core.bumpNavGen();
+    const isStale = () => this.core.isNavStale(opGen);
 
     const nextProvider = await createProviderForUri(this.sourceUri, {
       engineOverride: target,
@@ -601,7 +652,7 @@ export class DripViewSession implements vscode.Disposable {
       this.engineOverride = target;
       this.cachedSchema = nextSchema;
       this.attachedSourceAliases.clear();
-      this.activeResult = null;
+      this.core.resetForNewSource();
       this.diffCtrl.clearForSwitchOrRefresh();
       this.onLabelResolved?.(nextProvider.sourceLabel);
 
@@ -624,14 +675,15 @@ export class DripViewSession implements vscode.Disposable {
           prevSource.sortColumn,
           prevSource.sortDir,
           undefined,
-          this.currentPageSize,
+          this.core.currentPageSize,
           isStale,
           prevFilters
         );
         if (!isStale()) {
-          await this.postQueryResult(result, {
+          await this.core.postQueryResult(result, {
             source: prevSource,
             page: prevPage,
+            navGen: opGen,
           });
         }
       }
@@ -738,7 +790,7 @@ export class DripViewSession implements vscode.Disposable {
     }
     const prefetched = this.prefetchedInitial;
     const canUsePrefetch =
-      prefetched !== null && prefetched.gen === this.navGen;
+      prefetched !== null && prefetched.gen === this.core.getNavGen();
     this.prefetchedInitial = null;
 
     if (canUsePrefetch && prefetched.settled && prefetched.outcome) {
@@ -756,8 +808,8 @@ export class DripViewSession implements vscode.Disposable {
           type: "schemaLoaded",
           schema: this.cachedSchema,
         });
-        if (computed && !this.disposed && this.navGen === prefetched.gen) {
-          await this.postQueryResult(computed.result, {
+        if (computed && !this.core.isNavStale(prefetched.gen)) {
+          await this.core.postQueryResult(computed.result, {
             source: computed.source,
             page: computed.page,
             highlightRow: computed.highlightRow,
@@ -773,7 +825,7 @@ export class DripViewSession implements vscode.Disposable {
           type: "schemaLoaded",
           schema: this.cachedSchema,
         });
-        await this.postTargetError(prefetched.outcome.error);
+        await this.core.postError(prefetched.outcome.error);
       }
       return;
     }
@@ -786,14 +838,14 @@ export class DripViewSession implements vscode.Disposable {
       this.pendingTarget = undefined;
       this.hasSentInitialTable = true;
       const outcome = await prefetched.promise;
-      if (this.disposed || this.navGen !== prefetched.gen) return;
+      if (this.core.isNavStale(prefetched.gen)) return;
       if (!outcome.ok) {
-        await this.postTargetError(outcome.error);
+        await this.core.postError(outcome.error);
         return;
       }
       const computed = outcome.computed;
       if (computed) {
-        await this.postQueryResult(computed.result, {
+        await this.core.postQueryResult(computed.result, {
           source: computed.source,
           page: computed.page,
           highlightRow: computed.highlightRow,
@@ -803,7 +855,7 @@ export class DripViewSession implements vscode.Disposable {
           executedSql: computed.executedSql,
           navGen: prefetched.gen,
         });
-        if (this.disposed || this.navGen !== prefetched.gen) return;
+        if (this.core.isNavStale(prefetched.gen)) return;
         if (computed.lazySchemaTable) {
           await this.maybeUpdateLazySchema(
             computed.lazySchemaTable,
@@ -870,140 +922,6 @@ export class DripViewSession implements vscode.Disposable {
     return "duckdb";
   }
 
-  private deriveActiveSql(): DerivedResultSql | null {
-    if (!this.activeResult) return null;
-    return deriveActiveResultSql(
-      this.activeResult.source,
-      this.cachedSchema?.tables,
-      this.provider?.engineKind,
-      this.getSqlDialect()
-    );
-  }
-
-  private async postQueryResult(
-    result: IQueryResult,
-    opts: {
-      source: ActiveResultSource;
-      page?: number;
-      highlightRow?: number;
-      highlightColumn?: string;
-      highlightFieldPath?: string;
-      highlightSearch?: HighlightSearch;
-      executedSql?: string;
-      initialFilters?: ColumnFilter[];
-      initialSort?: { colIdx: number; dir: SortDir };
-      navGen?: number;
-    }
-  ): Promise<void> {
-    const hostPaginated = opts.source.kind === "query";
-    const maxRows = this.getMaxQueryRows();
-    const cappedByHost =
-      hostPaginated && result.rows.length > maxRows;
-    const storedRows = cappedByHost
-      ? result.rows.slice(0, maxRows)
-      : result.rows;
-    const filteredRows = opts.initialFilters?.length
-      ? filterRowsByColumnFilters(storedRows, result.columns, opts.initialFilters)
-      : storedRows;
-    const displayRows = opts.initialSort
-      ? sortRowsByColumn(
-          filteredRows,
-          opts.initialSort.colIdx,
-          result.columns[opts.initialSort.colIdx].type,
-          opts.initialSort.dir
-        )
-      : filteredRows;
-    const truncated = Boolean(result.truncated || cappedByHost);
-    const totalRows = hostPaginated ? displayRows.length : result.totalRows;
-    const page = opts.page ?? 0;
-    const pageSize = this.currentPageSize;
-    const id = this.nextResultId++;
-    const derived = deriveActiveResultSql(
-      opts.source,
-      this.cachedSchema?.tables,
-      this.provider?.engineKind,
-      this.getSqlDialect()
-    );
-
-    this.diffCtrl.clearTransientOnQueryResult();
-    this.sparklineGen++;
-    this.chartGen++;
-    const cellImageByRow = buildCellImageRowMap(result.rows, result.cellImages);
-    this.activeResult = {
-      id,
-      source: opts.source,
-      columns: result.columns,
-      rows: displayRows,
-      originalRows: storedRows,
-      cellImageByRow,
-      totalRows,
-      totalRowsEstimated: result.totalRowsEstimated,
-      hasMore: result.hasMore,
-      truncated,
-      timeMs: result.timeMs,
-      page,
-    };
-
-    const pageRows = hostPaginated
-      ? displayRows.slice(page * pageSize, (page + 1) * pageSize)
-      : displayRows;
-    const imageCells = collectPageImageBadges(pageRows, cellImageByRow);
-    const { rows: wireRows, truncatedCells } = truncatePageRows(pageRows);
-    const sparklinesAutoPaused = this.getSparklinesAutoPaused(
-      opts.source,
-      pageRows.length,
-      totalRows,
-      result.hasMore
-    );
-
-    const msg: QueryResultMsg = {
-      type: "queryResult",
-      resultId: id,
-      columns: result.columns,
-      rows: wireRows,
-      totalRows,
-      totalRowsEstimated: result.totalRowsEstimated,
-      hasMore: result.hasMore,
-      truncated: truncated || undefined,
-      truncatedCells: truncatedCells.length > 0 ? truncatedCells : undefined,
-      imageCells: imageCells.length > 0 ? imageCells : undefined,
-      ...(sparklinesAutoPaused ? { sparklinesAutoPaused } : {}),
-      timeMs: result.timeMs,
-      table: opts.source.kind === "table" ? opts.source.table : undefined,
-      contextTable:
-        opts.source.kind === "query" ? opts.source.contextTable : undefined,
-      page,
-      pageSize,
-      sortColumn: opts.source.sortColumn,
-      sortDir: opts.source.sortDir,
-      filters: opts.source.filters?.length ? opts.source.filters : undefined,
-      highlightRow: opts.highlightRow,
-      highlightColumn: opts.highlightColumn,
-      highlightFieldPath: opts.highlightFieldPath,
-      highlightSearch: opts.highlightSearch,
-      executedSql: opts.executedSql,
-      activeSql: derived.activeSql,
-      exportSql: derived.exportSql,
-      canExport: derived.canExport,
-    };
-    await this.webview.postMessage(msg);
-
-    if (
-      opts.source.kind === "table" &&
-      result.totalRowsEstimated &&
-      result.hasMore &&
-      !this.isRemoteSession()
-    ) {
-      const expectedGen = opts.navGen ?? this.navGen;
-      void this.runBackgroundRowCount(
-        opts.source.table,
-        id,
-        opts.source.filters,
-        expectedGen
-      );
-    }
-  }
-
   private async runBackgroundRowCount(
     table: string,
     resultId: number,
@@ -1011,10 +929,9 @@ export class DripViewSession implements vscode.Disposable {
     expectedGen: number
   ): Promise<void> {
     if (
-      this.disposed ||
+      this.core.isNavStale(expectedGen) ||
       !this.provider ||
-      this.navGen !== expectedGen ||
-      this.activeResult?.id !== resultId
+      this.core.activeResult?.id !== resultId
     ) {
       return;
     }
@@ -1045,18 +962,17 @@ export class DripViewSession implements vscode.Disposable {
         count = Number(res.rows[0]?.[0] ?? 0);
       }
       if (
-        this.disposed ||
-        this.navGen !== expectedGen ||
-        this.activeResult?.id !== resultId ||
+        this.core.isNavStale(expectedGen) ||
+        this.core.activeResult?.id !== resultId ||
         !Number.isFinite(count) ||
         count < 0
       ) {
         return;
       }
-      this.activeResult.totalRows = count;
-      this.activeResult.totalRowsEstimated = false;
-      this.activeResult.hasMore =
-        (this.activeResult.page + 1) * this.currentPageSize < count;
+      this.core.activeResult.totalRows = count;
+      this.core.activeResult.totalRowsEstimated = false;
+      this.core.activeResult.hasMore =
+        (this.core.activeResult.page + 1) * this.core.currentPageSize < count;
 
       if (!hasFilters && this.cachedSchema) {
         const entry = this.cachedSchema.tables.find((t) => t.name === table);
@@ -1072,7 +988,7 @@ export class DripViewSession implements vscode.Disposable {
           });
         }
       }
-      if (this.disposed || this.navGen !== expectedGen) return;
+      if (this.core.isNavStale(expectedGen)) return;
       await this.webview.postMessage({
         type: "tableCountUpdated",
         table,
@@ -1085,159 +1001,13 @@ export class DripViewSession implements vscode.Disposable {
     }
   }
 
-  private async postHostPaginatedPage(requestedPage: number): Promise<void> {
-    if (!this.activeResult || this.activeResult.source.kind !== "query") return;
-    const pageSize = this.currentPageSize;
-    const totalPages = Math.max(
-      1,
-      Math.ceil(this.activeResult.totalRows / pageSize)
-    );
-    const page = Math.max(0, Math.min(requestedPage, totalPages - 1));
-    this.activeResult.page = page;
-    const start = page * pageSize;
-    const pageRows = this.activeResult.rows.slice(start, start + pageSize);
-    const imageCells = collectPageImageBadges(
-      pageRows,
-      this.activeResult.cellImageByRow
-    );
-    const { rows: wireRows, truncatedCells } = truncatePageRows(pageRows);
-    const derived = deriveActiveResultSql(
-      this.activeResult.source,
-      this.cachedSchema?.tables,
-      this.provider?.engineKind,
-      this.getSqlDialect()
-    );
-    await this.webview.postMessage({
-      type: "queryResult",
-      resultId: this.activeResult.id,
-      columns: this.activeResult.columns,
-      rows: wireRows,
-      totalRows: this.activeResult.totalRows,
-      truncated: this.activeResult.truncated || undefined,
-      truncatedCells: truncatedCells.length > 0 ? truncatedCells : undefined,
-      imageCells: imageCells.length > 0 ? imageCells : undefined,
-      timeMs: this.activeResult.timeMs,
-      contextTable: this.activeResult.source.contextTable,
-      page,
-      pageSize,
-      sortColumn: this.activeResult.source.sortColumn ?? "",
-      sortDir: this.activeResult.source.sortDir,
-      filters: this.activeResult.source.filters?.length
-        ? this.activeResult.source.filters
-        : undefined,
-      activeSql: derived.activeSql,
-      exportSql: derived.exportSql,
-      canExport: derived.canExport,
-    });
-  }
-
-  private async collectActiveDatasetRows(limit: number): Promise<{
-    resultId: number;
-    columns: ColumnInfo[];
-    rows: unknown[][];
-    totalRows: number;
-    truncated: boolean;
-    label: string;
-  } | null> {
-    if (!this.activeResult || !this.provider) return null;
-    const active = this.activeResult;
-    const source = active.source;
-    const label =
-      source.kind === "table"
-        ? source.table
-        : source.contextTable
-          ? `query (${source.contextTable})`
-          : "query result";
-
-    if (source.kind === "query") {
-      const rows = active.rows.slice(0, limit);
-      const truncated = Boolean(active.truncated || active.rows.length > limit);
-      return {
-        resultId: active.id,
-        columns: active.columns,
-        rows,
-        totalRows: active.totalRows,
-        truncated,
-        label,
-      };
-    }
-
-    if (
-      active.page === 0 &&
-      (active.hasMore === false ||
-        (active.totalRows >= 0 &&
-          !active.totalRowsEstimated &&
-          active.totalRows <= active.rows.length))
-    ) {
-      const rows = active.rows.slice(0, limit);
-      const truncated = active.rows.length > limit;
-      return {
-        resultId: active.id,
-        columns: active.columns,
-        rows,
-        totalRows: active.totalRows,
-        truncated,
-        label,
-      };
-    }
-
-    if (this.provider.engineKind === "duckdb") {
-      const fullTableSql = deriveActiveResultSql(
-        source,
-        this.cachedSchema?.tables,
-        "duckdb"
-      ).exportSql!;
-      const res = await this.provider.runQuery(fullTableSql, limit);
-      const truncated = Boolean(
-        res.truncated || active.totalRows > res.rows.length
-      );
-      return {
-        resultId: active.id,
-        columns: res.columns.length > 0 ? res.columns : active.columns,
-        rows: res.rows,
-        totalRows: active.totalRows,
-        truncated,
-        label,
-      };
-    }
-
-    const fetchSize = Math.min(limit, 1000);
-    const res = await this.provider.getTableData(
-      source.table,
-      0,
-      source.sortColumn,
-      source.sortDir,
-      undefined,
-      fetchSize,
-      undefined,
-      source.filters
-    );
-    return {
-      resultId: active.id,
-      columns: res.columns.length > 0 ? res.columns : active.columns,
-      rows: res.rows,
-      totalRows: res.totalRows,
-      truncated: res.totalRows > res.rows.length,
-      label,
-    };
-  }
-
-  private async postTargetError(err: unknown): Promise<void> {
-    const message = err instanceof Error ? err.message : String(err);
-    if (/interrupt/i.test(message)) {
-      await this.webview.postMessage({ type: "queryCancelled" });
-    } else {
-      await this.webview.postMessage({ type: "error", message });
-    }
-  }
-
   private async computeTargetResult(
     target: DeepLinkTarget,
     isStale: () => boolean
   ): Promise<ComputedTargetResult | null> {
     if (!this.provider) return null;
     const isDuckDb = this.provider.engineKind === "duckdb";
-    const pageSize = this.currentPageSize;
+    const pageSize = this.core.currentPageSize;
     const maxRows = this.getMaxQueryRows();
     const highlightFieldPath = target.fieldPath || undefined;
     const highlightSearch = extractHighlightSearch(target);
@@ -1464,12 +1234,12 @@ export class DripViewSession implements vscode.Disposable {
       this.prefetchedInitial = null;
       return;
     }
-    const myGen = ++this.navGen;
-    const isStale = () => this.disposed || this.navGen !== myGen;
+    const myGen = this.core.bumpNavGen();
+    const isStale = () => this.core.isNavStale(myGen);
     try {
       const computed = await this.computeTargetResult(target, isStale);
       if (!computed || isStale()) return;
-      await this.postQueryResult(computed.result, {
+      await this.core.postQueryResult(computed.result, {
         source: computed.source,
         page: computed.page,
         highlightRow: computed.highlightRow,
@@ -1488,11 +1258,14 @@ export class DripViewSession implements vscode.Disposable {
       }
     } catch (err: unknown) {
       if (isStale()) return;
-      await this.postTargetError(err);
+      await this.core.postError(err);
     }
   }
 
   private async handleMessage(msg: ExtensionMessage): Promise<void> {
+    if (await this.core.handleMessage(msg)) {
+      return;
+    }
     let opGen: number | undefined;
     try {
       switch (msg.type) {
@@ -1519,22 +1292,23 @@ export class DripViewSession implements vscode.Disposable {
           if (!this.provider) break;
           const isRefresh = msg.type === "refresh";
           if (isRefresh) {
-            opGen = ++this.navGen;
+            opGen = this.core.bumpNavGen();
           }
           const isStale = () =>
-            this.disposed || (isRefresh && this.navGen !== opGen);
+            this.disposed || (isRefresh && this.core.isNavStale(opGen!));
           const prev =
-            isRefresh && this.activeResult
+            isRefresh && this.core.activeResult
               ? {
-                  source: { ...this.activeResult.source },
-                  page: this.activeResult.page,
+                  source: { ...this.core.activeResult.source },
+                  page: this.core.activeResult.page,
                 }
               : null;
-          const prevGitDiff = isRefresh && this.gitDiffConfig
-            ? this.diffCtrl.captureGitRefreshState()
-            : null;
+          const prevGitDiff =
+            isRefresh && this.gitDiffConfig
+              ? this.diffCtrl.captureGitRefreshState()
+              : null;
           if (isRefresh) {
-            this.activeResult = null;
+            this.core.resetForNewSource();
             this.diffCtrl.clearForSwitchOrRefresh();
             if (!unwrapDuckDbProvider(this.provider)) {
               this.attachedSourceAliases.clear();
@@ -1599,15 +1373,19 @@ export class DripViewSession implements vscode.Disposable {
                 prevSource.sortColumn,
                 prevSource.sortDir,
                 undefined,
-                this.currentPageSize,
+                this.core.currentPageSize,
                 isStale,
                 prevFilters
               );
               if (isStale()) break;
-              if (page > 0 && result.rows.length === 0 && result.totalRows > 0) {
+              if (
+                page > 0 &&
+                result.rows.length === 0 &&
+                result.totalRows > 0
+              ) {
                 page = Math.max(
                   0,
-                  Math.ceil(result.totalRows / this.currentPageSize) - 1
+                  Math.ceil(result.totalRows / this.core.currentPageSize) - 1
                 );
                 result = await this.provider.getTableData(
                   prevSource.table,
@@ -1615,15 +1393,16 @@ export class DripViewSession implements vscode.Disposable {
                   prevSource.sortColumn,
                   prevSource.sortDir,
                   undefined,
-                  this.currentPageSize,
+                  this.core.currentPageSize,
                   isStale,
                   prevFilters
                 );
                 if (isStale()) break;
               }
-              await this.postQueryResult(result, {
+              await this.core.postQueryResult(result, {
                 source: prevSource,
                 page,
+                navGen: opGen,
               });
               if (isStale()) break;
               if (!prevFilters?.length) {
@@ -1661,7 +1440,7 @@ export class DripViewSession implements vscode.Disposable {
                 );
                 if (colIdx !== -1) {
                   const dir: SortDir = prevSource.sortDir ?? "ASC";
-                  await this.postQueryResult(result, {
+                  await this.core.postQueryResult(result, {
                     source: {
                       kind: "query",
                       baseSql,
@@ -1673,9 +1452,10 @@ export class DripViewSession implements vscode.Disposable {
                     },
                     initialFilters,
                     initialSort: { colIdx, dir },
+                    navGen: opGen,
                   });
                 } else {
-                  await this.postQueryResult(result, {
+                  await this.core.postQueryResult(result, {
                     source: {
                       kind: "query",
                       baseSql,
@@ -1683,10 +1463,11 @@ export class DripViewSession implements vscode.Disposable {
                       filters: prevFilters,
                     },
                     initialFilters,
+                    navGen: opGen,
                   });
                 }
               } else if (prevSource.sortColumn && prevSource.sqlAlreadySorted) {
-                await this.postQueryResult(result, {
+                await this.core.postQueryResult(result, {
                   source: {
                     kind: "query",
                     baseSql,
@@ -1697,9 +1478,10 @@ export class DripViewSession implements vscode.Disposable {
                     filters: prevFilters,
                   },
                   initialFilters,
+                  navGen: opGen,
                 });
               } else {
-                await this.postQueryResult(result, {
+                await this.core.postQueryResult(result, {
                   source: {
                     kind: "query",
                     baseSql,
@@ -1707,675 +1489,13 @@ export class DripViewSession implements vscode.Disposable {
                     filters: prevFilters,
                   },
                   initialFilters,
+                  navGen: opGen,
                 });
               }
             } else if (schema.tables.length > 0) {
               await this.applyTarget({ table: schema.tables[0].name });
             }
           }
-          break;
-        }
-        case "selectTable": {
-          if (!this.provider) break;
-          opGen = ++this.navGen;
-          const isStale = () => this.disposed || this.navGen !== opGen;
-          if (typeof msg.pageSize === "number") {
-            this.currentPageSize = normalizePageSize(msg.pageSize);
-          }
-          const sortColumn = msg.sortColumn || undefined;
-          const sortDir = msg.sortDir;
-          const filters =
-            Array.isArray(msg.filters) && msg.filters.length > 0
-              ? msg.filters
-              : undefined;
-          const result = await this.provider.getTableData(
-            msg.table,
-            msg.page ?? 0,
-            sortColumn,
-            sortDir,
-            undefined,
-            this.currentPageSize,
-            isStale,
-            filters
-          );
-          if (isStale()) break;
-          await this.postQueryResult(result, {
-            source: {
-              kind: "table",
-              table: msg.table,
-              sortColumn,
-              sortDir,
-              filters,
-            },
-            page: msg.page ?? 0,
-          });
-          if (isStale()) break;
-          if (msg.table && !filters?.length) {
-            await this.maybeUpdateLazySchema(msg.table, result);
-          }
-          break;
-        }
-        case "runQuery": {
-          if (!this.provider) break;
-          opGen = ++this.navGen;
-          const isStale = () => this.disposed || this.navGen !== opGen;
-          if (!msg.skipHistory) {
-            this.addToHistory(msg.sql);
-          }
-          const filters =
-            Array.isArray(msg.filters) && msg.filters.length > 0
-              ? msg.filters
-              : undefined;
-          const wrappable = isWrappableSelectSql(msg.sql);
-          const execSql =
-            filters && wrappable
-              ? buildWrappedQuerySql(msg.sql, {
-                  filters,
-                  dialect: this.getSqlDialect(),
-                })!
-              : msg.sql;
-          const result = await this.provider.runQuery(
-            execSql,
-            this.getMaxQueryRows()
-          );
-          if (isStale()) break;
-          const reqSortCol = msg.sortColumn || undefined;
-          const sortColIdx = reqSortCol
-            ? result.columns.findIndex((c) => c.name === reqSortCol)
-            : -1;
-          const sortDir: SortDir | undefined =
-            sortColIdx !== -1
-              ? msg.sortDir === "DESC"
-                ? "DESC"
-                : "ASC"
-              : undefined;
-          await this.postQueryResult(result, {
-            source: {
-              kind: "query",
-              baseSql: msg.sql,
-              contextTable: msg.contextTable,
-              sortColumn: sortColIdx !== -1 ? reqSortCol : undefined,
-              sortDir,
-              sqlAlreadySorted: false,
-              filters,
-            },
-            initialFilters: filters && !wrappable ? filters : undefined,
-            initialSort:
-              sortColIdx !== -1 && sortDir
-                ? { colIdx: sortColIdx, dir: sortDir }
-                : undefined,
-          });
-          if (
-            isSchemaMutatingSql(msg.sql) &&
-            this.provider.engineKind === "duckdb" &&
-            !isStale()
-          ) {
-            const refreshedSchema = await this.provider.getSchema({
-              lazyCounts: true,
-            });
-            if (!isStale()) {
-              this.cachedSchema = refreshedSchema;
-              await this.webview.postMessage({
-                type: "schemaLoaded",
-                schema: refreshedSchema,
-              });
-            }
-          }
-          break;
-        }
-        case "cancelQuery": {
-          this.provider?.interrupt?.();
-          break;
-        }
-        case "getQueryPage": {
-          if (
-            !this.activeResult ||
-            this.activeResult.source.kind !== "query" ||
-            this.activeResult.id !== msg.resultId
-          ) {
-            break;
-          }
-          if (typeof msg.pageSize === "number") {
-            this.currentPageSize = normalizePageSize(msg.pageSize);
-          }
-          const requested =
-            typeof msg.page === "number" ? Math.floor(msg.page) : 0;
-          await this.postHostPaginatedPage(requested);
-          break;
-        }
-        case "filterQueryResult": {
-          if (
-            !this.activeResult ||
-            this.activeResult.source.kind !== "query" ||
-            this.activeResult.id !== msg.resultId
-          ) {
-            break;
-          }
-          opGen = ++this.navGen;
-          const isStale = () => this.disposed || this.navGen !== opGen;
-          const filters = Array.isArray(msg.filters) ? msg.filters : [];
-          const nextFilters = filters.length > 0 ? filters : undefined;
-          const querySource = this.activeResult.source;
-          const dialect = this.getSqlDialect();
-
-          if (msg.applyToSql) {
-            if (
-              !this.provider ||
-              !querySource.baseSql ||
-              !isWrappableSelectSql(querySource.baseSql)
-            ) {
-              break;
-            }
-            const needsSort = Boolean(
-              querySource.sortColumn && !querySource.sqlAlreadySorted
-            );
-            const bakedSql = buildWrappedQuerySql(querySource.baseSql, {
-              filters: nextFilters,
-              sortColumn: needsSort ? querySource.sortColumn : undefined,
-              sortDir: querySource.sortDir,
-              dialect,
-            });
-            if (!bakedSql) break;
-            this.addToHistory(bakedSql);
-            const result = await this.provider.runQuery(
-              bakedSql,
-              this.getMaxQueryRows()
-            );
-            if (isStale()) break;
-            await this.postQueryResult(result, {
-              source: {
-                kind: "query",
-                baseSql: bakedSql,
-                contextTable: querySource.contextTable,
-                sortColumn: querySource.sortColumn,
-                sortDir: querySource.sortDir,
-                sqlAlreadySorted: Boolean(querySource.sortColumn),
-              },
-              executedSql: bakedSql,
-            });
-            break;
-          }
-
-          if (
-            this.provider &&
-            querySource.baseSql &&
-            isWrappableSelectSql(querySource.baseSql)
-          ) {
-            const execSql = nextFilters
-              ? buildWrappedQuerySql(querySource.baseSql, {
-                  filters: nextFilters,
-                  dialect,
-                })!
-              : querySource.baseSql;
-            const result = await this.provider.runQuery(
-              execSql,
-              this.getMaxQueryRows()
-            );
-            if (isStale()) break;
-            const sortCol = querySource.sortColumn;
-            const sortColIdx =
-              sortCol && !querySource.sqlAlreadySorted
-                ? result.columns.findIndex((c) => c.name === sortCol)
-                : -1;
-            const sortDir: SortDir | undefined =
-              sortColIdx !== -1
-                ? querySource.sortDir === "DESC"
-                  ? "DESC"
-                  : "ASC"
-                : querySource.sqlAlreadySorted
-                  ? querySource.sortDir
-                  : undefined;
-            await this.postQueryResult(result, {
-              source: {
-                kind: "query",
-                baseSql: querySource.baseSql,
-                contextTable: querySource.contextTable,
-                sortColumn:
-                  sortColIdx !== -1 || querySource.sqlAlreadySorted
-                    ? sortCol
-                    : undefined,
-                sortDir,
-                sqlAlreadySorted: querySource.sqlAlreadySorted,
-                filters: nextFilters,
-              },
-              initialSort:
-                sortColIdx !== -1 && sortDir
-                  ? { colIdx: sortColIdx, dir: sortDir }
-                  : undefined,
-            });
-            break;
-          }
-
-          const filtered = filterRowsByColumnFilters(
-            this.activeResult.originalRows,
-            this.activeResult.columns,
-            nextFilters
-          );
-          if (querySource.sortColumn) {
-            const colIdx = this.activeResult.columns.findIndex(
-              (c) => c.name === querySource.sortColumn
-            );
-            if (colIdx !== -1) {
-              const dir: SortDir = querySource.sortDir === "DESC" ? "DESC" : "ASC";
-              this.activeResult.rows = sortRowsByColumn(
-                filtered,
-                colIdx,
-                this.activeResult.columns[colIdx].type,
-                dir
-              );
-            } else {
-              this.activeResult.rows = filtered;
-            }
-          } else {
-            this.activeResult.rows = filtered;
-          }
-          this.activeResult.totalRows = this.activeResult.rows.length;
-          querySource.filters = nextFilters;
-          await this.postHostPaginatedPage(0);
-          break;
-        }
-        case "sortQueryResult": {
-          if (
-            !this.activeResult ||
-            this.activeResult.source.kind !== "query" ||
-            this.activeResult.id !== msg.resultId
-          ) {
-            break;
-          }
-          const querySource = this.activeResult.source;
-          if (msg.wrapInSql && msg.sortColumn) {
-            if (!this.provider || this.provider.engineKind !== "duckdb") {
-              break;
-            }
-            const derived = deriveActiveResultSql(
-              querySource,
-              this.cachedSchema?.tables,
-              "duckdb"
-            );
-            if (!derived.canWrapSortInSql || !querySource.baseSql) {
-              break;
-            }
-            const dir: SortDir = msg.sortDir === "DESC" ? "DESC" : "ASC";
-            const wrappedSql = buildWrappedQuerySql(querySource.baseSql, {
-              filters: querySource.filters,
-              sortColumn: msg.sortColumn,
-              sortDir: dir,
-              dialect: "duckdb",
-            });
-            if (!wrappedSql) break;
-            this.addToHistory(wrappedSql);
-            const result = await this.provider.runQuery(
-              wrappedSql,
-              this.getMaxQueryRows()
-            );
-            await this.postQueryResult(result, {
-              source: {
-                kind: "query",
-                baseSql: wrappedSql,
-                contextTable: querySource.contextTable,
-                sortColumn: msg.sortColumn,
-                sortDir: dir,
-                sqlAlreadySorted: true,
-              },
-              executedSql: wrappedSql,
-            });
-            break;
-          }
-
-          const baseRows =
-            querySource.filters?.length &&
-            (!querySource.baseSql || !isWrappableSelectSql(querySource.baseSql))
-              ? filterRowsByColumnFilters(
-                  this.activeResult.originalRows,
-                  this.activeResult.columns,
-                  querySource.filters
-                )
-              : this.activeResult.originalRows;
-
-          if (!msg.sortColumn) {
-            this.activeResult.rows = baseRows;
-            this.activeResult.totalRows = baseRows.length;
-            querySource.sortColumn = undefined;
-            querySource.sortDir = undefined;
-            querySource.sqlAlreadySorted = false;
-          } else {
-            const colIdx = this.activeResult.columns.findIndex(
-              (c) => c.name === msg.sortColumn
-            );
-            if (colIdx === -1) break;
-            const dir: SortDir = msg.sortDir === "DESC" ? "DESC" : "ASC";
-            this.activeResult.rows = sortRowsByColumn(
-              baseRows,
-              colIdx,
-              this.activeResult.columns[colIdx].type,
-              dir
-            );
-            this.activeResult.totalRows = this.activeResult.rows.length;
-            querySource.sortColumn = msg.sortColumn;
-            querySource.sortDir = dir;
-            querySource.sqlAlreadySorted = false;
-          }
-          await this.postHostPaginatedPage(0);
-          break;
-        }
-        case "copyColumn": {
-          if (!this.activeResult || typeof msg.col !== "number") break;
-          if (
-            msg.resultId !== undefined &&
-            this.activeResult.id !== msg.resultId
-          ) {
-            break;
-          }
-          if (
-            msg.col < 0 ||
-            msg.col >= this.activeResult.columns.length
-          ) {
-            break;
-          }
-          const pageRows = this.getActivePageRows();
-          const lines = formatColumnLines(
-            pageRows,
-            msg.col,
-            Boolean(msg.unique)
-          );
-          await vscode.env.clipboard.writeText(lines.join("\n"));
-          await this.webview.postMessage({
-            type: "copied",
-            message: msg.unique
-              ? `Copied ${lines.length.toLocaleString()} unique value${lines.length !== 1 ? "s" : ""} (current page)`
-              : `Copied ${lines.length.toLocaleString()} value${lines.length !== 1 ? "s" : ""} (current page)`,
-          });
-          break;
-        }
-        case "getCellValue": {
-          if (
-            !this.activeResult ||
-            this.activeResult.id !== msg.resultId ||
-            typeof msg.row !== "number" ||
-            typeof msg.col !== "number"
-          ) {
-            break;
-          }
-          const fullRowIdx =
-            this.activeResult.source.kind === "query"
-              ? this.activeResult.page * this.currentPageSize + msg.row
-              : msg.row;
-          const rowArr = this.activeResult.rows[fullRowIdx];
-          const val = rowArr?.[msg.col];
-          const storedImg = rowArr
-            ? this.activeResult.cellImageByRow.get(rowArr)?.get(msg.col)
-            : undefined;
-          const { image, imageOmittedReason } = await resolveCellImageForValue({
-            storedImg,
-            rawValue: val,
-            provider: this.provider,
-            tableSource:
-              this.activeResult.source.kind === "table"
-                ? {
-                    table: this.activeResult.source.table,
-                    filters: this.activeResult.source.filters,
-                    sortColumn: this.activeResult.source.sortColumn,
-                    sortDir: this.activeResult.source.sortDir,
-                    offset:
-                      this.activeResult.page * this.currentPageSize + msg.row,
-                  }
-                : undefined,
-            columnName: this.activeResult.columns[msg.col]?.name,
-            schemaTables: this.cachedSchema?.tables,
-          });
-
-          await this.webview.postMessage({
-            type: "cellValue",
-            resultId: this.activeResult.id,
-            row: msg.row,
-            col: msg.col,
-            value: val === null || val === undefined ? null : String(val),
-            ...(image ? { image } : {}),
-            ...(imageOmittedReason ? { imageOmittedReason } : {}),
-          });
-          break;
-        }
-        case "copyPage": {
-          if (!this.activeResult) break;
-          if (
-            msg.resultId !== undefined &&
-            this.activeResult.id !== msg.resultId
-          ) {
-            break;
-          }
-          const format = msg.format === "json" ? "json" : "csv";
-          const pageRows = this.getActivePageRows();
-          const text =
-            format === "json"
-              ? formatPageAsJson(this.activeResult.columns, pageRows)
-              : formatPageAsCsv(this.activeResult.columns, pageRows);
-          await vscode.env.clipboard.writeText(text);
-          await this.webview.postMessage({
-            type: "copied",
-            message: `Copied ${pageRows.length.toLocaleString()} row${pageRows.length !== 1 ? "s" : ""} (current page) as ${format.toUpperCase()}`,
-          });
-          break;
-        }
-        case "copyRange": {
-          if (!this.activeResult || !msg.range) break;
-          if (
-            msg.resultId !== undefined &&
-            this.activeResult.id !== msg.resultId
-          ) {
-            break;
-          }
-          const pageRows = this.getActivePageRows();
-          const colCountTotal = this.activeResult.columns.length;
-          if (pageRows.length === 0 || colCountTotal === 0) break;
-
-          const clamped = clampCopyRange(
-            msg.range,
-            pageRows.length,
-            colCountTotal
-          );
-          const format: CopyRangeFormat =
-            msg.format === "csv" || msg.format === "json" ? msg.format : "tsv";
-          const includeHeaders =
-            format === "csv"
-              ? msg.includeHeaders !== false
-              : Boolean(msg.includeHeaders);
-          const text =
-            format === "json"
-              ? formatRangeAsJson(pageRows, this.activeResult.columns, clamped)
-              : format === "csv"
-                ? formatRangeAsCsv(
-                    pageRows,
-                    this.activeResult.columns,
-                    clamped,
-                    { includeHeaders }
-                  )
-                : formatRangeAsTsv(
-                    pageRows,
-                    this.activeResult.columns,
-                    clamped,
-                    { includeHeaders }
-                  );
-          await vscode.env.clipboard.writeText(text);
-          const rowCount = clamped.maxRow - clamped.minRow + 1;
-          const colCount = clamped.maxCol - clamped.minCol + 1;
-          const isFullRows = colCount === colCountTotal;
-          const jsonLabel = isFullRows
-            ? rowCount === 1
-              ? "row"
-              : `${rowCount} rows`
-            : `${rowCount}×${colCount} cells`;
-          const message =
-            format === "json"
-              ? `Copied ${jsonLabel} as JSON`
-              : format === "csv"
-                ? includeHeaders
-                  ? `Copied ${rowCount}×${colCount} cells + headers as CSV`
-                  : `Copied ${rowCount}×${colCount} cells as CSV`
-                : rowCount === 1 && colCount === 1 && !includeHeaders
-                  ? "Copied cell"
-                  : includeHeaders
-                    ? `Copied ${rowCount}×${colCount} cells + headers as TSV`
-                    : `Copied ${rowCount}×${colCount} cells as TSV`;
-          await this.webview.postMessage({ type: "copied", message });
-          break;
-        }
-        case "countTableRows": {
-          if (!this.provider || !msg.table) break;
-          const table = msg.table;
-          const activeTableSource =
-            this.activeResult?.source.kind === "table" &&
-            this.activeResult.source.table === table
-              ? this.activeResult.source
-              : null;
-          const activeFilters = activeTableSource?.filters?.length
-            ? activeTableSource.filters
-            : undefined;
-          if (activeFilters) {
-            const dialect = this.getSqlDialect();
-            const quotedTable =
-              this.provider.engineKind === "native"
-                ? quoteRemoteTable(table, this.provider.dialect ?? "mysql")
-                : quoteTableRef(table, this.cachedSchema?.tables);
-            const whereSql = buildWhereClauseSql(activeFilters, { dialect });
-            const countSql =
-              dialect === "duckdb"
-                ? `SELECT COUNT(*)::BIGINT AS cnt FROM ${quotedTable} ${whereSql}`
-                : `SELECT COUNT(*) AS cnt FROM ${quotedTable} ${whereSql}`;
-            const res = await this.provider.runQuery(countSql, 1);
-            const count = Number(res.rows[0]?.[0] ?? 0);
-            if (this.activeResult && activeTableSource) {
-              this.activeResult.totalRows = count;
-              this.activeResult.totalRowsEstimated = false;
-              this.activeResult.hasMore =
-                (this.activeResult.page + 1) * this.currentPageSize < count;
-            }
-            await this.webview.postMessage({
-              type: "tableCountUpdated",
-              table,
-              rowCount: count,
-              rowCountEstimated: false,
-              resultId: msg.resultId ?? this.activeResult?.id,
-            });
-            break;
-          }
-
-          let count: number;
-          if (this.provider.countTableRows) {
-            count = await this.provider.countTableRows(table);
-          } else {
-            const quotedTable = quoteTableRef(table, this.cachedSchema?.tables);
-            const res = await this.provider.runQuery(
-              `SELECT COUNT(*)::BIGINT AS cnt FROM ${quotedTable}`,
-              1
-            );
-            count = Number(res.rows[0]?.[0] ?? 0);
-          }
-          if (this.cachedSchema) {
-            const entry = this.cachedSchema.tables.find((t) => t.name === table);
-            if (entry) {
-              entry.rowCount = count;
-              entry.rowCountEstimated = false;
-              await this.webview.postMessage({
-                type: "schemaLoaded",
-                schema: this.cachedSchema,
-              });
-            }
-          }
-          if (
-            this.activeResult &&
-            this.activeResult.source.kind === "table" &&
-            this.activeResult.source.table === table
-          ) {
-            this.activeResult.totalRows = count;
-            this.activeResult.totalRowsEstimated = false;
-            this.activeResult.hasMore =
-              (this.activeResult.page + 1) * this.currentPageSize < count;
-          }
-          await this.webview.postMessage({
-            type: "tableCountUpdated",
-            table,
-            rowCount: count,
-            rowCountEstimated: false,
-            resultId: msg.resultId ?? this.activeResult?.id,
-          });
-          break;
-        }
-        case "getChartQuery": {
-          if (!this.activeResult || !this.provider) break;
-          if (
-            msg.resultId !== undefined &&
-            this.activeResult.id !== msg.resultId
-          ) {
-            break;
-          }
-          const resultId = this.activeResult.id;
-          if (this.provider.engineKind === "native") {
-            const chartErrMsg: ChartResultMsg = {
-              type: "chartResult",
-              resultId,
-              requestKey: msg.requestKey,
-              error: "Charts require the DuckDB engine.",
-            };
-            await this.webview.postMessage(chartErrMsg);
-            break;
-          }
-          const myChartGen = ++this.chartGen;
-          const isStale = () =>
-            this.disposed ||
-            this.chartGen !== myChartGen ||
-            this.activeResult?.id !== resultId;
-          try {
-            const result = await runDuckDbChartQuery({
-              runner: (sql, maxRows) => this.provider!.runQuery(sql, maxRows),
-              source: this.activeResult.source,
-              columns: this.activeResult.columns,
-              schemaTables: this.cachedSchema?.tables,
-              request: msg.request,
-              isStale,
-            });
-            if (isStale()) break;
-            const chartMsg: ChartResultMsg = {
-              type: "chartResult",
-              resultId,
-              requestKey: msg.requestKey,
-              result,
-            };
-            await this.webview.postMessage(chartMsg);
-          } catch (chartErr: unknown) {
-            if (isStale()) break;
-            const chartErrMsg: ChartResultMsg = {
-              type: "chartResult",
-              resultId,
-              requestKey: msg.requestKey,
-              error:
-                chartErr instanceof Error ? chartErr.message : String(chartErr),
-            };
-            await this.webview.postMessage(chartErrMsg);
-          }
-          break;
-        }
-        case "takeSnapshot": {
-          await this.diffCtrl.handleTakeSnapshot(msg);
-          break;
-        }
-        case "compareSnapshot": {
-          await this.diffCtrl.handleCompareSnapshot(msg);
-          break;
-        }
-        case "getDiffPage": {
-          await this.diffCtrl.handleGetDiffPage(msg);
-          break;
-        }
-        case "updateDiffOptions": {
-          await this.diffCtrl.handleUpdateDiffOptions(msg);
-          break;
-        }
-        case "compareTables": {
-          await this.diffCtrl.handleCompareTables(msg.leftTable, msg.rightTable);
-          break;
-        }
-        case "promptCompareTable": {
-          await this.diffCtrl.handlePromptCompareTable(msg.table);
           break;
         }
         case "openUnifiedGitDiff": {
@@ -2394,8 +1514,8 @@ export class DripViewSession implements vscode.Disposable {
         }
         case "selectDatasetSnapshot": {
           if (!this.provider?.selectDatasetSnapshot) break;
-          opGen = ++this.navGen;
-          const isStale = () => this.disposed || this.navGen !== opGen;
+          opGen = this.core.bumpNavGen();
+          const isStale = () => this.core.isNavStale(opGen!);
           await this.provider.selectDatasetSnapshot(msg.snapshotId ?? null);
           if (isStale()) break;
           const schema = await this.provider.getSchema({ lazyCounts: true });
@@ -2416,11 +1536,11 @@ export class DripViewSession implements vscode.Disposable {
               undefined,
               undefined,
               undefined,
-              this.currentPageSize,
+              this.core.currentPageSize,
               isStale
             );
             if (isStale()) break;
-            await this.postQueryResult(result, {
+            await this.core.postQueryResult(result, {
               source: { kind: "table", table: targetTable },
               page: 0,
               navGen: opGen,
@@ -2431,58 +1551,12 @@ export class DripViewSession implements vscode.Disposable {
           }
           break;
         }
-        case "summarize": {
-          if (!this.provider) break;
-          if (this.provider.engineKind === "native") {
-            const switched = await this.ensureDuckDbEngineForAction(
-              "Profiling a table (SUMMARIZE)"
-            );
-            if (!switched) {
-              await this.webview.postMessage({ type: "queryCancelled" });
-              break;
-            }
-          }
-          opGen = ++this.navGen;
-          const isStale = () => this.disposed || this.navGen !== opGen;
-          const sql = `SUMMARIZE ${quoteTableRef(msg.table, this.cachedSchema?.tables)}`;
-          const result = await this.provider.runQuery(sql, this.getMaxQueryRows());
-          if (isStale()) break;
-          await this.postQueryResult(result, {
-            source: {
-              kind: "query",
-              baseSql: sql,
-              contextTable: msg.table,
-            },
-          });
-          break;
-        }
-        case "describeTable": {
-          if (!this.provider) break;
-          opGen = ++this.navGen;
-          const isStale = () => this.disposed || this.navGen !== opGen;
-          const isNative =
-            this.provider.engineKind === "native" && this.provider.describeTable;
-          const sql = isNative
-            ? undefined
-            : `DESCRIBE ${quoteTableRef(msg.table, this.cachedSchema?.tables)}`;
-          const result = isNative
-            ? await this.provider.describeTable!(msg.table)
-            : await this.provider.runQuery(sql!, this.getMaxQueryRows());
-          if (isStale()) break;
-          await this.postQueryResult(result, {
-            source: {
-              kind: "query",
-              baseSql: sql,
-              contextTable: msg.table,
-            },
-          });
-          break;
-        }
         case "exportToFile": {
           if (!this.provider) break;
           if (
             msg.resultId !== undefined &&
-            (!this.activeResult || this.activeResult.id !== msg.resultId)
+            (!this.core.activeResult ||
+              this.core.activeResult.id !== msg.resultId)
           ) {
             break;
           }
@@ -2495,7 +1569,7 @@ export class DripViewSession implements vscode.Disposable {
               break;
             }
           }
-          const derived = this.deriveActiveSql();
+          const derived = this.core.deriveActiveSql();
           const rawSql = derived ? (derived.exportSql ?? "") : (msg.sql ?? "");
           const outcome = await exportSqlToFile({
             provider: this.provider,
@@ -2545,17 +1619,6 @@ export class DripViewSession implements vscode.Disposable {
           await this.webview.postMessage({
             type: "copied",
             message: `Saved ${path.basename(saveUri.fsPath)}`,
-          });
-          break;
-        }
-        case "getHistory": {
-          const history = this.context.globalState.get<string[]>(
-            HISTORY_KEY,
-            []
-          );
-          await this.webview.postMessage({
-            type: "historyLoaded",
-            history,
           });
           break;
         }
@@ -2628,173 +1691,16 @@ export class DripViewSession implements vscode.Disposable {
           }
           break;
         }
-        case "getColumnSummary": {
-          if (!this.activeResult) break;
-          if (
-            msg.resultId !== undefined &&
-            this.activeResult.id !== msg.resultId
-          ) {
-            break;
-          }
-          const resultId = this.activeResult.id;
-          const col = this.activeResult.columns.find(
-            (c) => c.name === msg.column
-          );
-          if (!col) {
-            await this.webview.postMessage({
-              type: "columnSummary",
-              resultId,
-              column: msg.column,
-              error: `Column "${msg.column}" is not in the active result.`,
-            });
-            break;
-          }
-          const mySummaryGen = ++this.summaryGen;
-          const isStale = () =>
-            this.disposed ||
-            this.summaryGen !== mySummaryGen ||
-            this.activeResult?.id !== resultId;
-
-          if (this.activeResult.source.kind === "query") {
-            const summary = computeColumnSummaryInMemory(
-              this.activeResult.rows,
-              this.activeResult.columns,
-              col.name,
-              {
-                scope: "query",
-                truncated: this.activeResult.truncated,
-              }
-            );
-            if (!isStale() && summary) {
-              await this.webview.postMessage({
-                type: "columnSummary",
-                resultId,
-                column: col.name,
-                summary,
-              });
-            }
-            break;
-          }
-
-          if (!this.provider) break;
-          try {
-            const summary = await computeTableColumnSummary({
-              provider: this.provider,
-              table: this.activeResult.source.table,
-              column: col.name,
-              columnType: col.type,
-              schemaTables: this.cachedSchema?.tables,
-              filters: this.activeResult.source.filters,
-              isStale,
-            });
-            if (isStale()) break;
-            await this.webview.postMessage({
-              type: "columnSummary",
-              resultId,
-              column: col.name,
-              summary,
-            });
-          } catch (sumErr: unknown) {
-            if (isStale()) break;
-            await this.webview.postMessage({
-              type: "columnSummary",
-              resultId,
-              column: col.name,
-              error:
-                sumErr instanceof Error ? sumErr.message : String(sumErr),
-            });
-          }
-          break;
-        }
-        case "getColumnSparklines": {
-          if (!this.activeResult) break;
-          if (
-            msg.resultId !== undefined &&
-            this.activeResult.id !== msg.resultId
-          ) {
-            break;
-          }
-          const resultId = this.activeResult.id;
-          const reqMode = msg.mode ?? "auto";
-          const reqAllowRemote = Boolean(msg.allowRemoteScan);
-          const sparklineSig = `${resultId}|${reqMode}|${reqAllowRemote ? 1 : 0}`;
-          const mySparklineGen =
-            this.lastSparklineSig === sparklineSig
-              ? this.sparklineGen
-              : ++this.sparklineGen;
-          this.lastSparklineSig = sparklineSig;
-          const isStale = () =>
-            this.disposed ||
-            this.sparklineGen !== mySparklineGen ||
-            this.activeResult?.id !== resultId;
-
-          const duckSpark = unwrapDuckDbProvider(this.provider);
-          const isRemoteDataset =
-            isRemoteDatasetUri(this.sourceUri.toString()) ||
-            Boolean(duckSpark && isRemoteDatasetUri(duckSpark.filePath));
-          const isRemote =
-            !this.provider ||
-            this.provider.dialect !== undefined ||
-            isRemoteDataset;
-
-          await resolveColumnSparklines({
-            sourceKind: this.activeResult.source.kind,
-            table:
-              this.activeResult.source.kind === "table"
-                ? this.activeResult.source.table
-                : undefined,
-            filters: this.activeResult.source.filters,
-            columns: this.activeResult.columns,
-            rows: this.activeResult.rows,
-            totalRows: this.activeResult.totalRows,
-            totalRowsEstimated: this.activeResult.totalRowsEstimated,
-            hasMore: this.activeResult.hasMore,
-            requestedColumns: Array.isArray(msg.columns)
-              ? msg.columns
-              : undefined,
-            allowRemoteScan: reqAllowRemote,
-            mode: reqMode,
-            isRemote,
-            provider: this.provider,
-            schemaTables: this.cachedSchema?.tables,
-            isStale,
-            postBatch: async (sparklines) => {
-              await this.webview.postMessage({
-                type: "columnSparklines",
-                resultId,
-                sparklines,
-                ...(msg.requestGen !== undefined
-                  ? { requestGen: msg.requestGen }
-                  : {}),
-              });
-            },
-          });
-          break;
-        }
       }
     } catch (err: unknown) {
-      if (this.disposed || (opGen !== undefined && this.navGen !== opGen)) {
+      if (
+        this.disposed ||
+        (opGen !== undefined && this.core.isNavStale(opGen))
+      ) {
         return;
       }
-      const message = err instanceof Error ? err.message : String(err);
-      if (/interrupt/i.test(message)) {
-        await this.webview.postMessage({ type: "queryCancelled" });
-      } else {
-        await this.webview.postMessage({ type: "error", message });
-      }
+      await this.core.postError(err);
     }
-  }
-
-  private getActivePageRows(): unknown[][] {
-    if (!this.activeResult) return [];
-    if (this.activeResult.source.kind !== "query") {
-      return this.activeResult.rows;
-    }
-    const pageSize = this.currentPageSize;
-    return this.activeResult.rows.slice(
-      this.activeResult.page * pageSize,
-      (this.activeResult.page + 1) * pageSize
-    );
   }
 
   private getAttachHost(): SessionAttachHost {
@@ -2826,7 +1732,7 @@ export class DripViewSession implements vscode.Disposable {
         });
         if (
           hadNoTables &&
-          !this.activeResult &&
+          !this.core.activeResult &&
           updatedSchema.tables.length > 0
         ) {
           await this.applyTarget({ table: updatedSchema.tables[0].name });
@@ -2873,18 +1779,18 @@ export class DripViewSession implements vscode.Disposable {
     );
 
     const activeResultPreview =
-      includeSampleRows && this.activeResult && maxSampleRows > 0
+      includeSampleRows && this.core.activeResult && maxSampleRows > 0
         ? {
-            columns: this.activeResult.columns,
-            totalRows: this.activeResult.totalRows,
-            truncated: this.activeResult.truncated || undefined,
+            columns: this.core.activeResult.columns,
+            totalRows: this.core.activeResult.totalRows,
+            truncated: this.core.activeResult.truncated || undefined,
             sampleRows: truncateAiPreviewRows(
-              this.activeResult.rows.slice(0, maxSampleRows)
+              this.core.activeResult.rows.slice(0, maxSampleRows)
             ),
           }
         : undefined;
 
-    const derived = this.deriveActiveSql();
+    const derived = this.core.deriveActiveSql();
     return {
       sourceLabel: this.provider.sourceLabel,
       sourceUri: this.sourceUri.toString(),
@@ -2924,7 +1830,7 @@ export class DripViewSession implements vscode.Disposable {
         check.normalizedSql,
         this.getMaxQueryRows()
       );
-      await this.postQueryResult(result, {
+      await this.core.postQueryResult(result, {
         source: { kind: "query", baseSql: check.normalizedSql },
         executedSql: check.normalizedSql,
       });
@@ -2957,11 +1863,9 @@ export class DripViewSession implements vscode.Disposable {
 
   dispose(): void {
     this.disposed = true;
-    this.navGen++;
-    this.sparklineGen++;
-    this.chartGen++;
+    this.core.invalidateAsyncGens();
     this.prefetchedInitial = null;
-    this.activeResult = null;
+    this.core.resetForNewSource();
     this.diffCtrl.clearAll();
     this.attachedSourceAliases.clear();
     if (this.provider) {

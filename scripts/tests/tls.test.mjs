@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Duplex } from "node:stream";
 import { after, before, describe, it } from "node:test";
 import tls from "node:tls";
 import { DuckDBInstance } from "@duckdb/node-api";
@@ -234,12 +235,18 @@ async function startMockMysqlServer({
     sock.on("error", () => {});
     events.connected = true;
     sock.write(buildMysqlGreeting(advertiseSsl, authPlugin));
-    sock.once("data", (buf) => {
-      if (buf.length < 8) {
+    let rx = Buffer.alloc(0);
+    const onPreTlsData = (chunk) => {
+      rx = rx.length === 0 ? chunk : Buffer.concat([rx, chunk]);
+      if (rx.length < 4) return;
+      const packetLen = 4 + rx.readUIntLE(0, 3);
+      if (rx.length < packetLen) return;
+      sock.removeListener("data", onPreTlsData);
+      if (packetLen < 8) {
         sock.end();
         return;
       }
-      const clientFlags = buf.readUInt32LE(4);
+      const clientFlags = rx.readUInt32LE(4);
       const wantsSsl = (clientFlags & 0x0800) !== 0;
       if (!wantsSsl) {
         events.sawPlaintextAuth = true;
@@ -247,7 +254,40 @@ async function startMockMysqlServer({
         return;
       }
       events.clientRequestedSsl = true;
-      const tlsSock = new tls.TLSSocket(sock, { isServer: true, key, cert });
+      const trailing = rx.subarray(packetLen);
+      const tlsUnderlying =
+        trailing.length > 0
+          ? (() => {
+              const bridge = new Duplex({
+                read() {
+                  sock.resume();
+                },
+                write(data, enc, cb) {
+                  sock.write(data, enc, cb);
+                },
+                final(cb) {
+                  sock.end(cb);
+                },
+              });
+              bridge.push(trailing);
+              sock.on("data", (d) => {
+                if (!bridge.push(d)) {
+                  sock.pause();
+                }
+              });
+              sock.on("end", () => bridge.push(null));
+              sock.on("error", (err) => bridge.destroy(err));
+              sock.on("close", () => {
+                if (!bridge.destroyed) bridge.destroy();
+              });
+              return bridge;
+            })()
+          : sock;
+      const tlsSock = new tls.TLSSocket(tlsUnderlying, {
+        isServer: true,
+        key,
+        cert,
+      });
       sockets.add(tlsSock);
       tlsSock.setTimeout(5000, () => tlsSock.destroy());
       tlsSock.on("close", () => sockets.delete(tlsSock));
@@ -273,7 +313,8 @@ async function startMockMysqlServer({
           tlsSock.end();
         });
       });
-    });
+    };
+    sock.on("data", onPreTlsData);
   });
   await new Promise((resolve, reject) => {
     const onError = (err) => reject(err);

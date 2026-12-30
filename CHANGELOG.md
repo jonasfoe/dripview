@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.2] - 2026-12-30
+
 ### Fixed
 - **Remote attach & row-estimate stall resilience:** Bounded best-effort DripDB row-estimate enrichment (3 s) and DuckDB remote `ATTACH` setup (15 s with interrupt-on-timeout) so opening or attaching a database never stalls on a slow or unreachable pool, without adding forced timeouts to analytical queries, `SUMMARIZE`, column summaries, or sparklines.
 - **Immediate preemption of discarded background scans:** Switching tables, sorting/filtering, or running a new SQL query now immediately invalidates and interrupts any active background sparkline, column summary, or chart query so foreground navigation is never blocked.

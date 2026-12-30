@@ -28,6 +28,36 @@ import type { ColumnFilter, SchemaInfo, SortDir, SqlDialect } from "./shared/typ
 
 export const DATA_CONNECTION_PROVIDER_PROTOCOL_VERSION = 1 as const;
 
+export function raceWithTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  message: string
+): Promise<T> {
+  const safeMs = Math.max(50, Math.floor(timeoutMs));
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      reject(new Error(message));
+    }, safeMs);
+    promise.then(
+      (value) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (err) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
 export interface ConnectionProviderRegistration {
   extensionId: string;
   schemes: string[];
@@ -277,7 +307,11 @@ class AutoRemoteProvider implements IDataProvider {
     const schema = await this.active.getSchema(opts);
     if (this.active instanceof DuckDBProvider) {
       try {
-        const remoteSchema = await this.api.getSchema(this.uri);
+        const remoteSchema = await raceWithTimeout(
+          this.api.getSchema(this.uri),
+          3000,
+          "Remote row estimate lookup timed out"
+        );
         const estMap = new Map<string, number>();
         const infoByName = new Map(remoteSchema.tables.map((t) => [t.name, t]));
         for (const t of remoteSchema.tables) {

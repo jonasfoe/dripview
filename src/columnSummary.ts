@@ -179,7 +179,8 @@ export async function computeTableColumnSummary(opts: {
       1
     );
     coreRow = coreRes.rows[0];
-  } catch {
+  } catch (err) {
+    if (isStale?.()) throw err;
     usedFallback = true;
     try {
       const fbCols = isNative
@@ -190,7 +191,8 @@ export async function computeTableColumnSummary(opts: {
         1
       );
       coreRow = fbRes.rows[0];
-    } catch {
+    } catch (fbErr) {
+      if (isStale?.()) throw fbErr;
       const minCols = isNative
         ? `COUNT(*) AS _total, COUNT(${qCol}) AS _non_null`
         : `COUNT(*)::BIGINT AS _total, COUNT(${qCol})::BIGINT AS _non_null`;

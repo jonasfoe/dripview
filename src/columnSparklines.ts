@@ -221,6 +221,7 @@ export async function computeTableColumnSparklines(opts: {
     try {
       pass1Row = await runPass1(activeFrom);
     } catch {
+      if (isStale?.()) break;
       if (useSampling && offset === 0) {
         useSampling = false;
         useExactDistinct =
@@ -233,10 +234,12 @@ export async function computeTableColumnSparklines(opts: {
         try {
           pass1Row = await runPass1(activeFrom);
         } catch {
+          if (isStale?.()) break;
           pass1Row = undefined;
         }
       }
       if (!pass1Row) {
+        if (isStale?.()) break;
         try {
           const minCols = [
             `COUNT(*)::BIGINT AS _total`,

@@ -440,7 +440,8 @@ export async function attachRemoteWithSecret(
   params: RemoteConnectionParams,
   alias: string,
   secretName: string,
-  loaded: Set<DuckDBExtensionName>
+  loaded: Set<DuckDBExtensionName>,
+  connectTimeoutMs = 15_000
 ): Promise<void> {
   const tls = resolveDuckDBRemoteTlsConfig(params);
   if (!tls.supported) {
@@ -448,14 +449,19 @@ export async function attachRemoteWithSecret(
   }
 
   const isPg = params.dialect === "postgres";
+  const dialectLabel = isPg ? "PostgreSQL" : "MySQL";
+  const safeTimeoutMs = Math.max(1000, Math.floor(connectTimeoutMs));
+
   if (!isPg && tls.sslMode === "skip-verify") {
-    await verifyMysqlServerSupportsTls(params.host, Math.floor(params.port));
+    await verifyMysqlServerSupportsTls(
+      params.host,
+      Math.floor(params.port),
+      Math.min(safeTimeoutMs, 10_000)
+    );
   }
 
   const extName: DuckDBExtensionName = isPg ? "postgres" : "mysql";
   const dbType = isPg ? "POSTGRES" : "MYSQL";
-  await ensureDuckDBExtension(conn, loaded, extName);
-
   const qSecret = quoteIdent(secretName);
   const qAlias = quoteIdent(alias);
   const secretFields = [
@@ -467,21 +473,62 @@ export async function attachRemoteWithSecret(
     `PASSWORD '${escapeSqlLiteral(params.password)}'`,
     ...tls.secretClauses,
   ];
-  await conn.run(`
-    CREATE OR REPLACE SECRET ${qSecret} (
-      ${secretFields.join(",\n      ")}
-    )
-  `);
-  try {
-    await conn.run(
-      `ATTACH '' AS ${qAlias} (TYPE ${dbType}, SECRET ${qSecret}, READ_ONLY)`
-    );
-  } catch (err: unknown) {
+
+  const attachWork = (async () => {
+    await ensureDuckDBExtension(conn, loaded, extName);
+    await conn.run(`
+      CREATE OR REPLACE SECRET ${qSecret} (
+        ${secretFields.join(",\n        ")}
+      )
+    `);
     try {
-      await conn.run(`DROP SECRET IF EXISTS ${qSecret}`);
-    } catch {
-      /* ignore cleanup */
+      await conn.run(
+        `ATTACH '' AS ${qAlias} (TYPE ${dbType}, SECRET ${qSecret}, READ_ONLY)`
+      );
+    } catch (err: unknown) {
+      try {
+        await conn.run(`DROP SECRET IF EXISTS ${qSecret}`);
+      } catch {
+        /* ignore cleanup */
+      }
+      throw err;
     }
-    throw err;
+  })();
+
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await new Promise<void>((resolve, reject) => {
+      let settled = false;
+      timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        try {
+          conn.interrupt();
+        } catch {
+          /* ignore interrupt errors */
+        }
+        reject(
+          new Error(
+            `Timed out attaching ${dialectLabel} database after ${safeTimeoutMs} ms.`
+          )
+        );
+      }, safeTimeoutMs);
+      attachWork.then(
+        () => {
+          if (settled) return;
+          settled = true;
+          resolve();
+        },
+        (err) => {
+          if (settled) return;
+          settled = true;
+          reject(err);
+        }
+      );
+    });
+  } finally {
+    if (timer) {
+      clearTimeout(timer);
+    }
   }
 }

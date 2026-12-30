@@ -9,6 +9,7 @@ import type {
 import {
   getRemoteConnectionSchema,
   listRemoteConnections,
+  raceWithTimeout,
   resolveRemoteConnectionParams,
   unwrapDuckDbProvider,
 } from "./connectionResolver";
@@ -86,7 +87,11 @@ export async function seedRemoteEstimatesForAlias(
   const duck = unwrapDuckDbProvider(provider);
   if (!duck) return;
   try {
-    const remoteSchema = await getRemoteConnectionSchema(uri);
+    const remoteSchema = await raceWithTimeout(
+      getRemoteConnectionSchema(uri),
+      3000,
+      "Remote row estimate lookup timed out"
+    );
     if (!remoteSchema) return;
     const map = new Map<string, number>();
     for (const t of remoteSchema.tables) {

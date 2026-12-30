@@ -125,8 +125,20 @@ export class CoreViewerSession {
   private sparklineGen = 0;
   private lastSparklineSig: string | null = null;
   private chartGen = 0;
+  private activeBackgroundOps = 0;
+  private activeForegroundOps = 0;
 
   constructor(private readonly host: CoreSessionHost) {}
+
+  private preemptBackgroundOps(): void {
+    this.sparklineGen++;
+    this.summaryGen++;
+    this.chartGen++;
+    this.lastSparklineSig = null;
+    if (this.activeBackgroundOps > 0 && this.activeForegroundOps === 0) {
+      this.host.provider?.interrupt?.();
+    }
+  }
 
   getNavGen(): number {
     return this.navGen;
@@ -450,6 +462,7 @@ export class CoreViewerSession {
     filters?: ColumnFilter[]
   ): Promise<void> {
     if (!this.host.provider) return;
+    this.preemptBackgroundOps();
     const opGen = ++this.navGen;
     const isStale = () => this.host.disposed || this.navGen !== opGen;
     if (typeof pageSize === "number") {
@@ -458,16 +471,22 @@ export class CoreViewerSession {
     const cleanSortCol = sortColumn || undefined;
     const cleanFilters =
       Array.isArray(filters) && filters.length > 0 ? filters : undefined;
-    const result = await this.host.provider.getTableData(
-      table,
-      page,
-      cleanSortCol,
-      sortDir,
-      undefined,
-      this.currentPageSize,
-      isStale,
-      cleanFilters
-    );
+    this.activeForegroundOps++;
+    let result: IQueryResult;
+    try {
+      result = await this.host.provider.getTableData(
+        table,
+        page,
+        cleanSortCol,
+        sortDir,
+        undefined,
+        this.currentPageSize,
+        isStale,
+        cleanFilters
+      );
+    } finally {
+      this.activeForegroundOps--;
+    }
     if (isStale()) return;
     await this.postQueryResult(result, {
       source: {
@@ -514,6 +533,7 @@ export class CoreViewerSession {
         }
         case "runQuery": {
           if (!this.host.provider) return true;
+          this.preemptBackgroundOps();
           opGen = ++this.navGen;
           const isStale = () => this.host.disposed || this.navGen !== opGen;
           if (!msg.skipHistory) {
@@ -531,10 +551,16 @@ export class CoreViewerSession {
                   dialect: this.host.getSqlDialect(),
                 })!
               : msg.sql;
-          const result = await this.host.provider.runQuery(
-            execSql,
-            this.host.getMaxQueryRows()
-          );
+          this.activeForegroundOps++;
+          let result: IQueryResult;
+          try {
+            result = await this.host.provider.runQuery(
+              execSql,
+              this.host.getMaxQueryRows()
+            );
+          } finally {
+            this.activeForegroundOps--;
+          }
           if (isStale()) return true;
           const reqSortCol = msg.sortColumn || undefined;
           const sortColIdx = reqSortCol
@@ -645,11 +671,18 @@ export class CoreViewerSession {
               dialect,
             });
             if (!bakedSql) return true;
+            this.preemptBackgroundOps();
             this.host.addToHistory(bakedSql);
-            const result = await this.host.provider.runQuery(
-              bakedSql,
-              this.host.getMaxQueryRows()
-            );
+            this.activeForegroundOps++;
+            let result: IQueryResult;
+            try {
+              result = await this.host.provider.runQuery(
+                bakedSql,
+                this.host.getMaxQueryRows()
+              );
+            } finally {
+              this.activeForegroundOps--;
+            }
             if (isStale()) return true;
             await this.postQueryResult(result, {
               source: {
@@ -671,16 +704,23 @@ export class CoreViewerSession {
             querySource.baseSql &&
             isWrappableSelectSql(querySource.baseSql)
           ) {
+            this.preemptBackgroundOps();
             const execSql = nextFilters
               ? buildWrappedQuerySql(querySource.baseSql, {
                   filters: nextFilters,
                   dialect,
                 })!
               : querySource.baseSql;
-            const result = await this.host.provider.runQuery(
-              execSql,
-              this.host.getMaxQueryRows()
-            );
+            this.activeForegroundOps++;
+            let result: IQueryResult;
+            try {
+              result = await this.host.provider.runQuery(
+                execSql,
+                this.host.getMaxQueryRows()
+              );
+            } finally {
+              this.activeForegroundOps--;
+            }
             if (isStale()) return true;
             const sortCol = querySource.sortColumn;
             const sortColIdx =
@@ -777,11 +817,18 @@ export class CoreViewerSession {
               dialect: "duckdb",
             });
             if (!wrappedSql) return true;
+            this.preemptBackgroundOps();
             this.host.addToHistory(wrappedSql);
-            const result = await this.host.provider.runQuery(
-              wrappedSql,
-              this.host.getMaxQueryRows()
-            );
+            this.activeForegroundOps++;
+            let result: IQueryResult;
+            try {
+              result = await this.host.provider.runQuery(
+                wrappedSql,
+                this.host.getMaxQueryRows()
+              );
+            } finally {
+              this.activeForegroundOps--;
+            }
             if (isStale()) return true;
             await this.postQueryResult(result, {
               source: {
@@ -1101,6 +1148,7 @@ export class CoreViewerSession {
             this.host.disposed ||
             this.chartGen !== myChartGen ||
             this.activeResult?.id !== resultId;
+          this.activeBackgroundOps++;
           try {
             const result = await runDuckDbChartQuery({
               runner: (sql, maxRows) =>
@@ -1129,6 +1177,8 @@ export class CoreViewerSession {
                 chartErr instanceof Error ? chartErr.message : String(chartErr),
             };
             await this.host.postMessage(chartErrMsg);
+          } finally {
+            this.activeBackgroundOps--;
           }
           return true;
         }
@@ -1170,16 +1220,23 @@ export class CoreViewerSession {
               return true;
             }
           }
+          this.preemptBackgroundOps();
           opGen = ++this.navGen;
           const isStale = () => this.host.disposed || this.navGen !== opGen;
           const sql = `SUMMARIZE ${quoteTableRef(
             msg.table,
             this.host.cachedSchema?.tables
           )}`;
-          const result = await this.host.provider.runQuery(
-            sql,
-            this.host.getMaxQueryRows()
-          );
+          this.activeForegroundOps++;
+          let result: IQueryResult;
+          try {
+            result = await this.host.provider.runQuery(
+              sql,
+              this.host.getMaxQueryRows()
+            );
+          } finally {
+            this.activeForegroundOps--;
+          }
           if (isStale()) return true;
           await this.postQueryResult(result, {
             source: {
@@ -1193,6 +1250,7 @@ export class CoreViewerSession {
         }
         case "describeTable": {
           if (!this.host.provider) return true;
+          this.preemptBackgroundOps();
           opGen = ++this.navGen;
           const isStale = () => this.host.disposed || this.navGen !== opGen;
           const isNative =
@@ -1204,12 +1262,18 @@ export class CoreViewerSession {
                 msg.table,
                 this.host.cachedSchema?.tables
               )}`;
-          const result = isNative
-            ? await this.host.provider.describeTable!(msg.table)
-            : await this.host.provider.runQuery(
-                sql!,
-                this.host.getMaxQueryRows()
-              );
+          this.activeForegroundOps++;
+          let result: IQueryResult;
+          try {
+            result = isNative
+              ? await this.host.provider.describeTable!(msg.table)
+              : await this.host.provider.runQuery(
+                  sql!,
+                  this.host.getMaxQueryRows()
+                );
+          } finally {
+            this.activeForegroundOps--;
+          }
           if (isStale()) return true;
           await this.postQueryResult(result, {
             source: {
@@ -1277,6 +1341,7 @@ export class CoreViewerSession {
           }
 
           if (!this.host.provider) return true;
+          this.activeBackgroundOps++;
           try {
             const summary = await computeTableColumnSummary({
               provider: this.host.provider,
@@ -1303,6 +1368,8 @@ export class CoreViewerSession {
               error:
                 sumErr instanceof Error ? sumErr.message : String(sumErr),
             });
+          } finally {
+            this.activeBackgroundOps--;
           }
           return true;
         }
@@ -1332,35 +1399,44 @@ export class CoreViewerSession {
             this.activeResult.source.kind === "table"
               ? this.activeResult.source.table
               : undefined;
-          await resolveColumnSparklines({
-            sourceKind: this.activeResult.source.kind,
-            table: tableName,
-            filters: this.activeResult.source.filters,
-            columns: this.activeResult.columns,
-            rows: this.activeResult.rows,
-            totalRows: this.activeResult.totalRows,
-            totalRowsEstimated: this.activeResult.totalRowsEstimated,
-            hasMore: this.activeResult.hasMore,
-            requestedColumns: Array.isArray(msg.columns)
-              ? msg.columns
-              : undefined,
-            allowRemoteScan: reqAllowRemote,
-            mode: reqMode,
-            isRemote: this.host.isRemoteSource(tableName),
-            provider: this.host.provider,
-            schemaTables: this.host.cachedSchema?.tables,
-            isStale,
-            postBatch: async (sparklines) => {
-              await this.host.postMessage({
-                type: "columnSparklines",
-                resultId,
-                sparklines,
-                ...(msg.requestGen !== undefined
-                  ? { requestGen: msg.requestGen }
-                  : {}),
-              });
-            },
-          });
+          this.activeBackgroundOps++;
+          try {
+            await resolveColumnSparklines({
+              sourceKind: this.activeResult.source.kind,
+              table: tableName,
+              filters: this.activeResult.source.filters,
+              columns: this.activeResult.columns,
+              rows: this.activeResult.rows,
+              totalRows: this.activeResult.totalRows,
+              totalRowsEstimated: this.activeResult.totalRowsEstimated,
+              hasMore: this.activeResult.hasMore,
+              requestedColumns: Array.isArray(msg.columns)
+                ? msg.columns
+                : undefined,
+              allowRemoteScan: reqAllowRemote,
+              mode: reqMode,
+              isRemote: this.host.isRemoteSource(tableName),
+              provider: this.host.provider,
+              schemaTables: this.host.cachedSchema?.tables,
+              isStale,
+              postBatch: async (sparklines) => {
+                await this.host.postMessage({
+                  type: "columnSparklines",
+                  resultId,
+                  sparklines,
+                  ...(msg.requestGen !== undefined
+                    ? { requestGen: msg.requestGen }
+                    : {}),
+                });
+              },
+            });
+          } catch (sparkErr: unknown) {
+            if (!isStale()) {
+              throw sparkErr;
+            }
+          } finally {
+            this.activeBackgroundOps--;
+          }
           return true;
         }
         default:

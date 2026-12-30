@@ -2621,4 +2621,134 @@ describe("DripViewSession host behavior and single-source-of-truth", () => {
       nativeSession.dispose();
     }
   });
+
+  it("raceWithTimeout resolves promptly and rejects stalled promises", async () => {
+    const { raceWithTimeout } = env.exports;
+    assert.equal(
+      await raceWithTimeout(Promise.resolve(42), 500, "should not timeout"),
+      42
+    );
+    await assert.rejects(
+      () => raceWithTimeout(new Promise(() => {}), 80, "Remote row estimate lookup timed out"),
+      /Remote row estimate lookup timed out/
+    );
+  });
+
+  it("foreground navigation preempts and interrupts active background sparkline scans without posting errors", async () => {
+    const { ai } = env.exports;
+    const { DripViewSession } = ai;
+    const mockContext = createMockContext(env.mockVscode);
+    const { webview, postedMessages, dispatch } = createMockWebview();
+
+    let interruptCalls = 0;
+    let resolveSparkline;
+    let rejectSparkline;
+    const fakeProvider = {
+      sourceLabel: "fake.parquet",
+      sourceTooltip: "fake.parquet",
+      engineKind: "duckdb",
+      canAttachFiles: true,
+      async connect() {},
+      async reconnect() {},
+      async getSchema() {
+        return {
+          tables: [
+            {
+              name: "events",
+              rowCount: 100000,
+              rowCountEstimated: true,
+              columns: [{ name: "id", type: "BIGINT" }],
+            },
+            {
+              name: "users",
+              rowCount: 10,
+              rowCountEstimated: false,
+              columns: [{ name: "id", type: "BIGINT" }],
+            },
+          ],
+        };
+      },
+      async getTableData(table) {
+        return {
+          columns: [{ name: "id", type: "BIGINT" }],
+          rows: [[table === "events" ? 1 : 2]],
+          totalRows: table === "events" ? 100000 : 10,
+          totalRowsEstimated: table === "events",
+          hasMore: table === "events",
+          timeMs: 1,
+        };
+      },
+      runQuery() {
+        return new Promise((resolve, reject) => {
+          resolveSparkline = resolve;
+          rejectSparkline = reject;
+        });
+      },
+      interrupt() {
+        interruptCalls += 1;
+        rejectSparkline?.(new Error("INTERRUPT Error: Interrupted!"));
+      },
+      async attachFile() {
+        throw new Error("unused");
+      },
+      async attachDatabase() {
+        throw new Error("unused");
+      },
+      async attachRemoteDatabase() {
+        throw new Error("unused");
+      },
+      dispose() {},
+    };
+
+    const session = new DripViewSession(
+      mockContext,
+      webview,
+      env.mockVscode.Uri.file(join(sessionDir, "fake.parquet")),
+      undefined,
+      undefined
+    );
+    session.provider = fakeProvider;
+    session.initState = {
+      kind: "ready",
+      gen: 0,
+      schema: await fakeProvider.getSchema(),
+    };
+    session.webviewReady = true;
+    session.initialStateSent = true;
+
+    try {
+      await dispatch({ type: "selectTable", table: "events", page: 0, pageSize: 100 });
+      const qr = postedMessages.filter((m) => m.type === "queryResult").at(-1);
+      assert.ok(qr);
+
+      // Start a slow background sparkline scan without awaiting it
+      const sparkPromise = dispatch({
+        type: "getColumnSparklines",
+        resultId: qr.resultId,
+        mode: "auto",
+      });
+      await new Promise((r) => setTimeout(r, 15));
+      assert.ok(rejectSparkline, "background sparkline query should be in flight");
+
+      const beforeSwitch = postedMessages.length;
+      await dispatch({ type: "selectTable", table: "users", page: 0, pageSize: 100 });
+      await sparkPromise;
+
+      assert.equal(interruptCalls, 1, "foreground selectTable must interrupt active sparkline scan");
+      const afterSlice = postedMessages.slice(beforeSwitch);
+      assert.equal(
+        afterSlice.some((m) => m.type === "error"),
+        false,
+        "preempted sparkline scan must not emit an error"
+      );
+      assert.equal(
+        afterSlice.some((m) => m.type === "columnSparklines"),
+        false,
+        "stale sparkline batches must not be posted after preemption"
+      );
+      resolveSparkline?.({ columns: [], rows: [], totalRows: 0, timeMs: 0 });
+    } finally {
+      session.dispose();
+    }
+  });
 });

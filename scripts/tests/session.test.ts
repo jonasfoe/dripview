@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { after, before, describe, it } from "node:test";
+import { afterAll, beforeAll, describe, it } from "vitest";
 import { DuckDBInstance } from "@duckdb/node-api";
 import {
   createMockContext,
@@ -10,14 +10,14 @@ import {
   runSessionLifecyclePermutations,
   writeMinimalXlsx,
   writeStoredZip,
-} from "./harness.mjs";
+} from "./harness";
 
 let env;
 let sessionDir;
 let tracksCsv;
 let tracksUri;
 
-before(async () => {
+beforeAll(async () => {
   env = await loadTestEnv();
   sessionDir = join(env.workDir, "session-tests");
   mkdirSync(sessionDir, { recursive: true });
@@ -30,7 +30,7 @@ before(async () => {
   tracksUri = env.mockVscode.Uri.file(tracksCsv);
 });
 
-after(() => {
+afterAll(() => {
   env?.dispose();
 });
 
@@ -727,7 +727,7 @@ describe("DripViewSession host behavior and single-source-of-truth", () => {
     }
   });
 
-  it("populates XLSX sheet row counts immediately via XML scan without background read_xlsx", async (t) => {
+  it("populates XLSX sheet row counts immediately via XML scan without background read_xlsx", async (ctx) => {
     const { DripViewSession } = env.exports.ai;
     const xlsxPath = join(sessionDir, "instant-xml-counts.xlsx");
     writeMinimalXlsx(xlsxPath);
@@ -749,7 +749,7 @@ describe("DripViewSession host behavior and single-source-of-truth", () => {
         errMsg &&
         String(errMsg.message).includes("Failed to load DuckDB 'excel' extension")
       ) {
-        t.skip(`excel extension unavailable offline: ${errMsg.message}`);
+        ctx.skip(`excel extension unavailable offline: ${errMsg.message}`);
         return;
       }
 
@@ -960,7 +960,7 @@ describe("DripViewSession host behavior and single-source-of-truth", () => {
     }
   });
 
-  it("opens .mzpeak containers and resolves archivePath deep-links", async (t) => {
+  it("opens .mzpeak containers and resolves archivePath deep-links", async (ctx) => {
     const { DripViewSession } = env.exports.ai;
     const metaParquet = join(sessionDir, "session-mz-meta.parquet");
     const dataParquet = join(sessionDir, "session-mz-data.parquet");
@@ -1011,7 +1011,7 @@ describe("DripViewSession host behavior and single-source-of-truth", () => {
         errMsg &&
         String(errMsg.message).includes("Failed to load DuckDB 'zipfs' extension")
       ) {
-        t.skip(`zipfs extension unavailable offline: ${errMsg.message}`);
+        ctx.skip(`zipfs extension unavailable offline: ${errMsg.message}`);
         return;
       }
 
@@ -1042,7 +1042,7 @@ describe("DripViewSession host behavior and single-source-of-truth", () => {
     }
   });
 
-  it("opens .tacozip and .zip containers in session and resolves archivePath deep-links", async (t) => {
+  it("opens .tacozip and .zip containers in session and resolves archivePath deep-links", async (ctx) => {
     const { DripViewSession } = env.exports.ai;
     const samplesParquet = join(sessionDir, "session-taco-samples.parquet");
     const tacoPath = join(sessionDir, "session-eo.tacozip");
@@ -1089,7 +1089,7 @@ describe("DripViewSession host behavior and single-source-of-truth", () => {
         errMsg &&
         String(errMsg.message).includes("Failed to load DuckDB 'zipfs' extension")
       ) {
-        t.skip(`zipfs extension unavailable offline: ${errMsg.message}`);
+        ctx.skip(`zipfs extension unavailable offline: ${errMsg.message}`);
         return;
       }
 
@@ -1115,7 +1115,7 @@ describe("DripViewSession host behavior and single-source-of-truth", () => {
     }
   });
 
-  it("opens .vortex files and applies deep-link highlighting when vortex extension is available", async (t) => {
+  it("opens .vortex files and applies deep-link highlighting when vortex extension is available", async (ctx) => {
     const { DripViewSession } = env.exports.ai;
     const vortexPath = join(sessionDir, "session-sample.vortex");
 
@@ -1135,7 +1135,7 @@ describe("DripViewSession host behavior and single-source-of-truth", () => {
         );
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
-        t.skip(`vortex extension unavailable offline: ${msg}`);
+        ctx.skip(`vortex extension unavailable offline: ${msg}`);
         return;
       } finally {
         conn.disconnectSync();
@@ -1165,7 +1165,7 @@ describe("DripViewSession host behavior and single-source-of-truth", () => {
         errMsg &&
         String(errMsg.message).includes("Failed to load DuckDB 'vortex' extension")
       ) {
-        t.skip(`vortex extension unavailable offline: ${errMsg.message}`);
+        ctx.skip(`vortex extension unavailable offline: ${errMsg.message}`);
         return;
       }
 

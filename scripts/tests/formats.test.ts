@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { after, before, describe, it } from "node:test";
+import { afterAll, beforeAll, describe, it } from "vitest";
 import { gzipSync } from "node:zlib";
 import { DuckDBInstance } from "@duckdb/node-api";
 import {
@@ -11,15 +11,15 @@ import {
   writeDimensionedXlsx,
   writeMinimalXlsx,
   writeStoredZip,
-} from "./harness.mjs";
+} from "./harness";
 
 let env;
 
-before(async () => {
+beforeAll(async () => {
   env = await loadTestEnv();
 });
 
-after(() => {
+afterAll(() => {
   env?.dispose();
 });
 
@@ -296,7 +296,7 @@ describe("DripView format engines and DuckDBProvider", () => {
     }
   });
 
-  it("queries generated SQLite database when sqlite extension is available", async (t) => {
+  it("queries generated SQLite database when sqlite extension is available", async (ctx) => {
     const { DuckDBProvider } = env.exports;
     const sampleSqlite = join(env.workDir, "sample.sqlite");
     const db = new DatabaseSync(sampleSqlite);
@@ -342,7 +342,7 @@ describe("DripView format engines and DuckDBProvider", () => {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (msg.includes("Failed to load DuckDB 'sqlite' extension")) {
-        t.skip(`sqlite extension unavailable offline: ${msg}`);
+        ctx.skip(`sqlite extension unavailable offline: ${msg}`);
         return;
       }
       throw err;
@@ -351,7 +351,7 @@ describe("DripView format engines and DuckDBProvider", () => {
     }
   });
 
-  it("queries synthetic (with and without dimension tags) XLSX workbooks when excel extension is available", async (t) => {
+  it("queries synthetic (with and without dimension tags) XLSX workbooks when excel extension is available", async (ctx) => {
     const { DuckDBProvider, readXlsxSheetNames } = env.exports;
     const synthXlsx = join(env.workDir, "synthetic.xlsx");
     writeMinimalXlsx(synthXlsx);
@@ -370,7 +370,7 @@ describe("DripView format engines and DuckDBProvider", () => {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (msg.includes("Failed to load DuckDB 'excel' extension")) {
-        t.skip(`excel extension unavailable offline: ${msg}`);
+        ctx.skip(`excel extension unavailable offline: ${msg}`);
         return;
       }
       throw err;
@@ -416,7 +416,7 @@ describe("DripView format engines and DuckDBProvider", () => {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (msg.includes("Failed to load DuckDB 'excel' extension")) {
-        t.skip(`dimensioned excel extension unavailable offline: ${msg}`);
+        ctx.skip(`dimensioned excel extension unavailable offline: ${msg}`);
         return;
       }
       throw err;
@@ -442,7 +442,7 @@ describe("DripView format engines and DuckDBProvider", () => {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (msg.includes("Failed to load DuckDB 'excel' extension")) {
-        t.skip(`trailing-space excel extension unavailable offline: ${msg}`);
+        ctx.skip(`trailing-space excel extension unavailable offline: ${msg}`);
         return;
       }
       throw err;
@@ -451,7 +451,7 @@ describe("DripView format engines and DuckDBProvider", () => {
     }
   });
 
-  it("reads Arrow IPC files when nanoarrow extension is available", async (t) => {
+  it("reads Arrow IPC files when nanoarrow extension is available", async (ctx) => {
     const { DuckDBProvider } = env.exports;
     const arrowPath = join(env.workDir, "sample.arrow");
     const inst = await DuckDBInstance.create();
@@ -469,7 +469,7 @@ describe("DripView format engines and DuckDBProvider", () => {
       );
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      t.skip(`nanoarrow unavailable offline: ${msg}`);
+      ctx.skip(`nanoarrow unavailable offline: ${msg}`);
       return;
     } finally {
       conn.disconnectSync();
@@ -625,7 +625,7 @@ describe("DripView format engines and DuckDBProvider", () => {
     }
   });
 
-  it("opens .mzpeak containers via zipfs with lazy multi-table views and cross-table joins", async (t) => {
+  it("opens .mzpeak containers via zipfs with lazy multi-table views and cross-table joins", async (ctx) => {
     const { DuckDBProvider } = env.exports;
     const metaParquet = join(env.workDir, "mz-spectra-meta.parquet");
     const dataParquet = join(env.workDir, "mz-spectra-data.parquet");
@@ -661,7 +661,7 @@ describe("DripView format engines and DuckDBProvider", () => {
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         if (msg.includes("Failed to load DuckDB 'zipfs' extension")) {
-          t.skip(`zipfs extension unavailable offline: ${msg}`);
+          ctx.skip(`zipfs extension unavailable offline: ${msg}`);
           return;
         }
         throw err;
@@ -706,7 +706,7 @@ describe("DripView format engines and DuckDBProvider", () => {
     }
   });
 
-  it("opens .tacozip and opt-in .zip Parquet containers via zipfs", async (t) => {
+  it("opens .tacozip and opt-in .zip Parquet containers via zipfs", async (ctx) => {
     const { DuckDBProvider } = env.exports;
     const samplesParquet = join(env.workDir, "taco-samples.parquet");
     const zipItemsParquet = join(env.workDir, "zip-items.parquet");
@@ -745,7 +745,7 @@ describe("DripView format engines and DuckDBProvider", () => {
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         if (msg.includes("Failed to load DuckDB 'zipfs' extension")) {
-          t.skip(`zipfs extension unavailable offline: ${msg}`);
+          ctx.skip(`zipfs extension unavailable offline: ${msg}`);
           return;
         }
         throw err;
@@ -789,7 +789,7 @@ describe("DripView format engines and DuckDBProvider", () => {
     }
   });
 
-  it("reads and attaches Vortex (.vortex) files when vortex extension is available", async (t) => {
+  it("reads and attaches Vortex (.vortex) files when vortex extension is available", async (ctx) => {
     const { DuckDBProvider } = env.exports;
     const vortexPath = join(env.workDir, "sample.vortex");
     const hostDbPath = join(env.workDir, "vortex-host.duckdb");
@@ -814,7 +814,7 @@ describe("DripView format engines and DuckDBProvider", () => {
         );
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
-        t.skip(`vortex extension unavailable offline: ${msg}`);
+        ctx.skip(`vortex extension unavailable offline: ${msg}`);
         return;
       } finally {
         conn.disconnectSync();

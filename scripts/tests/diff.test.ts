@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { after, before, describe, it } from "node:test";
+import { afterAll, beforeAll, describe, it } from "vitest";
 import { DuckDBInstance } from "@duckdb/node-api";
 import {
   createMockContext,
@@ -11,7 +11,7 @@ import {
   loadTestEnv,
   runSessionLifecyclePermutations,
   writeStoredZip,
-} from "./harness.mjs";
+} from "./harness";
 
 let env;
 let repoDir;
@@ -107,7 +107,7 @@ async function waitForMessage(postedMessages, predicate, timeoutMs = 4000) {
   throw new Error("Timed out waiting for webview message");
 }
 
-before(async () => {
+beforeAll(async () => {
   env = await loadTestEnv();
   repoDir = join(env.workDir, "git-diff-repo");
   mkdirSync(repoDir, { recursive: true });
@@ -224,7 +224,7 @@ before(async () => {
   }
 });
 
-after(() => {
+afterAll(() => {
   env?.dispose();
 });
 

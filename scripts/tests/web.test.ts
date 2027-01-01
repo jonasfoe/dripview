@@ -3,41 +3,47 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { after, before, describe, it } from "node:test";
+import { afterAll, beforeAll, describe, it } from "vitest";
 import esbuild from "esbuild";
 import { Window } from "happy-dom";
-import { REPO_ROOT } from "./harness.mjs";
+import {
+  formatBlob,
+  quoteTableRef,
+  safeJsonStringify,
+  sanitizeValue,
+} from "../../src/duckdbFormatSpecs";
+import {
+  clampCopyRange,
+  formatPageAsCsv,
+  formatPageAsJson,
+} from "../../src/shared/exportFormat";
+import { getNonce, renderViewerDocumentHtml } from "../../src/viewerMarkup";
+import {
+  DuckDBWasmProvider,
+  WEB_SUPPORTED_EXTENSIONS,
+  classifyWebFileFormat,
+} from "../../src/web/duckdbWasmProvider";
+import { WebSessionController } from "../../src/web/webSession";
+import { REPO_ROOT } from "./harness";
 
 const require = createRequire(import.meta.url);
 
-let webMods;
+const webMods = {
+  renderViewerDocumentHtml,
+  getNonce,
+  formatBlob,
+  quoteTableRef,
+  safeJsonStringify,
+  sanitizeValue,
+  formatPageAsCsv,
+  formatPageAsJson,
+  clampCopyRange,
+  DuckDBWasmProvider,
+  WEB_SUPPORTED_EXTENSIONS,
+  classifyWebFileFormat,
+  WebSessionController,
+};
 let webviewBundleCode;
-
-async function bundleCjs(entryCode) {
-  const result = await esbuild.build({
-    stdin: {
-      contents: entryCode,
-      resolveDir: REPO_ROOT,
-      loader: "ts",
-    },
-    bundle: true,
-    write: false,
-    platform: "node",
-    format: "cjs",
-    target: "node20",
-    external: ["vscode"],
-    alias: {
-      "@duckdb/duckdb-wasm/browser-blocking": join(
-        REPO_ROOT,
-        "node_modules/@duckdb/duckdb-wasm/dist/duckdb-node-blocking.cjs"
-      ),
-    },
-  });
-  const mod = { exports: {} };
-  const fn = new Function("require", "module", "exports", result.outputFiles[0].text);
-  fn(() => ({}), mod, mod.exports);
-  return mod.exports;
-}
 
 function createMockWebProvider(opts = {}) {
   const rows = opts.rows ?? [
@@ -169,19 +175,7 @@ async function waitFor(predicate, timeoutMs = 4000, label = "condition") {
 }
 
 describe("web extension foundation", () => {
-  before(async () => {
-    webMods = await bundleCjs(`
-      export { renderViewerDocumentHtml, getNonce } from "./src/viewerMarkup";
-      export { formatBlob, quoteTableRef, safeJsonStringify, sanitizeValue } from "./src/duckdbFormatSpecs";
-      export { formatPageAsCsv, formatPageAsJson, clampCopyRange } from "./src/shared/exportFormat";
-      export {
-        DuckDBWasmProvider,
-        WEB_SUPPORTED_EXTENSIONS,
-        classifyWebFileFormat,
-      } from "./src/web/duckdbWasmProvider";
-      export { WebSessionController } from "./src/web/webSession";
-    `);
-
+  beforeAll(async () => {
     const built = await esbuild.build({
       entryPoints: [join(REPO_ROOT, "src/webview/main.ts")],
       bundle: true,

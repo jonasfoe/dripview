@@ -1,19 +1,91 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { createRequire } from "node:module";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import esbuild from "esbuild";
+import {
+  AI_PRIVACY_NOTICE_KEY,
+  ensureAiNoticeAcknowledged,
+} from "../../src/aiNotice";
+import { validateReadOnlySql } from "../../src/aiSqlGuard";
+import {
+  execAttachSource,
+  execDiscoverSources,
+  execGetActiveContext,
+  execRunQuery,
+} from "../../src/aiTools";
+import * as resolver from "../../src/connectionResolver";
+import { receiveConnectionParams } from "../../src/credentialInbox";
+import {
+  DripViewEditorProvider,
+  resolveCustomEditorViewType,
+} from "../../src/customEditorProvider";
+import { RemoteDbAdapter } from "../../src/duckdbAdapters";
+import * as duckdbDiff from "../../src/duckdbDiff";
+import * as extensions from "../../src/duckdbExtensions";
+import * as formats from "../../src/duckdbFormats";
+import * as provider from "../../src/duckdbProvider";
+import * as gitSupport from "../../src/gitSupport";
+import * as remote from "../../src/remoteDbProvider";
+import * as resultState from "../../src/resultState";
+import * as sessionExport from "../../src/sessionExport";
+import * as registry from "../../src/sessionRegistry";
+import {
+  SessionRegistry,
+  sessionRegistry,
+} from "../../src/sessionRegistry";
+import * as cellInspect from "../../src/shared/cellInspect";
+import * as types from "../../src/shared/types";
+import {
+  DripViewSession,
+  computeTableColumnSparklines,
+  computeTableColumnSummary,
+  getViewerHtml,
+} from "../../src/viewerSession";
+import * as webviewState from "../../src/webview/state";
+import { DripViewPanel } from "../../src/webviewPanel";
+import {
+  ChatRequestTurn,
+  ChatResponseMarkdownPart,
+  ChatResponseTurn,
+  ConfigurationTarget,
+  Disposable,
+  EventEmitter,
+  LanguageModelChatMessage,
+  LanguageModelChatMessageRole,
+  LanguageModelTextPart,
+  LanguageModelToolCallPart,
+  LanguageModelToolResult,
+  LanguageModelToolResultPart,
+  MockChatRequestTurn,
+  MockChatResponseMarkdownPart,
+  MockChatResponseTurn,
+  MockLanguageModelChatMessage,
+  MockLanguageModelTextPart,
+  MockLanguageModelToolCallPart,
+  MockLanguageModelToolResultPart,
+  QuickPickItemKind,
+  ThemeIcon,
+  ViewColumn,
+  setActiveMockVscode,
+} from "./vscodeMock";
 
-const require = createRequire(import.meta.url);
-const Module = require("node:module");
+export {
+  MockLanguageModelTextPart,
+  MockLanguageModelToolCallPart,
+  MockLanguageModelToolResultPart,
+  MockLanguageModelChatMessage,
+  MockChatResponseMarkdownPart,
+  MockChatRequestTurn,
+  MockChatResponseTurn,
+};
+
 export const REPO_ROOT = resolve(
   dirname(fileURLToPath(import.meta.url)),
   "..",
   ".."
 );
 
-function crc32(buf) {
+function crc32(buf: Buffer): number {
   let crc = 0xffffffff;
   for (let i = 0; i < buf.length; i++) {
     crc ^= buf[i];
@@ -24,9 +96,12 @@ function crc32(buf) {
   return (crc ^ 0xffffffff) >>> 0;
 }
 
-export function writeStoredZip(outPath, files) {
-  const localParts = [];
-  const centralParts = [];
+export function writeStoredZip(
+  outPath: string,
+  files: Array<[string, string | Buffer]>
+): void {
+  const localParts: Buffer[] = [];
+  const centralParts: Buffer[] = [];
   let offset = 0;
 
   for (const [name, content] of files) {
@@ -89,12 +164,15 @@ export function writeStoredZip(outPath, files) {
   writeFileSync(outPath, Buffer.concat([...localParts, centralBuf, eocd]));
 }
 
-export function writeMinimalXlsx(outPath, opts = {}) {
+export function writeMinimalXlsx(
+  outPath: string,
+  opts: { withDimensions?: boolean; sheetNames?: [string, string] } = {}
+): void {
   const sheet1Dim = opts.withDimensions ? '<dimension ref="A1:B2"/>' : "";
   const sheet2Dim = opts.withDimensions ? '<dimension ref="A1:A2"/>' : "";
   const sheet1Name = opts.sheetNames?.[0] ?? "Users";
   const sheet2Name = opts.sheetNames?.[1] ?? "Orders";
-  const files = [
+  const files: Array<[string, string]> = [
     [
       "[Content_Types].xml",
       '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>',
@@ -124,12 +202,12 @@ export function writeMinimalXlsx(outPath, opts = {}) {
   writeStoredZip(outPath, files);
 }
 
-export function writeDimensionedXlsx(outPath) {
-  const buildSheet = (headers, rows) => {
-    const colLetter = (idx) => String.fromCharCode(65 + idx);
+export function writeDimensionedXlsx(outPath: string): void {
+  const buildSheet = (headers: string[], rows: Array<Array<string | number>>) => {
+    const colLetter = (idx: number) => String.fromCharCode(65 + idx);
     const totalRows = rows.length + 1;
     const dimRef = `A1:${colLetter(headers.length - 1)}${totalRows}`;
-    const makeCell = (ref, val) =>
+    const makeCell = (ref: string, val: string | number) =>
       typeof val === "number"
         ? `<c r="${ref}"><v>${val}</v></c>`
         : `<c r="${ref}" t="inlineStr"><is><t>${val}</t></is></c>`;
@@ -151,10 +229,10 @@ export function writeDimensionedXlsx(outPath) {
     );
   };
 
-  const files = [
+  const files: Array<[string, string]> = [
     [
       "[Content_Types].xml",
-      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-officedocument.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/worksheets/sheet3.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>',
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/worksheets/sheet3.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>',
     ],
     [
       "_rels/.rels",
@@ -200,64 +278,7 @@ export function writeDimensionedXlsx(outPath) {
   writeStoredZip(outPath, files);
 }
 
-export class MockLanguageModelTextPart {
-  constructor(value) {
-    this.value = value;
-  }
-}
-
-export class MockLanguageModelToolCallPart {
-  constructor(callId, name, input) {
-    this.callId = callId;
-    this.name = name;
-    this.input = input;
-  }
-}
-
-export class MockLanguageModelToolResultPart {
-  constructor(callId, content) {
-    this.callId = callId;
-    this.content = content;
-  }
-}
-
-export class MockLanguageModelChatMessage {
-  constructor(role, content) {
-    this.role = role;
-    this.content =
-      typeof content === "string"
-        ? [new MockLanguageModelTextPart(content)]
-        : content;
-  }
-  static User(content) {
-    return new MockLanguageModelChatMessage("user", content);
-  }
-  static Assistant(content) {
-    return new MockLanguageModelChatMessage("assistant", content);
-  }
-}
-
-export class MockChatResponseMarkdownPart {
-  constructor(value) {
-    this.value = typeof value === "string" ? { value } : value;
-  }
-}
-
-export class MockChatRequestTurn {
-  constructor(prompt, command) {
-    this.prompt = prompt;
-    this.command = command;
-  }
-}
-
-export class MockChatResponseTurn {
-  constructor(responseParts, result = {}) {
-    this.response = responseParts;
-    this.result = result;
-  }
-}
-
-export function createDefaultMockState() {
+export function createDefaultMockState(): Record<string, any> {
   return {
     remoteEngine: "auto",
     maxQueryRows: undefined,
@@ -292,7 +313,7 @@ export function createDefaultMockState() {
   };
 }
 
-export function createMockVscode(state = createDefaultMockState()) {
+export function createMockVscode(state: Record<string, any> = createDefaultMockState()) {
   const mockParams = {
     id: "conn-1",
     name: "Mock MySQL",
@@ -332,8 +353,8 @@ export function createMockVscode(state = createDefaultMockState()) {
       ];
     },
     async deliverCredentials(
-      uri,
-      requestId,
+      uri: string,
+      requestId: string,
       recipientExtensionId = "dripgrep.dripview"
     ) {
       state.deliverCredentialsCallCount++;
@@ -382,7 +403,15 @@ export function createMockVscode(state = createDefaultMockState()) {
         ],
       };
     },
-    async getTableData(_uri, table, page, _pageSize, _sortCol, _sortDir, where) {
+    async getTableData(
+      _uri: string,
+      table: string,
+      page: number,
+      _pageSize?: number,
+      _sortCol?: string,
+      _sortDir?: string,
+      where?: { column: string; value: string }
+    ) {
       state.remoteGetTableDataCount++;
       if (state.largeRemoteMode) {
         return {
@@ -422,7 +451,7 @@ export function createMockVscode(state = createDefaultMockState()) {
         timeMs: 1,
       };
     },
-    async describeTable(_uri, table) {
+    async describeTable(_uri: string, table: string) {
       return {
         columns: [
           { name: "Field", type: "VARCHAR" },
@@ -436,7 +465,7 @@ export function createMockVscode(state = createDefaultMockState()) {
         timeMs: 1,
       };
     },
-    async countTableRows(_uri, _table) {
+    async countTableRows(_uri: string, _table: string) {
       state.remoteCountCalls++;
       return 4_987_654;
     },
@@ -451,23 +480,30 @@ export function createMockVscode(state = createDefaultMockState()) {
   };
 
   const mockVscode = {
-    LanguageModelTextPart: MockLanguageModelTextPart,
-    LanguageModelToolCallPart: MockLanguageModelToolCallPart,
-    LanguageModelToolResultPart: MockLanguageModelToolResultPart,
-    LanguageModelChatMessage: MockLanguageModelChatMessage,
-    LanguageModelChatMessageRole: { User: "user", Assistant: "assistant" },
-    ChatResponseMarkdownPart: MockChatResponseMarkdownPart,
-    ChatRequestTurn: MockChatRequestTurn,
-    ChatResponseTurn: MockChatResponseTurn,
+    LanguageModelTextPart,
+    LanguageModelToolCallPart,
+    LanguageModelToolResultPart,
+    LanguageModelToolResult,
+    LanguageModelChatMessage,
+    LanguageModelChatMessageRole,
+    ChatResponseMarkdownPart,
+    ChatRequestTurn,
+    ChatResponseTurn,
+    Disposable,
+    EventEmitter,
+    ThemeIcon,
+    ViewColumn,
+    ConfigurationTarget,
+    QuickPickItemKind,
     Uri: {
-      file(fsPath) {
+      file(fsPath: string) {
         return {
           scheme: "file",
           fsPath,
           toString: () => `file://${fsPath}`,
         };
       },
-      joinPath(base, ...segments) {
+      joinPath(base: { scheme: string; fsPath: string }, ...segments: string[]) {
         const joined = join(base.fsPath, ...segments);
         return {
           scheme: base.scheme,
@@ -475,7 +511,7 @@ export function createMockVscode(state = createDefaultMockState()) {
           toString: () => `${base.scheme}://${joined}`,
         };
       },
-      parse(raw) {
+      parse(raw: string) {
         const qIdx = raw.indexOf("?");
         const rawNoQuery = qIdx === -1 ? raw : raw.slice(0, qIdx);
         const query = qIdx === -1 ? "" : raw.slice(qIdx + 1);
@@ -496,7 +532,11 @@ export function createMockVscode(state = createDefaultMockState()) {
       },
     },
     window: {
-      async showInformationMessage(_message, optionsOrAction, ...actions) {
+      async showInformationMessage(
+        _message: string,
+        optionsOrAction?: unknown,
+        ...actions: string[]
+      ) {
         state.noticePromptCount++;
         if (state.noticeGate) {
           await state.noticeGate;
@@ -509,7 +549,11 @@ export function createMockVscode(state = createDefaultMockState()) {
           ? state.noticeDecision
           : undefined;
       },
-      async showWarningMessage(_message, optionsOrAction, ...actions) {
+      async showWarningMessage(
+        _message: string,
+        optionsOrAction?: unknown,
+        ...actions: string[]
+      ) {
         state.warningPromptCount = (state.warningPromptCount ?? 0) + 1;
         const allActions =
           typeof optionsOrAction === "string"
@@ -523,7 +567,7 @@ export function createMockVscode(state = createDefaultMockState()) {
       async showSaveDialog() {
         return state.saveDialogUri;
       },
-      async showQuickPick(items, options) {
+      async showQuickPick(items: any[], options?: unknown) {
         if (state.quickPickHandler) {
           return state.quickPickHandler(items, options);
         }
@@ -535,7 +579,7 @@ export function createMockVscode(state = createDefaultMockState()) {
     },
     env: {
       clipboard: {
-        async writeText(text) {
+        async writeText(text: string) {
           state.lastClipboardText = text;
         },
       },
@@ -544,12 +588,12 @@ export function createMockVscode(state = createDefaultMockState()) {
       async getCommands() {
         return ["workbench.action.chat.open"];
       },
-      async executeCommand(command, ...args) {
+      async executeCommand(command: string, ...args: unknown[]) {
         state.lastExecutedCommand = { command, args };
       },
     },
     chat: {
-      createChatParticipant(_id, handler) {
+      createChatParticipant(_id: string, handler: unknown) {
         state.registeredChatHandler = handler;
         return { dispose() {} };
       },
@@ -565,10 +609,10 @@ export function createMockVscode(state = createDefaultMockState()) {
           inputSchema: { type: "object", properties: {} },
         },
       ],
-      async invokeTool(name, options, token) {
+      async invokeTool(name: string, options: unknown, token: unknown) {
         return state.lmInvokeTool(name, options, token);
       },
-      async selectChatModels(selector) {
+      async selectChatModels(selector: unknown) {
         return state.selectChatModels(selector);
       },
     },
@@ -585,7 +629,7 @@ export function createMockVscode(state = createDefaultMockState()) {
           },
         },
       ],
-      getExtension(id) {
+      getExtension(id: string) {
         if (id === "dripgrep.dripdb") {
           return { isActive: true, exports: mockApi };
         }
@@ -603,7 +647,7 @@ export function createMockVscode(state = createDefaultMockState()) {
         return state.workspaceFiles;
       },
       fs: {
-        async readFile(uri) {
+        async readFile(uri: { toString(): string }) {
           const key = uri.toString();
           const val = state.virtualFiles.get(key);
           if (!val) {
@@ -611,13 +655,13 @@ export function createMockVscode(state = createDefaultMockState()) {
           }
           return val instanceof Uint8Array ? val : Buffer.from(val);
         },
-        async writeFile(uri, data) {
+        async writeFile(uri: { fsPath: string }, data: Uint8Array) {
           writeFileSync(uri.fsPath, data);
         },
       },
       getConfiguration() {
         return {
-          get(key, fallback) {
+          get(key: string, fallback: unknown) {
             if (key === "remoteEngine") return state.remoteEngine ?? fallback;
             if (key === "maxQueryRows") return state.maxQueryRows ?? fallback;
             if (key === "semanticTypeColoring") {
@@ -642,7 +686,7 @@ export function createMockVscode(state = createDefaultMockState()) {
           },
         };
       },
-      onDidChangeConfiguration(listener) {
+      onDidChangeConfiguration(listener: (evt: unknown) => void) {
         state.configListeners.push(listener);
         return {
           dispose() {
@@ -656,7 +700,7 @@ export function createMockVscode(state = createDefaultMockState()) {
 
   state.fireConfigurationChange = (section = "dripview") => {
     const evt = {
-      affectsConfiguration(target) {
+      affectsConfiguration(target: string) {
         return target === section || target.startsWith(`${section}.`);
       },
     };
@@ -668,16 +712,19 @@ export function createMockVscode(state = createDefaultMockState()) {
   return { mockVscode, mockApi, mockParams, mockSummary };
 }
 
-export function createMockContext(mockVscode, initialGlobalState = []) {
-  const globalMap = new Map(initialGlobalState);
+export function createMockContext(
+  mockVscode: ReturnType<typeof createMockVscode>["mockVscode"],
+  initialGlobalState: Array<[string, unknown]> = []
+) {
+  const globalMap = new Map<string, unknown>(initialGlobalState);
   return {
     globalMap,
     extensionUri: mockVscode.Uri.file(REPO_ROOT),
     globalState: {
-      get(key, defaultVal) {
+      get(key: string, defaultVal?: unknown) {
         return globalMap.has(key) ? globalMap.get(key) : defaultVal;
       },
-      async update(key, val) {
+      async update(key: string, val: unknown) {
         globalMap.set(key, val);
       },
     },
@@ -685,19 +732,19 @@ export function createMockContext(mockVscode, initialGlobalState = []) {
 }
 
 export function createMockWebview() {
-  const postedMessages = [];
-  let handler = null;
+  const postedMessages: any[] = [];
+  let handler: ((msg: any) => unknown) | null = null;
   const webview = {
     html: "",
     cspSource: "vscode-webview://smoke",
-    asWebviewUri(uri) {
+    asWebviewUri(uri: unknown) {
       return uri;
     },
-    async postMessage(msg) {
+    async postMessage(msg: any) {
       postedMessages.push(msg);
       return true;
     },
-    onDidReceiveMessage(cb) {
+    onDidReceiveMessage(cb: (msg: any) => unknown) {
       handler = cb;
       return { dispose() {} };
     },
@@ -705,7 +752,7 @@ export function createMockWebview() {
   return {
     webview,
     postedMessages,
-    dispatch(msg) {
+    dispatch(msg: any) {
       if (!handler) {
         throw new Error("Webview message handler not registered yet");
       }
@@ -719,14 +766,26 @@ export const DEFAULT_LIFECYCLE_MODES = [
   "ready-before-init",
   "concurrent-immediate",
   "concurrent-delayed-ready",
-];
+] as const;
 
-export async function runSessionLifecyclePermutations({
+export async function runSessionLifecyclePermutations<
+  T extends {
+    session: { initialize: (t: any) => Promise<unknown>; dispose: () => void };
+    initialTarget: any;
+    dispatch: (msg: any) => unknown;
+    extraDispose?: () => unknown;
+  },
+>({
   modes = DEFAULT_LIFECYCLE_MODES,
   readyDelayMs = 2,
   createSession,
   verify,
-}) {
+}: {
+  modes?: readonly string[];
+  readyDelayMs?: number;
+  createSession: (mode: string) => Promise<T> | T;
+  verify: (arg: T & { mode: string }) => Promise<void> | void;
+}): Promise<void> {
   for (const mode of modes) {
     const created = await createSession(mode);
     try {
@@ -759,237 +818,69 @@ export async function runSessionLifecyclePermutations({
 
 export async function loadTestEnv() {
   const workDir = mkdtempSync(join(tmpdir(), "dripview-test-"));
-  const uniqueId = `.test-bundles-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
-  const bundleDir = join(REPO_ROOT, "dist", uniqueId);
-  mkdirSync(bundleDir, { recursive: true });
 
   let cleaned = false;
   const cleanup = () => {
     if (cleaned) return;
     cleaned = true;
     rmSync(workDir, { recursive: true, force: true });
-    rmSync(bundleDir, { recursive: true, force: true });
   };
   process.once("exit", cleanup);
 
   const mockState = createDefaultMockState();
   const { mockVscode, mockApi, mockParams, mockSummary } =
     createMockVscode(mockState);
+  setActiveMockVscode(mockVscode);
 
-  const paths = {
-    provider: join(bundleDir, "provider.cjs"),
-    extensions: join(bundleDir, "extensions.cjs"),
-    formats: join(bundleDir, "formats.cjs"),
-    types: join(bundleDir, "types.cjs"),
-    cellInspect: join(bundleDir, "cell-inspect.cjs"),
-    registry: join(bundleDir, "registry.cjs"),
-    remote: join(bundleDir, "remote.cjs"),
-    resolver: join(bundleDir, "resolver.cjs"),
-    resultState: join(bundleDir, "result-state.cjs"),
-    webviewState: join(bundleDir, "webview-state.cjs"),
-    sessionExport: join(bundleDir, "session-export.cjs"),
-    gitSupport: join(bundleDir, "git-support.cjs"),
-    duckdbDiff: join(bundleDir, "duckdb-diff.cjs"),
-    ai: join(bundleDir, "ai.cjs"),
+  mockState.dripViewExports = {
+    receiveConnectionParams: (requestId: string, params: unknown) =>
+      Boolean(receiveConnectionParams(requestId, params as any)),
   };
 
-  try {
-    await Promise.all([
-      esbuild.build({
-        entryPoints: [join(REPO_ROOT, "src", "duckdbProvider.ts")],
-        bundle: true,
-        outfile: paths.provider,
-        platform: "node",
-        format: "cjs",
-        target: "node20",
-        external: ["@duckdb/node-bindings"],
-      }),
-      esbuild.build({
-        entryPoints: [join(REPO_ROOT, "src", "duckdbExtensions.ts")],
-        bundle: true,
-        outfile: paths.extensions,
-        platform: "node",
-        format: "cjs",
-        target: "node20",
-        external: ["@duckdb/node-bindings"],
-      }),
-      esbuild.build({
-        entryPoints: [join(REPO_ROOT, "src", "duckdbFormats.ts")],
-        bundle: true,
-        outfile: paths.formats,
-        platform: "node",
-        format: "cjs",
-        target: "node20",
-      }),
-      esbuild.build({
-        entryPoints: [join(REPO_ROOT, "src", "shared", "types.ts")],
-        bundle: true,
-        outfile: paths.types,
-        platform: "node",
-        format: "cjs",
-        target: "node20",
-      }),
-      esbuild.build({
-        entryPoints: [join(REPO_ROOT, "src", "shared", "cellInspect.ts")],
-        bundle: true,
-        outfile: paths.cellInspect,
-        platform: "node",
-        format: "cjs",
-        target: "node20",
-      }),
-      esbuild.build({
-        entryPoints: [join(REPO_ROOT, "src", "sessionRegistry.ts")],
-        bundle: true,
-        outfile: paths.registry,
-        platform: "node",
-        format: "cjs",
-        target: "node20",
-      }),
-      esbuild.build({
-        entryPoints: [join(REPO_ROOT, "src", "remoteDbProvider.ts")],
-        bundle: true,
-        outfile: paths.remote,
-        platform: "node",
-        format: "cjs",
-        target: "node20",
-      }),
-      esbuild.build({
-        entryPoints: [join(REPO_ROOT, "src", "connectionResolver.ts")],
-        bundle: true,
-        outfile: paths.resolver,
-        platform: "node",
-        format: "cjs",
-        target: "node20",
-        external: ["vscode", "@duckdb/node-bindings"],
-      }),
-      esbuild.build({
-        entryPoints: [join(REPO_ROOT, "src", "resultState.ts")],
-        bundle: true,
-        outfile: paths.resultState,
-        platform: "node",
-        format: "cjs",
-        target: "node20",
-      }),
-      esbuild.build({
-        entryPoints: [join(REPO_ROOT, "src", "webview", "state.ts")],
-        bundle: true,
-        outfile: paths.webviewState,
-        platform: "node",
-        format: "cjs",
-        target: "node20",
-      }),
-      esbuild.build({
-        entryPoints: [join(REPO_ROOT, "src", "sessionExport.ts")],
-        bundle: true,
-        outfile: paths.sessionExport,
-        platform: "node",
-        format: "cjs",
-        target: "node20",
-        external: ["vscode"],
-      }),
-      esbuild.build({
-        entryPoints: [join(REPO_ROOT, "src", "gitSupport.ts")],
-        bundle: true,
-        outfile: paths.gitSupport,
-        platform: "node",
-        format: "cjs",
-        target: "node20",
-        external: ["vscode"],
-      }),
-      esbuild.build({
-        entryPoints: [join(REPO_ROOT, "src", "duckdbDiff.ts")],
-        bundle: true,
-        outfile: paths.duckdbDiff,
-        platform: "node",
-        format: "cjs",
-        target: "node20",
-      }),
-      esbuild.build({
-        stdin: {
-          contents: `
-            export { validateReadOnlySql } from "./src/aiSqlGuard";
-            export { ensureAiNoticeAcknowledged, AI_PRIVACY_NOTICE_KEY } from "./src/aiNotice";
-            export { DripViewSession, computeTableColumnSummary, computeTableColumnSparklines, getViewerHtml } from "./src/viewerSession";
-            export { DripViewPanel } from "./src/webviewPanel";
-            export {
-              DripViewEditorProvider,
-              resolveCustomEditorViewType,
-            } from "./src/customEditorProvider";
-            export { sessionRegistry, SessionRegistry } from "./src/sessionRegistry";
-            export {
-              execGetActiveContext,
-              execDiscoverSources,
-              execAttachSource,
-              execRunQuery,
-            } from "./src/aiTools";
-            export { RemoteDbAdapter } from "./src/duckdbAdapters";
-            export { receiveConnectionParams } from "./src/credentialInbox";
-          `,
-          resolveDir: REPO_ROOT,
-          loader: "ts",
-        },
-        bundle: true,
-        outfile: paths.ai,
-        platform: "node",
-        format: "cjs",
-        target: "node20",
-        external: ["vscode", "@duckdb/node-bindings"],
-      }),
-    ]);
+  const exports = {
+    ...provider,
+    extensions,
+    formats,
+    ...types,
+    ...cellInspect,
+    ...registry,
+    ...remote,
+    ...resolver,
+    resultState,
+    webviewState,
+    sessionExport,
+    gitSupport,
+    duckdbDiff,
+    ai: {
+      validateReadOnlySql,
+      ensureAiNoticeAcknowledged,
+      AI_PRIVACY_NOTICE_KEY,
+      DripViewSession,
+      computeTableColumnSummary,
+      computeTableColumnSparklines,
+      getViewerHtml,
+      DripViewPanel,
+      DripViewEditorProvider,
+      resolveCustomEditorViewType,
+      sessionRegistry,
+      SessionRegistry,
+      execGetActiveContext,
+      execDiscoverSources,
+      execAttachSource,
+      execRunQuery,
+      RemoteDbAdapter,
+      receiveConnectionParams,
+    },
+  };
 
-    const origLoad = Module._load;
-    Module._load = function (request, parent, isMain) {
-      if (request === "vscode") return mockVscode;
-      return origLoad.call(this, request, parent, isMain);
-    };
-    let resolverExports;
-    let sessionExportExports;
-    let gitSupportExports;
-    let aiExports;
-    try {
-      resolverExports = require(paths.resolver);
-      sessionExportExports = require(paths.sessionExport);
-      gitSupportExports = require(paths.gitSupport);
-      aiExports = require(paths.ai);
-    } finally {
-      Module._load = origLoad;
-    }
-
-    mockState.dripViewExports = {
-      receiveConnectionParams: (requestId, params) =>
-        Boolean(resolverExports.receiveConnectionParams(requestId, params)) ||
-        Boolean(aiExports.receiveConnectionParams?.(requestId, params)),
-    };
-
-    const exports = {
-      ...require(paths.provider),
-      extensions: require(paths.extensions),
-      formats: require(paths.formats),
-      ...require(paths.types),
-      ...require(paths.cellInspect),
-      ...require(paths.registry),
-      ...require(paths.remote),
-      ...resolverExports,
-      resultState: require(paths.resultState),
-      webviewState: require(paths.webviewState),
-      sessionExport: sessionExportExports,
-      gitSupport: gitSupportExports,
-      duckdbDiff: require(paths.duckdbDiff),
-      ai: aiExports,
-    };
-
-    return {
-      workDir,
-      mockState,
-      mockVscode,
-      mockApi,
-      mockParams,
-      mockSummary,
-      exports,
-      dispose: cleanup,
-    };
-  } catch (err) {
-    cleanup();
-    throw err;
-  }
+  return {
+    workDir,
+    mockState,
+    mockVscode,
+    mockApi,
+    mockParams,
+    mockSummary,
+    exports,
+    dispose: cleanup,
+  };
 }

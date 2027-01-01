@@ -1,22 +1,22 @@
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { after, before, describe, it } from "node:test";
+import { afterAll, beforeAll, describe, it } from "vitest";
 import { fileURLToPath } from "node:url";
 import {
   createMockContext,
   loadTestEnv,
   writeMinimalXlsx,
   writeStoredZip,
-} from "./harness.mjs";
+} from "./harness";
 
 let env;
 
-before(async () => {
+beforeAll(async () => {
   env = await loadTestEnv();
 });
 
-after(() => {
+afterAll(() => {
   env?.dispose();
 });
 

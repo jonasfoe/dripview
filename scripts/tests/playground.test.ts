@@ -3,49 +3,30 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { after, before, describe, it } from "node:test";
-import esbuild from "esbuild";
+import { afterAll, beforeAll, describe, it } from "vitest";
 import { Window } from "happy-dom";
+import { applyEarlyEmbedState } from "../../src/playground/embedInit";
+import { initPlayground } from "../../src/playground/main";
+import { DuckDBWasmProvider } from "../../src/web/duckdbWasmProvider";
+import { WebSessionController } from "../../src/web/webSession";
 import { generatePlaygroundSamples } from "../generate-playground-samples.mjs";
-import { REPO_ROOT } from "./harness.mjs";
+import { REPO_ROOT } from "./harness";
 
 const require = createRequire(import.meta.url);
 const PLAYGROUND_DIST = join(REPO_ROOT, "dist", "playground");
-
-async function bundleNodeCjs(entryCode) {
-  const result = await esbuild.build({
-    stdin: {
-      contents: entryCode,
-      resolveDir: REPO_ROOT,
-      loader: "ts",
-    },
-    bundle: true,
-    write: false,
-    platform: "node",
-    format: "cjs",
-    target: "node20",
-    alias: {
-      "@duckdb/duckdb-wasm/browser-blocking": join(
-        REPO_ROOT,
-        "node_modules/@duckdb/duckdb-wasm/dist/duckdb-node-blocking.cjs"
-      ),
-    },
-  });
-  const mod = { exports: {} };
-  const fn = new Function("require", "module", "exports", result.outputFiles[0].text);
-  fn(require, mod, mod.exports);
-  return mod.exports;
-}
+const webMods = { DuckDBWasmProvider, WebSessionController };
+const mainMod = { initPlayground };
+const embedMod = { applyEarlyEmbedState };
 
 describe("DripView Web Playground build & isolation", () => {
-  it("emits complete static site bundle and keeps .vscodeignore clean", (t) => {
+  it("emits complete static site bundle and keeps .vscodeignore clean", (ctx) => {
     if (!existsSync(join(PLAYGROUND_DIST, "index.html"))) {
       if (process.env.DRIPVIEW_REQUIRE_PLAYGROUND_DIST === "1") {
         assert.fail(
           "dist/playground/index.html is missing while DRIPVIEW_REQUIRE_PLAYGROUND_DIST=1 (run npm run build:playground:prod)"
         );
       }
-      t.skip("dist/playground not built yet (run npm run build:playground)");
+      ctx.skip("dist/playground not built yet (run npm run build:playground)");
       return;
     }
 
@@ -122,16 +103,10 @@ describe("DripView Web Playground build & isolation", () => {
 describe("DripView Web Playground samples in DuckDB-Wasm", () => {
   let tempDir;
   let sharedDb;
-  let webMods;
 
-  before(async () => {
+  beforeAll(async () => {
     tempDir = mkdtempSync(join(tmpdir(), "dripview-pg-samples-"));
     await generatePlaygroundSamples(tempDir);
-
-    webMods = await bundleNodeCjs(`
-      export { DuckDBWasmProvider } from "./src/web/duckdbWasmProvider";
-      export { WebSessionController } from "./src/web/webSession";
-    `);
 
     const duckdb = require("@duckdb/duckdb-wasm/dist/duckdb-node-blocking.cjs");
     const distDir = join(REPO_ROOT, "node_modules/@duckdb/duckdb-wasm/dist");
@@ -154,7 +129,7 @@ describe("DripView Web Playground samples in DuckDB-Wasm", () => {
     sharedDb.open({});
   });
 
-  after(() => {
+  afterAll(() => {
     if (tempDir) {
       rmSync(tempDir, { recursive: true, force: true });
     }
@@ -338,9 +313,6 @@ describe("DripView Web Playground samples in DuckDB-Wasm", () => {
 
 describe("DripView Web Playground DOM & bridge", () => {
   it("installs bridge, switches samples, toggles theme, and shows notifications", async () => {
-    const mainMod = await bundleNodeCjs(`
-      export { initPlayground } from "./src/playground/main";
-    `);
 
     const win = new Window({
       url: "https://jonasfoe.github.io/dripview/?sample=warehouse",
@@ -464,9 +436,6 @@ describe("DripView Web Playground DOM & bridge", () => {
   });
 
   it("boots directly into a remote dataset when ?url= is provided", async () => {
-    const mainMod = await bundleNodeCjs(`
-      export { initPlayground } from "./src/playground/main";
-    `);
 
     const remoteUri = "hf://datasets/nyu-mll/glue/sst2/validation-00000-of-00001.parquet";
     const win = new Window({
@@ -537,9 +506,6 @@ describe("DripView Web Playground DOM & bridge", () => {
   });
 
   it("opens shared modal in attach mode on requestAttachFile and posts attachRemoteUrl", async () => {
-    const mainMod = await bundleNodeCjs(`
-      export { initPlayground } from "./src/playground/main";
-    `);
 
     const win = new Window({ url: "https://jonasfoe.github.io/dripview/" });
     win.document.write(`<!DOCTYPE html><html><head><title>DripView</title></head><body>
@@ -632,9 +598,6 @@ describe("DripView Web Playground DOM & bridge", () => {
 
 describe("DripView Web Playground embed modes & postMessage v1 bridge", () => {
   it("applyEarlyEmbedState configures classes, idle state, and theme without touching localStorage", async () => {
-    const embedMod = await bundleNodeCjs(`
-      export { applyEarlyEmbedState } from "./src/playground/embedInit";
-    `);
 
     const cases = [
       {
@@ -769,9 +732,6 @@ describe("DripView Web Playground embed modes & postMessage v1 bridge", () => {
   }
 
   it("boots idle in ?embed=table&theme=light, skips storage/history, validates source, and coalesces queued files", async () => {
-    const mainMod = await bundleNodeCjs(`
-      export { initPlayground } from "./src/playground/main";
-    `);
 
     const h = setupEmbedHarness(
       "https://jonasfoe.github.io/dripview/?embed=table&theme=light"
@@ -925,9 +885,6 @@ describe("DripView Web Playground embed modes & postMessage v1 bridge", () => {
   });
 
   it("reparents sidebar expand button and disables drag-and-drop in ?embed=browser, keeps drag-and-drop in ?embed=full", async () => {
-    const mainMod = await bundleNodeCjs(`
-      export { initPlayground } from "./src/playground/main";
-    `);
 
     const browserH = setupEmbedHarness(
       "https://jonasfoe.github.io/dripview/?embed=browser"

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { after, before, describe, it } from "node:test";
+import { afterAll, beforeAll, describe, it } from "vitest";
 import { fileURLToPath } from "node:url";
 import { DuckDBInstance } from "@duckdb/node-api";
 import {
@@ -9,15 +9,15 @@ import {
   createMockWebview,
   loadTestEnv,
   writeMinimalXlsx,
-} from "./harness.mjs";
+} from "./harness";
 
 let env;
 
-before(async () => {
+beforeAll(async () => {
   env = await loadTestEnv();
 });
 
-after(() => {
+afterAll(() => {
   env?.dispose();
 });
 
@@ -116,7 +116,7 @@ describe("DripView RemoteDB & AI integration", () => {
     autoProvider.dispose();
   });
 
-  it("runs AI tools workflow end-to-end and opens /dripview skill in Chat", async (t) => {
+  it("runs AI tools workflow end-to-end and opens /dripview skill in Chat", async (ctx) => {
     const {
       DripViewSession,
       sessionRegistry: aiSessionRegistry,

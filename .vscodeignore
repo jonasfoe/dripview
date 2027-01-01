@@ -17,6 +17,8 @@ tsconfig.json
 tsconfig.webview.json
 tsconfig.web.json
 tsconfig.playground.json
+vitest.config.mts
+coverage/**
 dist/playground/**
 src/playground/**
 esbuild.config.js

@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
-import { after, before, describe, it } from "node:test";
+import { afterAll, beforeAll, describe, it } from "vitest";
 import { DuckDBInstance } from "@duckdb/node-api";
-import { REPO_ROOT, loadTestEnv } from "./harness.mjs";
+import { REPO_ROOT, loadTestEnv } from "./harness";
 
 const selectedDialect = (process.env.DRIPVIEW_TEST_DIALECT || "all").toLowerCase();
 if (!["all", "mysql", "mariadb", "postgres"].includes(selectedDialect)) {
@@ -11,7 +11,7 @@ if (!["all", "mysql", "mariadb", "postgres"].includes(selectedDialect)) {
   );
 }
 
-const shouldRun = (dialect) => selectedDialect === "all" || selectedDialect === dialect;
+const shouldRun = (dialect: string) => selectedDialect === "all" || selectedDialect === dialect;
 
 function escapeSqlLiteral(val) {
   return String(val).replace(/'/g, "''");
@@ -238,11 +238,11 @@ async function seedFixtures(seed, dialect) {
 
 let env;
 
-before(async () => {
+beforeAll(async () => {
   env = await loadTestEnv();
 });
 
-after(() => {
+afterAll(() => {
   env?.dispose();
 });
 
@@ -257,12 +257,12 @@ for (const [kind, label] of [
     const cfg = resolveDbConfig(kind);
     let seed;
 
-    before(async () => {
+    beforeAll(async () => {
       seed = await openSeedConnection(env, cfg, label);
       await seedFixtures(seed, cfg.dialect);
     });
 
-    after(async () => {
+    afterAll(async () => {
       if (seed) {
         try {
           await cleanupFixtures(seed, cfg.dialect);

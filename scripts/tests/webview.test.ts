@@ -1,14 +1,14 @@
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { after, before, describe, it } from "node:test";
+import { afterAll, beforeAll, describe, it } from "vitest";
 import esbuild from "esbuild";
 import { Window } from "happy-dom";
 import {
   REPO_ROOT,
   createMockContext,
   loadTestEnv,
-} from "./harness.mjs";
+} from "./harness";
 
 let env;
 let webviewBundleCode;
@@ -100,7 +100,7 @@ function mountWebview(opts = {}) {
   };
 }
 
-before(async () => {
+beforeAll(async () => {
   const [testEnv, buildRes] = await Promise.all([
     loadTestEnv(),
     esbuild.build({
@@ -116,7 +116,7 @@ before(async () => {
   webviewBundleCode = buildRes.outputFiles[0].text;
 });
 
-after(() => {
+afterAll(() => {
   env?.dispose();
 });
 

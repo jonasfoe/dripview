@@ -5,18 +5,18 @@ import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Duplex } from "node:stream";
-import { after, before, describe, it } from "node:test";
+import { afterAll, beforeAll, describe, it } from "vitest";
 import tls from "node:tls";
 import { DuckDBInstance } from "@duckdb/node-api";
-import { loadTestEnv } from "./harness.mjs";
+import { loadTestEnv } from "./harness";
 
 let env;
 
-before(async () => {
+beforeAll(async () => {
   env = await loadTestEnv();
 });
 
-after(() => {
+afterAll(() => {
   env?.dispose();
 });
 
@@ -587,9 +587,9 @@ describe("DripView remote DB TLS & certificate-pinning hardening", () => {
     }
   });
 
-  it("enforces PostgreSQL TLS modes against mock TCP/TLS servers without silent downgrade", async (t) => {
+  it("enforces PostgreSQL TLS modes against mock TCP/TLS servers without silent downgrade", async (ctx) => {
     if (!(await hasDuckDBExtension("postgres"))) {
-      t.skip("DuckDB postgres extension not installed locally");
+      ctx.skip("DuckDB postgres extension not installed locally");
       return;
     }
 
@@ -743,9 +743,9 @@ describe("DripView remote DB TLS & certificate-pinning hardening", () => {
     }
   });
 
-  it("enforces MySQL skip-verify and disable TLS modes against mock TCP/TLS servers", async (t) => {
+  it("enforces MySQL skip-verify and disable TLS modes against mock TCP/TLS servers", async (ctx) => {
     if (!(await hasDuckDBExtension("mysql"))) {
-      t.skip("DuckDB mysql extension not installed locally");
+      ctx.skip("DuckDB mysql extension not installed locally");
       return;
     }
 
@@ -856,7 +856,7 @@ describe("DripView remote DB TLS & certificate-pinning hardening", () => {
       } catch (err) {
         const code = err && typeof err === "object" ? err.code : undefined;
         if (code === "EADDRNOTAVAIL" || code === "EACCES") {
-          t.skip(`Cannot bind 127.0.0.2 in this environment (${code})`);
+          ctx.skip(`Cannot bind 127.0.0.2 in this environment (${code})`);
           return;
         }
         throw err;

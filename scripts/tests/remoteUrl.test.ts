@@ -1,38 +1,35 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import http from "node:http";
-import { createRequire } from "node:module";
 import { join } from "node:path";
-import { describe, it } from "node:test";
-import esbuild from "esbuild";
-import { REPO_ROOT } from "./harness.mjs";
+import { describe, it } from "vitest";
+import {
+  registerRawRemoteDatasetUri,
+  resolveRawRemoteDatasetUri,
+} from "../../src/connectionResolver";
+import {
+  RemoteUrlAdapter,
+  ScratchpadAdapter,
+  createDuckDBSourceAdapter,
+} from "../../src/duckdbAdapters";
+import { DuckDBProvider } from "../../src/duckdbProvider";
+import * as remoteDatasetUri from "../../src/remoteDatasetUri";
+import * as scratchpadUri from "../../src/scratchpadUri";
+import { REPO_ROOT } from "./harness";
 
-const require = createRequire(import.meta.url);
+const mod = {
+  ...remoteDatasetUri,
+  ...scratchpadUri,
+  createDuckDBSourceAdapter,
+  RemoteUrlAdapter,
+  ScratchpadAdapter,
+  DuckDBProvider,
+  registerRawRemoteDatasetUri,
+  resolveRawRemoteDatasetUri,
+};
 
-async function loadModules() {
-  const result = await esbuild.build({
-    stdin: {
-      contents: `
-        export * from "./src/remoteDatasetUri";
-        export * from "./src/scratchpadUri";
-        export { createDuckDBSourceAdapter, RemoteUrlAdapter, ScratchpadAdapter } from "./src/duckdbAdapters";
-        export { DuckDBProvider } from "./src/duckdbProvider";
-        export { registerRawRemoteDatasetUri, resolveRawRemoteDatasetUri } from "./src/connectionResolver";
-      `,
-      resolveDir: REPO_ROOT,
-      loader: "ts",
-    },
-    bundle: true,
-    write: false,
-    platform: "node",
-    format: "cjs",
-    target: "node20",
-    external: ["vscode", "@duckdb/node-bindings"],
-  });
-  const mod = { exports: {} };
-  const fn = new Function("require", "module", "exports", result.outputFiles[0].text);
-  fn((id) => (id === "vscode" ? {} : require(id)), mod, mod.exports);
-  return mod.exports;
+function loadModules() {
+  return mod;
 }
 
 describe("remoteDatasetUri parsing and browser URL resolution", () => {
@@ -117,7 +114,7 @@ describe("remoteDatasetUri parsing and browser URL resolution", () => {
     }
   });
 
-  it("routes remote URIs to RemoteUrlAdapter and supports local HTTP range requests when httpfs is available", async (t) => {
+  it("routes remote URIs to RemoteUrlAdapter and supports local HTTP range requests when httpfs is available", async (ctx) => {
     const mod = await loadModules();
     const adapter = mod.createDuckDBSourceAdapter("https://example.com/test.parquet");
     assert.equal(adapter.kind, "remote-url");
@@ -179,7 +176,7 @@ describe("remoteDatasetUri parsing and browser URL resolution", () => {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (msg.includes("httpfs")) {
-        t.skip("DuckDB 'httpfs' extension is not cached offline in this environment");
+        ctx.skip("DuckDB 'httpfs' extension is not cached offline in this environment");
       } else {
         throw err;
       }

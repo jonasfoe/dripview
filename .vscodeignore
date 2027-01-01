@@ -20,6 +20,7 @@ tsconfig.playground.json
 dist/playground/**
 src/playground/**
 esbuild.config.js
+.oxlintrc.json
 assets/**
 **/*.mp4
 *:Zone.Identifier

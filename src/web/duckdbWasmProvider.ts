@@ -376,7 +376,6 @@ export class DuckDBWasmProvider implements IDataProvider {
   private readonly remoteUrl?: string;
   private readonly scratchpad: boolean;
   private readonly fileName: string;
-  private readonly filePath: string;
   private readonly getSharedDb: () => Promise<duckdb.DuckDBBindings>;
   private primaryCatalog: string | null = null;
   private primaryFileKind: WebFileKind | null = null;
@@ -384,7 +383,6 @@ export class DuckDBWasmProvider implements IDataProvider {
 
   constructor(opts: DuckDBWasmInitOptions) {
     this.fileName = opts.fileName;
-    this.filePath = opts.filePath;
     this.currentBytes = opts.bytes;
     this.remoteUrl = opts.remoteUrl;
     this.scratchpad = Boolean(opts.scratchpad);

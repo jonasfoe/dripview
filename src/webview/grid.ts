@@ -31,7 +31,6 @@ import {
   getCategoryColorIndex,
   getCellClass,
   getColWidthKey,
-  getResultId,
   getSortState,
   isCellTruncated,
   isHighlightedCell,

@@ -6,8 +6,6 @@ import {
   type ColumnFilterOp,
   type DatasetStateMsg,
   type QueryResultMsg,
-  type SchemaTable,
-  type SortDir,
   type WebviewIncomingMessage,
 } from "../shared/types";
 import { getHostBridge } from "./bridge";

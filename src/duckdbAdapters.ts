@@ -19,7 +19,6 @@ import {
   buildZipfsMemberUri,
   escapeSqlLiteral,
   findSingleFileFormatSpec,
-  getLogicalExtension,
   isDataFile,
   isSqliteFile,
   isXlsxFile,

@@ -354,8 +354,13 @@ describe("Area 1: AI SQL guard, tools, and privacy notice", () => {
 describe("Area 2: SQL quoting, adversarial names/paths, charts, filters, diff, and XLSX/ZIP", () => {
   test("DEFENSE: DuckDBProvider, filters, summary, sparklines, and diff safely quote adversarial filenames, table names, column names, and filter values", async () => {
     await withTempDir("dv-adv-quote-", async (dir) => {
-      // Adversarial filename with single quote, double quote, semicolon, SQL comment
-      const trickyCsv = join(dir, `o'reilly "test"; -- end.csv`);
+      // Adversarial filename with single quote, double quote (non-Windows), semicolon, SQL comment
+      const trickyCsv = join(
+        dir,
+        process.platform === "win32"
+          ? `o'reilly (test); -- end.csv`
+          : `o'reilly "test"; -- end.csv`
+      );
       const colQuote = `col"quote`;
       const colInject = `a; DROP TABLE data; --`;
       const colCollision = `__dv_status`;

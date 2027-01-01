@@ -531,7 +531,7 @@
     "vscode:prepublish": "node esbuild.config.js --production"
   },
   "dependencies": {
-    "@duckdb/node-api": "2.0.1-r.1"
+    "@duckdb/node-api": "2.0.1-r.2"
   },
   "devDependencies": {
     "@codemirror/autocomplete": "^6.20.4",

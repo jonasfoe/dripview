@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.3] - 2027-01-01
+
 ### Changed
 - **Clarified AI privacy notice:** Updated the one-time DripView AI prompt to note that AI runs read-only SQL queries using your local DuckDB environment and configured database account permissions.
 

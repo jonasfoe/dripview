@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Duplicate column names in sparklines & Column Inspector:** Tracked inline header sparklines and Column Inspector requests by column index so self-joins and queries returning duplicate column names resolve every sparkline and display each column's own summary (with a `col N` indicator and disabled ambiguous sort/filter actions).
+
 ## [0.12.0] - 2027-01-01
 
 ### Added

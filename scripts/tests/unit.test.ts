@@ -3,6 +3,8 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { afterAll, beforeAll, describe, it } from "vitest";
 import { fileURLToPath } from "node:url";
+import { computeColumnSparklinesInMemory } from "../../src/shared/sparklines";
+import { computeColumnSummaryInMemory } from "../../src/shared/summary";
 import {
   createMockContext,
   loadTestEnv,
@@ -3268,5 +3270,57 @@ describe("DripView pure unit tests", () => {
     } finally {
       hiveProvider.dispose();
     }
+  });
+
+  it("computes distinct in-memory sparklines and summaries for duplicate column names by colIdx", () => {
+    const columns = [
+      { name: "EmployeeId", type: "INT" },
+      { name: "Email", type: "VARCHAR" },
+      { name: "EmployeeId", type: "INT" },
+      { name: "Email", type: "VARCHAR" },
+    ];
+    const rows = [
+      [2, "nancy@example", 1, "andrew@example"],
+      [3, "jane@example", 2, "nancy@example"],
+      [4, "margaret@example", 2, "nancy@example"],
+      [5, "steve@example", 2, "nancy@example"],
+      [6, "michael@example", 1, "andrew@example"],
+      [7, "robert@example", 6, "michael@example"],
+      [8, "laura@example", 6, "michael@example"],
+    ];
+
+    const sparklines = computeColumnSparklinesInMemory(rows, columns, {
+      scope: "query",
+      columnIndices: [0, 1, 2, 3],
+    });
+    assert.equal(sparklines.length, 4);
+    assert.deepEqual(
+      sparklines.map((s) => s.colIdx),
+      [0, 1, 2, 3]
+    );
+    assert.equal(sparklines[0].min, "2");
+    assert.equal(sparklines[0].max, "8");
+    assert.equal(sparklines[0].distinctCount, 7);
+    assert.equal(sparklines[2].min, "1");
+    assert.equal(sparklines[2].max, "6");
+    assert.equal(sparklines[2].distinctCount, 3);
+    assert.equal(sparklines[1].distinctCount, 7);
+    assert.equal(sparklines[3].distinctCount, 3);
+
+    const sumFirst = computeColumnSummaryInMemory(rows, columns, "EmployeeId", {
+      scope: "query",
+      colIdx: 0,
+    });
+    const sumSecond = computeColumnSummaryInMemory(rows, columns, "EmployeeId", {
+      scope: "query",
+      colIdx: 2,
+    });
+    assert.ok(sumFirst && sumSecond);
+    assert.equal(sumFirst.min, "2");
+    assert.equal(sumFirst.max, "8");
+    assert.equal(sumFirst.distinctCount, 7);
+    assert.equal(sumSecond.min, "1");
+    assert.equal(sumSecond.max, "6");
+    assert.equal(sumSecond.distinctCount, 3);
   });
 });

@@ -106,6 +106,7 @@ export async function resolveColumnSparklines(opts: {
   totalRowsEstimated?: boolean;
   hasMore?: boolean;
   requestedColumns?: readonly string[];
+  requestedColumnIndices?: readonly number[];
   allowRemoteScan: boolean;
   mode: SparklineScanMode;
   isRemote: boolean;
@@ -124,6 +125,7 @@ export async function resolveColumnSparklines(opts: {
     totalRowsEstimated,
     hasMore,
     requestedColumns,
+    requestedColumnIndices,
     allowRemoteScan,
     mode,
     isRemote,
@@ -133,19 +135,34 @@ export async function resolveColumnSparklines(opts: {
     postBatch,
   } = opts;
 
-  const requestedNames =
-    requestedColumns && requestedColumns.length > 0
-      ? new Set(requestedColumns)
-      : null;
-  const targetColumns = requestedNames
-    ? columns.filter((c) => requestedNames.has(c.name))
-    : columns.slice(0, SPARKLINE_DEFAULT_MAX_COLS);
-  if (targetColumns.length === 0) return;
+  const targetIndices: number[] = [];
+  if (requestedColumnIndices && requestedColumnIndices.length > 0) {
+    const seen = new Set<number>();
+    for (const i of requestedColumnIndices) {
+      if (Number.isInteger(i) && i >= 0 && i < columns.length && !seen.has(i)) {
+        seen.add(i);
+        targetIndices.push(i);
+      }
+    }
+  } else if (requestedColumns && requestedColumns.length > 0) {
+    const requestedNames = new Set(requestedColumns);
+    for (let i = 0; i < columns.length; i++) {
+      if (requestedNames.has(columns[i].name)) {
+        targetIndices.push(i);
+      }
+    }
+  } else {
+    const limit = Math.min(columns.length, SPARKLINE_DEFAULT_MAX_COLS);
+    for (let i = 0; i < limit; i++) {
+      targetIndices.push(i);
+    }
+  }
+  if (targetIndices.length === 0) return;
 
   if (sourceKind === "query") {
     const sparklines = computeColumnSparklinesInMemory(rows, columns, {
       scope: "query",
-      columnNames: targetColumns.map((c) => c.name),
+      columnIndices: targetIndices,
     });
     if (!isStale()) {
       await postBatch(sparklines);
@@ -160,7 +177,7 @@ export async function resolveColumnSparklines(opts: {
     const scope = filters && filters.length > 0 ? "filtered_table" : "table";
     const sparklines = computeColumnSparklinesInMemory(rows, columns, {
       scope,
-      columnNames: targetColumns.map((c) => c.name),
+      columnIndices: targetIndices,
     });
     if (!isStale()) {
       await postBatch(sparklines);
@@ -176,6 +193,14 @@ export async function resolveColumnSparklines(opts: {
     return;
   }
 
+  const targetColumns = targetIndices.map((i) => columns[i]);
+  const nameToIdx = new Map<string, number>();
+  for (const idx of targetIndices) {
+    if (!nameToIdx.has(columns[idx].name)) {
+      nameToIdx.set(columns[idx].name, idx);
+    }
+  }
+
   try {
     await computeTableColumnSparklines({
       provider,
@@ -189,7 +214,11 @@ export async function resolveColumnSparklines(opts: {
       isStale,
       onBatch: async (batch) => {
         if (isStale()) return;
-        await postBatch(batch);
+        const enriched = batch.map((item) => {
+          const idx = nameToIdx.get(item.column);
+          return idx !== undefined ? { ...item, colIdx: idx } : item;
+        });
+        await postBatch(enriched);
       },
     });
   } catch {

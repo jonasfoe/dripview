@@ -54,7 +54,7 @@ export function createGridMenusController(deps: {
     column: string;
     columnType: string;
   }) => void;
-  onInspectColumn: (colName: string, tableName?: string) => void;
+  onInspectColumn: (colName: string, tableName?: string, colIdx?: number) => void;
   onAppendUndoRedoMenu: (menu: HTMLElement) => void;
 }): GridMenusController {
   const {
@@ -92,7 +92,7 @@ export function createGridMenusController(deps: {
 
     if (colIdx !== undefined) {
       ui.addContextMenuItem(menu, "Inspect column", () => {
-        onInspectColumn(colName);
+        onInspectColumn(colName, undefined, colIdx);
       });
       ui.addContextMenuSeparator(menu);
 

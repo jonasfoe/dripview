@@ -1340,9 +1340,17 @@ export class CoreViewerSession {
             return true;
           }
           const resultId = this.activeResult.id;
-          const col = this.activeResult.columns.find(
-            (c) => c.name === msg.column
-          );
+          const colIdx =
+            typeof msg.colIdx === "number" &&
+            Number.isInteger(msg.colIdx) &&
+            msg.colIdx >= 0 &&
+            msg.colIdx < this.activeResult.columns.length &&
+            this.activeResult.columns[msg.colIdx].name === msg.column
+              ? msg.colIdx
+              : this.activeResult.columns.findIndex(
+                  (c) => c.name === msg.column
+                );
+          const col = colIdx >= 0 ? this.activeResult.columns[colIdx] : undefined;
           if (!col) {
             await this.host.postMessage({
               type: "columnSummary",
@@ -1366,6 +1374,7 @@ export class CoreViewerSession {
               {
                 scope: "query",
                 truncated: this.activeResult.truncated,
+                colIdx,
               }
             );
             if (!isStale() && summary) {
@@ -1373,6 +1382,7 @@ export class CoreViewerSession {
                 type: "columnSummary",
                 resultId,
                 column: col.name,
+                colIdx,
                 summary,
               });
             }
@@ -1396,6 +1406,7 @@ export class CoreViewerSession {
               type: "columnSummary",
               resultId,
               column: col.name,
+              colIdx,
               summary,
             });
           } catch (sumErr: unknown) {
@@ -1404,6 +1415,7 @@ export class CoreViewerSession {
               type: "columnSummary",
               resultId,
               column: col.name,
+              colIdx,
               error:
                 sumErr instanceof Error ? sumErr.message : String(sumErr),
             });
@@ -1451,6 +1463,9 @@ export class CoreViewerSession {
               hasMore: this.activeResult.hasMore,
               requestedColumns: Array.isArray(msg.columns)
                 ? msg.columns
+                : undefined,
+              requestedColumnIndices: Array.isArray(msg.columnIndices)
+                ? msg.columnIndices
                 : undefined,
               allowRemoteScan: reqAllowRemote,
               mode: reqMode,

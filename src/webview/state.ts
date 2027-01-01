@@ -151,6 +151,7 @@ export interface PreviewState {
 export interface InspectorState {
   open: boolean;
   column: string | null;
+  colIdx: number | null;
   loading: boolean;
   summary: ColumnSummaryStats | null;
   error: string | null;
@@ -167,8 +168,8 @@ export interface SparklinesState {
   loading: boolean;
   resultId: number | null;
   requestGen: number;
-  byColumn: Map<string, ColumnSparklineData>;
-  requestedColumns: Set<string>;
+  byColumn: Map<number, ColumnSparklineData>;
+  requestedColumns: Set<number>;
 }
 
 export interface ViewerState {
@@ -282,6 +283,7 @@ export function createInitialState(): ViewerState {
     inspector: {
       open: false,
       column: null,
+      colIdx: null,
       loading: false,
       summary: null,
       error: null,
@@ -297,8 +299,8 @@ export function createInitialState(): ViewerState {
       loading: false,
       resultId: null,
       requestGen: 0,
-      byColumn: new Map<string, ColumnSparklineData>(),
-      requestedColumns: new Set<string>(),
+      byColumn: new Map<number, ColumnSparklineData>(),
+      requestedColumns: new Set<number>(),
     },
     chart: {
       type: "bar",

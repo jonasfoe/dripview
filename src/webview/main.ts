@@ -435,7 +435,7 @@ const sparklines = createSparklinesController({
   els,
   bridge,
   ui,
-  onInspectColumn: (colName) => inspector.openColumn(colName),
+  onInspectColumn: (colName, colIdx) => inspector.openColumn(colName, colIdx),
   onRerenderGrid: () => grid.rerenderPreservingScroll(),
 });
 
@@ -457,7 +457,8 @@ grid = createGridController({
   onBeforeSort: (colName, nextDir) => {
     recordViewTransition(nextDir ? `sort ${colName}` : "clear sort");
   },
-  onInspectColumn: (colName, tableName) => inspectColumn(colName, tableName),
+  onInspectColumn: (colName, tableName, colIdx) =>
+    inspectColumn(colName, tableName, colIdx),
   onAppendUndoRedoMenu: appendUndoRedoMenu,
 });
 
@@ -551,7 +552,11 @@ const diff = createDiffController({
 let pendingColumnFocus: { table: string; column: string } | null = null;
 let pendingInspectorColumn: { table: string; column: string } | null = null;
 
-function inspectColumn(colName: string, tableName?: string): void {
+function inspectColumn(
+  colName: string,
+  tableName?: string,
+  colIdx?: number
+): void {
   if (tableName) {
     const activeTable = getActiveTable(state.source);
     const contextTable = getContextTable(state.source);
@@ -567,7 +572,7 @@ function inspectColumn(colName: string, tableName?: string): void {
         switchView("table");
       }
       grid.focusColumn(colName);
-      inspector.openColumn(colName);
+      inspector.openColumn(colName, colIdx);
       return;
     }
     pendingInspectorColumn = { table: tableName, column: colName };
@@ -577,7 +582,7 @@ function inspectColumn(colName: string, tableName?: string): void {
   if (state.activeView !== "table") {
     switchView("table");
   }
-  inspector.openColumn(colName);
+  inspector.openColumn(colName, colIdx);
 }
 
 function runQuery(opts?: { skipHistoryRecord?: boolean }): void {

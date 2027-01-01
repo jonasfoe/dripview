@@ -602,11 +602,12 @@ export type ExtensionMessage =
   | { type: "hideAskAiButton" }
   | { type: "searchInDripGrep"; column: string; value?: string }
   | { type: "searchColumnInDripGrep"; column: string }
-  | { type: "getColumnSummary"; column: string; resultId?: number }
+  | { type: "getColumnSummary"; column: string; colIdx?: number; resultId?: number }
   | {
       type: "getColumnSparklines";
       resultId?: number;
       columns?: string[];
+      columnIndices?: number[];
       allowRemoteScan?: boolean;
       mode?: SparklineScanMode;
       requestGen?: number;
@@ -763,6 +764,7 @@ export interface ColumnSummaryMsg {
   type: "columnSummary";
   resultId: number;
   column: string;
+  colIdx?: number;
   summary?: ColumnSummaryStats;
   error?: string;
 }

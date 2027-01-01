@@ -3405,4 +3405,139 @@ describe("DripView webview DOM smoke tests", () => {
       await view.close();
     }
   });
+
+  it("tracks sparklines and Column Inspector positionally when a query returns duplicate column names", async () => {
+    const view = mountWebview();
+    const { document, posted, send } = view;
+    try {
+      send({
+        type: "queryResult",
+        resultId: 42,
+        columns: [
+          { name: "EmployeeId", type: "INT" },
+          { name: "Email", type: "VARCHAR" },
+          { name: "EmployeeId", type: "INT" },
+          { name: "Email", type: "VARCHAR" },
+        ],
+        rows: [
+          [2, "nancy@example", 1, "andrew@example"],
+          [3, "jane@example", 2, "nancy@example"],
+          [4, "margaret@example", 2, "nancy@example"],
+          [5, "steve@example", 2, "nancy@example"],
+          [6, "michael@example", 1, "andrew@example"],
+          [7, "robert@example", 6, "michael@example"],
+          [8, "laura@example", 6, "michael@example"],
+        ],
+        totalRows: 7,
+        timeMs: 2,
+      });
+
+      const sparkReq = posted.filter((m) => m.type === "getColumnSparklines").at(-1);
+      assert.ok(sparkReq);
+      assert.deepEqual(sparkReq.columnIndices, [0, 1, 2, 3]);
+
+      send({
+        type: "columnSparklines",
+        resultId: 42,
+        requestGen: sparkReq.requestGen,
+        sparklines: [
+          {
+            column: "EmployeeId",
+            colIdx: 0,
+            typeFamily: "number",
+            scope: "query",
+            totalRows: 7,
+            nonNullCount: 7,
+            nullCount: 0,
+            distinctCount: 7,
+            min: "2",
+            max: "8",
+          },
+          {
+            column: "Email",
+            colIdx: 1,
+            typeFamily: "text",
+            scope: "query",
+            totalRows: 7,
+            nonNullCount: 7,
+            nullCount: 0,
+            distinctCount: 7,
+          },
+          {
+            column: "EmployeeId",
+            colIdx: 2,
+            typeFamily: "number",
+            scope: "query",
+            totalRows: 7,
+            nonNullCount: 7,
+            nullCount: 0,
+            distinctCount: 3,
+            min: "1",
+            max: "6",
+          },
+          {
+            column: "Email",
+            colIdx: 3,
+            typeFamily: "text",
+            scope: "query",
+            totalRows: 7,
+            nonNullCount: 7,
+            nullCount: 0,
+            distinctCount: 3,
+          },
+        ],
+      });
+
+      // Zero loading placeholders remain and duplicate Email headers keep distinct summaries
+      assert.equal(document.querySelectorAll(".col-sparkline-loading").length, 0);
+      const email1 = document.querySelector('thead th[data-col-idx="1"] .col-sparkline');
+      const email2 = document.querySelector('thead th[data-col-idx="3"] .col-sparkline');
+      assert.ok(email1?.title.includes("Distinct: 7"), `expected first Email distinct 7, got: ${email1?.title}`);
+      assert.ok(email2?.title.includes("Distinct: 3"), `expected second Email distinct 3, got: ${email2?.title}`);
+
+      // Clicking the second EmployeeId sparkline sends colIdx: 2 and highlights only index 2
+      const secondEmpSpark = document.querySelector('thead th[data-col-idx="2"] .col-sparkline');
+      assert.ok(secondEmpSpark);
+      secondEmpSpark.click();
+      const summaryReq = posted.filter((m) => m.type === "getColumnSummary").at(-1);
+      assert.ok(summaryReq);
+      assert.equal(summaryReq.column, "EmployeeId");
+      assert.equal(summaryReq.colIdx, 2);
+
+      const inspectBtns = document.querySelectorAll(".col-inspect-btn");
+      assert.equal(inspectBtns[0].classList.contains("active"), false);
+      assert.equal(inspectBtns[2].classList.contains("active"), true);
+      assert.match(document.getElementById("inspector-col-type").textContent ?? "", /col 3/);
+
+      send({
+        type: "columnSummary",
+        resultId: 42,
+        column: "EmployeeId",
+        colIdx: 2,
+        summary: {
+          column: "EmployeeId",
+          columnType: "INT",
+          typeFamily: "number",
+          scope: "query",
+          totalRows: 7,
+          nonNullCount: 7,
+          nullCount: 0,
+          distinctCount: 3,
+          min: "1",
+          max: "6",
+        },
+      });
+      const bodyText = document.getElementById("inspector-body").textContent ?? "";
+      assert.ok(bodyText.includes("3 (43%)"), `expected distinct 3 in inspector, got: ${bodyText}`);
+
+      // Ambiguous Sort / Filter / Value counts buttons are disabled on duplicate column names
+      for (const action of ["sort-asc", "sort-desc", "open-filter", "value-counts"]) {
+        const btn = document.querySelector(`#inspector-body [data-action="${action}"]`);
+        assert.ok(btn, `expected ${action} button`);
+        assert.equal(btn.disabled, true, `${action} must be disabled for duplicate column names`);
+      }
+    } finally {
+      await view.close();
+    }
+  });
 });

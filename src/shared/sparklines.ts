@@ -20,6 +20,7 @@ export interface ColumnSparklineTopValue {
 
 export interface ColumnSparklineData {
   column: string;
+  colIdx?: number;
   typeFamily: ColumnTypeFamily;
   scope: "table" | "filtered_table" | "query" | "page" | "sampled";
   totalRows: number;
@@ -55,12 +56,21 @@ export function computeColumnSparklinesInMemory(
   opts?: {
     scope?: ColumnSparklineData["scope"];
     columnNames?: readonly string[];
+    columnIndices?: readonly number[];
   }
 ): ColumnSparklineData[] {
   const scope = opts?.scope ?? "query";
   const targetIndices: number[] = [];
 
-  if (opts?.columnNames && opts.columnNames.length > 0) {
+  if (opts?.columnIndices && opts.columnIndices.length > 0) {
+    const seen = new Set<number>();
+    for (const i of opts.columnIndices) {
+      if (Number.isInteger(i) && i >= 0 && i < columns.length && !seen.has(i)) {
+        seen.add(i);
+        targetIndices.push(i);
+      }
+    }
+  } else if (opts?.columnNames && opts.columnNames.length > 0) {
     const wanted = new Set(opts.columnNames);
     for (let i = 0; i < columns.length; i++) {
       if (wanted.has(columns[i].name)) {
@@ -114,6 +124,7 @@ export function computeColumnSparklinesInMemory(
     const distinctCount = distinctMap.size;
     const item: ColumnSparklineData = {
       column: col.name,
+      colIdx,
       typeFamily,
       scope,
       totalRows,

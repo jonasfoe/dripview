@@ -222,7 +222,7 @@ export function createSparklinesController(deps: {
   els: WebviewElements;
   bridge: HostBridge;
   ui: UiChrome;
-  onInspectColumn: (colName: string) => void;
+  onInspectColumn: (colName: string, colIdx?: number) => void;
   onRerenderGrid: () => void;
 }): SparklinesController {
   const { state, els, bridge, ui, onInspectColumn, onRerenderGrid } = deps;
@@ -237,7 +237,7 @@ export function createSparklinesController(deps: {
   }
 
   function renderHeaderCellHtml(col: ColumnInfo, colIdx: number): string {
-    const data = state.sparklines.byColumn.get(col.name);
+    const data = state.sparklines.byColumn.get(colIdx);
     const width = state.layout.currentColWidths[colIdx] ?? 120;
     const narrowCls = width < 78 ? " col-sparkline-narrow" : "";
     const tip = data
@@ -312,23 +312,27 @@ export function createSparklinesController(deps: {
     els.sparklinesBtn.title = tip;
   }
 
-  function requestColumns(colNames: string[]): void {
+  function requestColumns(colIndices: number[]): void {
     if (!isEffectiveVisible() || state.columns.length === 0) return;
     const resultId = getResultId(state.source);
     if (resultId === null) return;
-    const missing = colNames.filter(
-      (name) => !state.sparklines.requestedColumns.has(name)
+    const missing = colIndices.filter(
+      (idx) =>
+        idx >= 0 &&
+        idx < state.columns.length &&
+        !state.sparklines.requestedColumns.has(idx)
     );
     if (missing.length === 0) return;
-    for (const name of missing) {
-      state.sparklines.requestedColumns.add(name);
+    for (const idx of missing) {
+      state.sparklines.requestedColumns.add(idx);
     }
     state.sparklines.loading = true;
     syncButton();
     bridge.postMessage({
       type: "getColumnSparklines",
       resultId,
-      columns: missing,
+      columnIndices: missing,
+      columns: missing.map((idx) => state.columns[idx].name),
       mode: state.sparklines.scanMode,
       requestGen: state.sparklines.requestGen,
       ...(state.sparklines.allowRemoteScan ? { allowRemoteScan: true } : {}),
@@ -337,9 +341,11 @@ export function createSparklinesController(deps: {
 
   function requestForCurrentResult(): void {
     if (!isEffectiveVisible() || state.columns.length === 0) return;
-    const initial = state.columns
-      .slice(0, SPARKLINE_DEFAULT_MAX_COLS)
-      .map((c) => c.name);
+    const count = Math.min(state.columns.length, SPARKLINE_DEFAULT_MAX_COLS);
+    const initial: number[] = [];
+    for (let i = 0; i < count; i++) {
+      initial.push(i);
+    }
     requestColumns(initial);
   }
 
@@ -355,13 +361,12 @@ export function createSparklinesController(deps: {
     const viewRight = scrollLeft + els.gridContainer.clientWidth;
     if (viewRight <= scrollLeft) return;
     let x = state.layout.currentRowNumWidth;
-    const missing: string[] = [];
+    const missing: number[] = [];
     for (let i = 0; i < state.columns.length; i++) {
       const w = state.layout.currentColWidths[i] ?? 120;
       if (x + w >= scrollLeft && x <= viewRight) {
-        const name = state.columns[i].name;
-        if (!state.sparklines.requestedColumns.has(name)) {
-          missing.push(name);
+        if (!state.sparklines.requestedColumns.has(i)) {
+          missing.push(i);
         }
       }
       x += w;
@@ -412,16 +417,23 @@ export function createSparklinesController(deps: {
     let sawSampled = state.sparklines.activeScope === "sampled";
     for (const item of msg.sparklines) {
       if (item.scope === "sampled") sawSampled = true;
-      state.sparklines.byColumn.set(item.column, item);
-      state.sparklines.requestedColumns.add(item.column);
-      const colIdx = state.columns.findIndex((c) => c.name === item.column);
-      if (colIdx >= 0 && isEffectiveVisible()) {
+      const colIdx =
+        typeof item.colIdx === "number" &&
+        Number.isInteger(item.colIdx) &&
+        item.colIdx >= 0 &&
+        item.colIdx < state.columns.length
+          ? item.colIdx
+          : state.columns.findIndex((c) => c.name === item.column);
+      if (colIdx < 0) continue;
+      state.sparklines.byColumn.set(colIdx, item);
+      state.sparklines.requestedColumns.add(colIdx);
+      if (isEffectiveVisible()) {
         patchDom(colIdx, item);
       }
     }
     let hasPending = false;
-    for (const reqCol of state.sparklines.requestedColumns) {
-      if (!state.sparklines.byColumn.has(reqCol)) {
+    for (const reqIdx of state.sparklines.requestedColumns) {
+      if (!state.sparklines.byColumn.has(reqIdx)) {
         hasPending = true;
         break;
       }
@@ -622,7 +634,7 @@ export function createSparklinesController(deps: {
           const idx = parseInt(el.getAttribute("data-col-idx") ?? "-1", 10);
           const colName = idx >= 0 ? state.columns[idx]?.name : undefined;
           if (colName) {
-            onInspectColumn(colName);
+            onInspectColumn(colName, idx);
           }
         });
       });

@@ -91,7 +91,7 @@ export function createGridController(deps: {
     columnType: string;
   }) => void;
   onBeforeSort: (colName: string, nextDir: SortDir | null) => void;
-  onInspectColumn: (colName: string, tableName?: string) => void;
+  onInspectColumn: (colName: string, tableName?: string, colIdx?: number) => void;
   onAppendUndoRedoMenu: (menu: HTMLElement) => void;
 }): GridController {
   const {
@@ -436,7 +436,10 @@ export function createGridController(deps: {
         const idx = parseInt(btn.getAttribute("data-col-idx") ?? "-1", 10);
         const colName = idx >= 0 ? state.columns[idx]?.name : undefined;
         const active = Boolean(
-          state.inspector.open && colName && state.inspector.column === colName
+          state.inspector.open &&
+            (state.inspector.colIdx !== null
+              ? state.inspector.colIdx === idx
+              : colName && state.inspector.column === colName)
         );
         btn.classList.toggle("active", active);
       });
@@ -453,7 +456,7 @@ export function createGridController(deps: {
           const idx = parseInt(btn.getAttribute("data-col-idx") ?? "-1", 10);
           const colName = idx >= 0 ? state.columns[idx]?.name : undefined;
           if (colName) {
-            onInspectColumn(colName);
+            onInspectColumn(colName, undefined, idx);
           }
         });
       });

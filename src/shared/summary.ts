@@ -108,9 +108,20 @@ export function computeColumnSummaryInMemory(
   rows: readonly unknown[][],
   columns: readonly ColumnInfo[],
   columnName: string,
-  opts?: { scope?: ColumnSummaryStats["scope"]; truncated?: boolean }
+  opts?: {
+    scope?: ColumnSummaryStats["scope"];
+    truncated?: boolean;
+    colIdx?: number;
+  }
 ): ColumnSummaryStats | null {
-  const colIdx = columns.findIndex((c) => c.name === columnName);
+  const colIdx =
+    typeof opts?.colIdx === "number" &&
+    Number.isInteger(opts.colIdx) &&
+    opts.colIdx >= 0 &&
+    opts.colIdx < columns.length &&
+    columns[opts.colIdx].name === columnName
+      ? opts.colIdx
+      : columns.findIndex((c) => c.name === columnName);
   if (colIdx === -1) return null;
   const col = columns[colIdx];
   const typeFamily = getColumnTypeFamily(col.type);

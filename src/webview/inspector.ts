@@ -17,7 +17,7 @@ import {
 } from "./state";
 
 export interface InspectorController {
-  openColumn(colName: string): void;
+  openColumn(colName: string, colIdx?: number): void;
   close(): void;
   syncForNewResult(): void;
   syncVisibilityForActiveView(view: "table" | "chart" | "diagram" | "diff"): void;
@@ -113,10 +113,29 @@ export function createInspectorController(deps: {
     els.inspectorResizer.style.display = visible ? "block" : "none";
   }
 
-  function renderInspectorHeader(colName: string, colType: string): void {
+  function isDuplicateColumnName(colName: string): boolean {
+    let count = 0;
+    for (const c of state.columns) {
+      if (c.name === colName) {
+        count++;
+        if (count > 1) return true;
+      }
+    }
+    return false;
+  }
+
+  function renderInspectorHeader(
+    colName: string,
+    colType: string,
+    colIdx: number | null
+  ): void {
     els.inspectorColName.textContent = colName;
     els.inspectorColName.title = colName;
-    els.inspectorColType.textContent = colType.toLowerCase();
+    const dupSuffix =
+      colIdx !== null && isDuplicateColumnName(colName)
+        ? ` · col ${colIdx + 1}`
+        : "";
+    els.inspectorColType.textContent = `${colType.toLowerCase()}${dupSuffix}`;
   }
 
   function renderLoading(): void {
@@ -126,7 +145,8 @@ export function createInspectorController(deps: {
 
   function renderHistogramSvg(
     bins: readonly ColumnHistogramBin[],
-    histogramKind: "numeric" | "date"
+    histogramKind: "numeric" | "date",
+    interactive: boolean
   ): string {
     const maxCount = Math.max(1, ...bins.map((b) => b.count));
     const width = 240;
@@ -145,7 +165,7 @@ export function createInspectorController(deps: {
         const highLabel =
           bin.highLabel ?? formatStatNumber(bin.high);
         const opClose = idx === bins.length - 1 ? "]" : ")";
-        const tip = `[${lowLabel}, ${highLabel}${opClose}: ${bin.count.toLocaleString()} row${bin.count === 1 ? "" : "s"} — click to filter`;
+        const tip = `[${lowLabel}, ${highLabel}${opClose}: ${bin.count.toLocaleString()} row${bin.count === 1 ? "" : "s"}${interactive ? " — click to filter" : ""}`;
         const cls =
           bin.count > 0
             ? "inspector-hist-bar"
@@ -161,8 +181,12 @@ export function createInspectorController(deps: {
       formatStatNumber(bins[bins.length - 1]?.high);
     const title =
       histogramKind === "date"
-        ? "Time Distribution (click bar to filter)"
-        : "Distribution (click bar to filter)";
+        ? interactive
+          ? "Time Distribution (click bar to filter)"
+          : "Time Distribution"
+        : interactive
+          ? "Distribution (click bar to filter)"
+          : "Distribution";
 
     return (
       `<div class="inspector-section">` +
@@ -177,6 +201,9 @@ export function createInspectorController(deps: {
   function renderSummaryBody(summary: ColumnSummaryStats): void {
     const parts: string[] = [];
     const total = summary.totalRows;
+    const isDup = isDuplicateColumnName(summary.column);
+    const dupActionTitle =
+      "Alias duplicate column names in SQL to sort or filter this column";
     const emptyCnt = summary.emptyStringCount ?? 0;
     const nonEmptyValid =
       summary.typeFamily === "text"
@@ -247,7 +274,9 @@ export function createInspectorController(deps: {
     );
 
     if (summary.histogram && summary.histogram.length > 0 && summary.histogramKind) {
-      parts.push(renderHistogramSvg(summary.histogram, summary.histogramKind));
+      parts.push(
+        renderHistogramSvg(summary.histogram, summary.histogramKind, !isDup)
+      );
     }
 
     if (summary.typeFamily === "number") {
@@ -375,9 +404,9 @@ export function createInspectorController(deps: {
     const currentVisual = state.layout.columnVisuals.get(visKey);
 
     const actionButtons: string[] = [
-      `<button type="button" class="inspector-action-btn${isSortedAsc ? " active" : ""}" data-action="sort-asc" title="Sort ascending">Sort ↑</button>`,
-      `<button type="button" class="inspector-action-btn${isSortedDesc ? " active" : ""}" data-action="sort-desc" title="Sort descending">Sort ↓</button>`,
-      `<button type="button" class="inspector-action-btn" data-action="open-filter" title="Filter this column">Filter…</button>`,
+      `<button type="button" class="inspector-action-btn${isSortedAsc ? " active" : ""}" data-action="sort-asc"${isDup ? ` disabled title="${esc(dupActionTitle)}"` : ' title="Sort ascending"'}>Sort ↑</button>`,
+      `<button type="button" class="inspector-action-btn${isSortedDesc ? " active" : ""}" data-action="sort-desc"${isDup ? ` disabled title="${esc(dupActionTitle)}"` : ' title="Sort descending"'}>Sort ↓</button>`,
+      `<button type="button" class="inspector-action-btn" data-action="open-filter"${isDup ? ` disabled title="${esc(dupActionTitle)}"` : ' title="Filter this column"'}>Filter…</button>`,
     ];
     if (getColumnTypeFamily(summary.columnType) === "number") {
       actionButtons.push(
@@ -386,101 +415,110 @@ export function createInspectorController(deps: {
     }
     actionButtons.push(
       `<button type="button" class="inspector-action-btn${currentVisual === "pills" ? " active" : ""}" data-action="toggle-pills" title="Color cells by value">Pills</button>`,
-      `<button type="button" class="inspector-action-btn" data-action="value-counts" title="Run GROUP BY value counts query">Value counts</button>`
+      `<button type="button" class="inspector-action-btn" data-action="value-counts"${isDup ? ` disabled title="${esc(dupActionTitle)}"` : ' title="Run GROUP BY value counts query"'}>Value counts</button>`
     );
 
     parts.push(`<div class="inspector-actions">${actionButtons.join("")}</div>`);
     els.inspectorBody.innerHTML = parts.join("");
 
-    els.inspectorBody
-      .querySelectorAll<SVGElement>(".inspector-hist-bar[data-bin-idx]")
-      .forEach((rect) => {
-        rect.addEventListener("click", () => {
-          const idx = parseInt(rect.getAttribute("data-bin-idx") ?? "-1", 10);
-          const bins = summary.histogram;
-          if (!bins || idx < 0 || idx >= bins.length) return;
-          const bin = bins[idx];
-          if (bin.count <= 0) return;
-          const isLast = idx === bins.length - 1;
-          const upperOp: ColumnFilterOp = isLast ? "lte" : "lt";
-          if (summary.histogramKind === "date" && bin.lowLabel && bin.highLabel) {
-            onApplyFilterBatch(
-              [
-                {
-                  column: summary.column,
-                  op: "gte",
-                  value: bin.lowLabel,
-                  columnType: summary.columnType,
-                },
-                {
-                  column: summary.column,
-                  op: upperOp,
-                  value: bin.highLabel,
-                  columnType: summary.columnType,
-                },
-              ],
-              `filter ${summary.column} range`
-            );
-          } else {
-            onApplyFilterBatch(
-              [
-                {
-                  column: summary.column,
-                  op: "gte",
-                  value: formatFilterNumBound(bin.low),
-                  columnType: summary.columnType,
-                },
-                {
-                  column: summary.column,
-                  op: upperOp,
-                  value: formatFilterNumBound(bin.high),
-                  columnType: summary.columnType,
-                },
-              ],
-              `filter ${summary.column} range`
-            );
-          }
-        });
-      });
-
-    els.inspectorBody
-      .querySelectorAll<HTMLButtonElement>("[data-top-idx]")
-      .forEach((btn) => {
-        btn.addEventListener("click", () => {
-          const idx = parseInt(btn.getAttribute("data-top-idx") ?? "-1", 10);
-          const item = summary.topValues?.[idx];
-          if (!item) return;
-          onApplyFilter({
-            column: summary.column,
-            op: "eq",
-            value: item.value,
-            columnType: summary.columnType,
+    if (!isDup) {
+      els.inspectorBody
+        .querySelectorAll<SVGElement>(".inspector-hist-bar[data-bin-idx]")
+        .forEach((rect) => {
+          rect.addEventListener("click", () => {
+            const idx = parseInt(rect.getAttribute("data-bin-idx") ?? "-1", 10);
+            const bins = summary.histogram;
+            if (!bins || idx < 0 || idx >= bins.length) return;
+            const bin = bins[idx];
+            if (bin.count <= 0) return;
+            const isLast = idx === bins.length - 1;
+            const upperOp: ColumnFilterOp = isLast ? "lte" : "lt";
+            if (summary.histogramKind === "date" && bin.lowLabel && bin.highLabel) {
+              onApplyFilterBatch(
+                [
+                  {
+                    column: summary.column,
+                    op: "gte",
+                    value: bin.lowLabel,
+                    columnType: summary.columnType,
+                  },
+                  {
+                    column: summary.column,
+                    op: upperOp,
+                    value: bin.highLabel,
+                    columnType: summary.columnType,
+                  },
+                ],
+                `filter ${summary.column} range`
+              );
+            } else {
+              onApplyFilterBatch(
+                [
+                  {
+                    column: summary.column,
+                    op: "gte",
+                    value: formatFilterNumBound(bin.low),
+                    columnType: summary.columnType,
+                  },
+                  {
+                    column: summary.column,
+                    op: upperOp,
+                    value: formatFilterNumBound(bin.high),
+                    columnType: summary.columnType,
+                  },
+                ],
+                `filter ${summary.column} range`
+              );
+            }
           });
         });
-      });
 
-    els.inspectorBody
-      .querySelectorAll<HTMLButtonElement>("[data-exclude-idx]")
-      .forEach((btn) => {
-        btn.addEventListener("click", (e) => {
-          e.stopPropagation();
-          const idx = parseInt(btn.getAttribute("data-exclude-idx") ?? "-1", 10);
-          const item = summary.topValues?.[idx];
-          if (!item) return;
-          onApplyFilter({
-            column: summary.column,
-            op: "neq",
-            value: item.value,
-            columnType: summary.columnType,
+      els.inspectorBody
+        .querySelectorAll<HTMLButtonElement>("[data-top-idx]")
+        .forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const idx = parseInt(btn.getAttribute("data-top-idx") ?? "-1", 10);
+            const item = summary.topValues?.[idx];
+            if (!item) return;
+            onApplyFilter({
+              column: summary.column,
+              op: "eq",
+              value: item.value,
+              columnType: summary.columnType,
+            });
           });
         });
-      });
+
+      els.inspectorBody
+        .querySelectorAll<HTMLButtonElement>("[data-exclude-idx]")
+        .forEach((btn) => {
+          btn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            const idx = parseInt(btn.getAttribute("data-exclude-idx") ?? "-1", 10);
+            const item = summary.topValues?.[idx];
+            if (!item) return;
+            onApplyFilter({
+              column: summary.column,
+              op: "neq",
+              value: item.value,
+              columnType: summary.columnType,
+            });
+          });
+        });
+    }
 
     els.inspectorBody
       .querySelectorAll<HTMLElement>("[data-action]")
       .forEach((el) => {
         el.addEventListener("click", () => {
           const action = el.getAttribute("data-action");
+          if (
+            isDup &&
+            action !== "toggle-bars" &&
+            action !== "toggle-pills"
+          ) {
+            return;
+          }
           switch (action) {
             case "filter-null":
               onApplyFilter({
@@ -555,23 +593,33 @@ export function createInspectorController(deps: {
       });
   }
 
-  function openColumn(colName: string): void {
-    const col = state.columns.find((c) => c.name === colName);
-    if (!col) return;
+  function openColumn(colName: string, colIdx?: number): void {
+    const resolvedIdx =
+      colIdx !== undefined &&
+      Number.isInteger(colIdx) &&
+      colIdx >= 0 &&
+      colIdx < state.columns.length &&
+      state.columns[colIdx].name === colName
+        ? colIdx
+        : state.columns.findIndex((c) => c.name === colName);
+    if (resolvedIdx < 0) return;
+    const col = state.columns[resolvedIdx];
     state.inspector.open = true;
     state.inspector.column = col.name;
+    state.inspector.colIdx = resolvedIdx;
     state.inspector.loading = true;
     state.inspector.summary = null;
     state.inspector.error = null;
 
     syncDrawerVisibility();
-    renderInspectorHeader(col.name, col.type);
+    renderInspectorHeader(col.name, col.type, resolvedIdx);
     renderLoading();
     onInspectorChanged();
 
     bridge.postMessage({
       type: "getColumnSummary",
       column: col.name,
+      colIdx: resolvedIdx,
       resultId: getResultId(state.source) ?? undefined,
     });
   }
@@ -580,6 +628,7 @@ export function createInspectorController(deps: {
     if (!state.inspector.open && !state.inspector.column) return;
     state.inspector.open = false;
     state.inspector.column = null;
+    state.inspector.colIdx = null;
     state.inspector.loading = false;
     state.inspector.summary = null;
     state.inspector.error = null;
@@ -589,7 +638,12 @@ export function createInspectorController(deps: {
 
   function syncForNewResult(): void {
     if (!state.inspector.open || !state.inspector.column) return;
-    if (state.columns.some((c) => c.name === state.inspector.column)) {
+    if (
+      state.inspector.colIdx !== null &&
+      state.columns[state.inspector.colIdx]?.name === state.inspector.column
+    ) {
+      openColumn(state.inspector.column, state.inspector.colIdx);
+    } else if (state.columns.some((c) => c.name === state.inspector.column)) {
       openColumn(state.inspector.column);
     } else {
       close();
@@ -604,6 +658,13 @@ export function createInspectorController(deps: {
 
   function handleColumnSummary(msg: ColumnSummaryMsg): void {
     if (!state.inspector.open || state.inspector.column !== msg.column) return;
+    if (
+      msg.colIdx !== undefined &&
+      state.inspector.colIdx !== null &&
+      msg.colIdx !== state.inspector.colIdx
+    ) {
+      return;
+    }
     const currentId = getResultId(state.source);
     if (currentId !== null && msg.resultId !== currentId) return;
 
@@ -617,7 +678,11 @@ export function createInspectorController(deps: {
 
     state.inspector.summary = msg.summary;
     state.inspector.error = null;
-    renderInspectorHeader(msg.summary.column, msg.summary.columnType);
+    renderInspectorHeader(
+      msg.summary.column,
+      msg.summary.columnType,
+      msg.colIdx ?? state.inspector.colIdx
+    );
     renderSummaryBody(msg.summary);
   }
 

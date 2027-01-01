@@ -748,6 +748,11 @@ describe("web extension foundation", () => {
   it("produces expected web build artifacts when build:web has run", () => {
     const webDir = join(REPO_ROOT, "dist", "web");
     if (!existsSync(webDir)) {
+      if (process.env.DRIPVIEW_REQUIRE_WEB_DIST === "1") {
+        assert.fail(
+          "dist/web is missing while DRIPVIEW_REQUIRE_WEB_DIST=1 (run npm run build:web)"
+        );
+      }
       return; // Skip when desktop build cleaned dist/web
     }
     for (const rel of [

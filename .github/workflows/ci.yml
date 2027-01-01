@@ -31,7 +31,14 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm run build
+      - run: npm run build:playground:prod
       - run: npm run smoke-test
+        env:
+          DRIPVIEW_REQUIRE_PLAYGROUND_DIST: "1"
+      - run: npm run build:web
+      - run: npm run test:web
+        env:
+          DRIPVIEW_REQUIRE_WEB_DIST: "1"
 
   mysql-integration:
     runs-on: ubuntu-latest

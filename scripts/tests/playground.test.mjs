@@ -40,6 +40,11 @@ async function bundleNodeCjs(entryCode) {
 describe("DripView Web Playground build & isolation", () => {
   it("emits complete static site bundle and keeps .vscodeignore clean", (t) => {
     if (!existsSync(join(PLAYGROUND_DIST, "index.html"))) {
+      if (process.env.DRIPVIEW_REQUIRE_PLAYGROUND_DIST === "1") {
+        assert.fail(
+          "dist/playground/index.html is missing while DRIPVIEW_REQUIRE_PLAYGROUND_DIST=1 (run npm run build:playground:prod)"
+        );
+      }
       t.skip("dist/playground not built yet (run npm run build:playground)");
       return;
     }

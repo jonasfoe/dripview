@@ -11,13 +11,18 @@ import type {
   IQueryResult,
   RemoteConnectionParams,
   RemoteWhereFilter,
+  RunQueryOptions,
 } from "./dataProvider";
-import { resolveDuckDBRemoteTlsConfig } from "./duckdbExtensions";
+import {
+  DuckDBTlsPolicyError,
+  resolveDuckDBRemoteTlsConfig,
+} from "./duckdbExtensions";
 import { DuckDBProvider } from "./duckdbProvider";
 import { materializeVirtualUri } from "./gitSupport";
 import {
   isRemoteDatasetUri,
   parseRemoteDatasetUri,
+  redactRemoteDatasetUri,
 } from "./remoteDatasetUri";
 import {
   SCRATCHPAD_URI_SCHEME,
@@ -286,6 +291,9 @@ class AutoRemoteProvider implements IDataProvider {
     try {
       await op(this.active);
     } catch (err: unknown) {
+      if (err instanceof DuckDBTlsPolicyError && !err.allowNativeFallback) {
+        throw err;
+      }
       const reason = err instanceof Error ? err.message : String(err);
       this.active.dispose();
       this.fellBack = true;
@@ -395,8 +403,12 @@ class AutoRemoteProvider implements IDataProvider {
     throw new Error("describeTable is only implemented in native engine mode.");
   }
 
-  async runQuery(sql: string, maxRows?: number): Promise<IQueryResult> {
-    return this.active.runQuery(sql, maxRows);
+  async runQuery(
+    sql: string,
+    maxRows?: number,
+    opts?: RunQueryOptions
+  ): Promise<IQueryResult> {
+    return this.active.runQuery(sql, maxRows, opts);
   }
 
   async attachFile(filePath: string, alias: string): Promise<string> {
@@ -614,7 +626,7 @@ export async function createProviderForUri(
     const motherDuckToken = consumeTransientMotherDuckToken(parsed.normalizedUri);
     return new DuckDBProvider(parsed.normalizedUri, undefined, undefined, {
       sourceLabel: parsed.displayLabel,
-      sourceTooltip: parsed.normalizedUri,
+      sourceTooltip: redactRemoteDatasetUri(parsed.normalizedUri),
       motherDuckToken,
     });
   }
@@ -670,7 +682,7 @@ export async function createProviderForUri(
   const tls = resolveDuckDBRemoteTlsConfig(params);
   if (!tls.supported) {
     if (!tls.allowNativeFallback || engineMode === "duckdb") {
-      throw new Error(tls.reason);
+      throw new DuckDBTlsPolicyError(tls.reason, tls.allowNativeFallback);
     }
     return new RemoteDbProvider(uriStr, summary, api, tls.reason);
   }

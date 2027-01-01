@@ -1828,7 +1828,10 @@ export class DripViewSession implements vscode.Disposable {
       this.addToHistory(check.normalizedSql);
       const result = await this.provider.runQuery(
         check.normalizedSql,
-        this.getMaxQueryRows()
+        this.getMaxQueryRows(),
+        this.provider.engineKind === "duckdb"
+          ? { singleStatement: true }
+          : undefined
       );
       await this.core.postQueryResult(result, {
         source: { kind: "query", baseSql: check.normalizedSql },

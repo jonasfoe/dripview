@@ -36,6 +36,17 @@ export type ChartAgg =
   | "max"
   | "median";
 export type ChartSort = "value_desc" | "value_asc" | "label_asc";
+const VALID_DATE_GRANULARITIES: ReadonlySet<string> =
+  new Set<ChartDateGranularity>([
+    "auto",
+    "none",
+    "year",
+    "month",
+    "week",
+    "day",
+    "hour",
+  ]);
+
 export type ChartDateGranularity =
   | "auto"
   | "none"
@@ -940,6 +951,11 @@ async function runLineQuery(opts: {
 
   if (isDate) {
     const requestedGran = request.dateGranularity ?? "auto";
+    if (!VALID_DATE_GRANULARITIES.has(requestedGran)) {
+      throw new Error(
+        `Invalid dateGranularity '${String(requestedGran)}'. Expected one of: auto, none, year, month, week, day, hour.`
+      );
+    }
     if (requestedGran === "auto") {
       const rangeSql =
         `WITH _src AS (\n${srcCteSql}\n)\n` +

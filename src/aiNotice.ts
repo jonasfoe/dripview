@@ -23,7 +23,7 @@ export async function ensureAiNoticeAcknowledged(
 
   inFlightNotice = (async () => {
     const choice = await vscode.window.showInformationMessage(
-      "DripView AI shares table schemas, query results, and attached database metadata from your active DripView tab with your selected VS Code chat model. Continue?",
+      "DripView AI shares table schemas, query results, and attached database metadata from your active DripView tab with your selected VS Code chat model, and lets the model run read-only SQL queries using your local DuckDB environment and configured database account permissions. Continue?",
       { modal: true },
       "Continue"
     );

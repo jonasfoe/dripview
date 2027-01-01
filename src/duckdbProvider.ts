@@ -7,11 +7,16 @@ import {
   dateFromDateValue,
   type DuckDBConnection,
   type DuckDBInstance,
+  type DuckDBPreparedStatement,
   type DuckDBResultReader,
   type DuckDBValueConverter,
   type JS,
 } from "@duckdb/node-api";
-import type { IDataProvider, RemoteConnectionParams } from "./dataProvider";
+import type {
+  IDataProvider,
+  RemoteConnectionParams,
+  RunQueryOptions,
+} from "./dataProvider";
 import {
   createDuckDBSourceAdapter,
   type AdapterContext,
@@ -699,8 +704,11 @@ export class DuckDBProvider implements IDataProvider {
       }
       await this.adapter.prepareTable?.(conn, table);
 
-      const limit = Math.max(1, Math.floor(pageSize));
-      const offset = page * limit;
+      const limit = Number.isFinite(pageSize)
+        ? Math.max(1, Math.floor(pageSize))
+        : PAGE_SIZE;
+      const safePage = Number.isFinite(page) ? Math.max(0, Math.floor(page)) : 0;
+      const offset = safePage * limit;
       const quotedTable = this.quoteTableRef(table);
       const hasFilters = Boolean(filters && filters.length > 0);
       const whereSql = buildWhereClauseSql(filters, { dialect: "duckdb" });
@@ -761,7 +769,11 @@ export class DuckDBProvider implements IDataProvider {
     });
   }
 
-  async runQuery(sql: string, maxRows = MAX_QUERY_ROWS): Promise<QueryResult> {
+  async runQuery(
+    sql: string,
+    maxRows = MAX_QUERY_ROWS,
+    opts?: RunQueryOptions
+  ): Promise<QueryResult> {
     return this.withConnection(async (conn) => {
       await this.adapter.prepareQuery?.(conn, sql);
 
@@ -770,8 +782,15 @@ export class DuckDBProvider implements IDataProvider {
           ? Math.floor(maxRows)
           : MAX_QUERY_ROWS;
       const start = performance.now();
-      const reader = await conn.streamAndReadUntil(sql, limit + 1);
+      let prep: DuckDBPreparedStatement | null = null;
+      let reader: DuckDBResultReader | null = null;
       try {
+        if (opts?.singleStatement) {
+          prep = await conn.prepare(sql);
+          reader = await prep.streamAndReadUntil(limit + 1);
+        } else {
+          reader = await conn.streamAndReadUntil(sql, limit + 1);
+        }
         const timeMs = Math.round(performance.now() - start);
         const rawRows = readSafeJsRows(reader);
         const truncated = !reader.done || rawRows.length > limit;
@@ -790,7 +809,8 @@ export class DuckDBProvider implements IDataProvider {
           ...(cellImages.size > 0 ? { cellImages } : {}),
         };
       } finally {
-        reader.closeSync();
+        reader?.closeSync();
+        prep?.destroySync();
       }
     });
   }

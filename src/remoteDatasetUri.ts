@@ -121,6 +121,24 @@ function sanitizeTableName(fileName: string): string {
   return /^\d/.test(clean) ? `t_${clean}` : clean;
 }
 
+const CLOUD_BUCKET_RE = /^[a-z0-9][a-z0-9._-]{1,61}[a-z0-9]$/;
+
+function isValidCloudBucket(bucket: string): boolean {
+  return CLOUD_BUCKET_RE.test(bucket) && !bucket.includes("..");
+}
+
+function hasTraversalSegment(relPath: string): boolean {
+  for (const seg of relPath.split(/[\\/]/)) {
+    if (seg === "..") return true;
+    try {
+      if (decodeURIComponent(seg) === "..") return true;
+    } catch {
+      /* ignore malformed percent encoding */
+    }
+  }
+  return false;
+}
+
 function extractPathWithoutQuery(uri: string): string {
   const qIdx = uri.indexOf("?");
   const hIdx = uri.indexOf("#");
@@ -128,6 +146,20 @@ function extractPathWithoutQuery(uri: string): string {
   if (qIdx >= 0 && qIdx < end) end = qIdx;
   if (hIdx >= 0 && hIdx < end) end = hIdx;
   return uri.slice(0, end);
+}
+
+/**
+ * Strip URL userinfo credentials (`user:pass@`) and query/fragment tokens
+ * (such as presigned signatures or `motherduck_token`) before displaying a
+ * remote dataset URI in labels, tooltips, or error messages.
+ */
+export function redactRemoteDatasetUri(raw: string): string {
+  const cleaned = stripSurroundingQuotes(raw);
+  const withoutQuery = extractPathWithoutQuery(cleaned);
+  if (withoutQuery.toLowerCase().startsWith("md:")) {
+    return withoutQuery;
+  }
+  return withoutQuery.replace(/^([a-z0-9+.-]+:\/\/)([^/?#]*@)/i, "$1");
 }
 
 /**
@@ -149,18 +181,27 @@ export function parseRemoteDatasetUri(raw: string): ParsedRemoteDatasetUri {
     throw new Error("Remote dataset URI cannot be empty.");
   }
 
+  const safeInput = redactRemoteDatasetUri(cleaned);
   const match = cleaned.match(REMOTE_SCHEME_RE);
   if (!match) {
     throw new Error(
-      `Unsupported remote URI scheme in '${cleaned}'. Supported schemes: hf://, s3://, gs://, r2://, https://, http://, and md:.`
+      `Unsupported remote URI scheme in '${safeInput}'. Supported schemes: hf://, s3://, gs://, r2://, https://, http://, and md:.`
     );
   }
 
   const isMotherDuck = cleaned.toLowerCase().startsWith("md:");
   if (isMotherDuck) {
-    const dbPart = cleaned.slice(3).trim();
+    const rawAfterMd = cleaned.slice(3).trim();
+    const qIdx = rawAfterMd.indexOf("?");
+    const hIdx = rawAfterMd.indexOf("#");
+    let end = rawAfterMd.length;
+    if (qIdx >= 0 && qIdx < end) end = qIdx;
+    if (hIdx >= 0 && hIdx < end) end = hIdx;
+    const dbPart = rawAfterMd.slice(0, end).trim();
+    const queryAndHash = rawAfterMd.slice(end);
     const motherDuckDatabase = dbPart || undefined;
-    const normalizedUri = motherDuckDatabase ? `md:${motherDuckDatabase}` : "md:";
+    const baseUri = motherDuckDatabase ? `md:${motherDuckDatabase}` : "md:";
+    const normalizedUri = `${baseUri}${queryAndHash}`;
     const label = motherDuckDatabase ? `md:${motherDuckDatabase}` : "MotherDuck";
     return {
       raw: cleaned,
@@ -186,18 +227,22 @@ export function parseRemoteDatasetUri(raw: string): ParsedRemoteDatasetUri {
     }
   }
 
-  const cleanPath = extractPathWithoutQuery(normalizedUri);
-  const afterScheme = cleanPath.replace(/^[a-z0-9+.-]+:\/\//i, "");
-  if (!afterScheme || !afterScheme.includes("/") || afterScheme.endsWith("/")) {
-    const isGlobDir = /[*?[]/.test(afterScheme);
-    if (!afterScheme) {
-      throw new Error(`Invalid remote URI '${cleaned}': missing host or bucket path.`);
-    }
-    if (!isGlobDir && afterScheme.endsWith("/")) {
-      throw new Error(
-        `Remote URI '${cleaned}' points to a directory. Specify a file path or a glob pattern (e.g. *.parquet).`
-      );
-    }
+  const redactedUri = redactRemoteDatasetUri(normalizedUri);
+  const afterScheme = redactedUri.replace(/^[a-z0-9+.-]+:\/\//i, "");
+  if (!afterScheme) {
+    throw new Error(
+      `Invalid remote URI '${redactedUri}': missing host or bucket path.`
+    );
+  }
+  if (!afterScheme.includes("/")) {
+    throw new Error(
+      `Invalid remote URI '${redactedUri}': specify a file path or glob pattern after the host or bucket.`
+    );
+  }
+  if (afterScheme.endsWith("/") && !/[*?[]/.test(afterScheme)) {
+    throw new Error(
+      `Remote URI '${redactedUri}' points to a directory. Specify a file path or a glob pattern (e.g. *.parquet).`
+    );
   }
 
   const parts = afterScheme.split("/").filter(Boolean);
@@ -262,9 +307,31 @@ export function resolveBrowserRemoteUrl(
       }
       const [, owner, repo, rev, restPath] = m;
       const revision = rev || "main";
+      if (
+        hasTraversalSegment(owner) ||
+        hasTraversalSegment(repo) ||
+        hasTraversalSegment(revision) ||
+        hasTraversalSegment(restPath)
+      ) {
+        return {
+          ok: false,
+          reason: "Invalid Hugging Face URI: path traversal ('..') is not allowed.",
+        };
+      }
+      const url = `https://huggingface.co/datasets/${owner}/${repo}/resolve/${revision}/${restPath}`;
+      try {
+        if (new URL(url).hostname !== "huggingface.co") {
+          return {
+            ok: false,
+            reason: "Invalid Hugging Face URI: resolved host mismatch.",
+          };
+        }
+      } catch {
+        return { ok: false, reason: "Invalid Hugging Face URI." };
+      }
       return {
         ok: true,
-        url: `https://huggingface.co/datasets/${owner}/${repo}/resolve/${revision}/${restPath}`,
+        url,
         fileName: parsed.fileName,
       };
     }
@@ -280,9 +347,31 @@ export function resolveBrowserRemoteUrl(
       }
       const bucket = rest.slice(0, slash);
       const key = rest.slice(slash + 1);
+      if (!isValidCloudBucket(bucket)) {
+        return {
+          ok: false,
+          reason: `Invalid S3 bucket name '${bucket}'.`,
+        };
+      }
+      const expectedHost = `${bucket}.s3.amazonaws.com`;
+      const url = `https://${expectedHost}/${key}`;
+      try {
+        const resolvedHost = new URL(url).hostname;
+        if (
+          resolvedHost !== expectedHost ||
+          !resolvedHost.endsWith(".s3.amazonaws.com")
+        ) {
+          return {
+            ok: false,
+            reason: "Invalid S3 URI: resolved host mismatch.",
+          };
+        }
+      } catch {
+        return { ok: false, reason: "Invalid S3 URI." };
+      }
       return {
         ok: true,
-        url: `https://${bucket}.s3.amazonaws.com/${key}`,
+        url,
         fileName: parsed.fileName,
       };
     }
@@ -297,9 +386,32 @@ export function resolveBrowserRemoteUrl(
       }
       const bucket = rest.slice(0, slash);
       const key = rest.slice(slash + 1);
+      if (!isValidCloudBucket(bucket)) {
+        return {
+          ok: false,
+          reason: `Invalid GCS bucket name '${bucket}'.`,
+        };
+      }
+      if (hasTraversalSegment(key)) {
+        return {
+          ok: false,
+          reason: "Invalid GCS URI: path traversal ('..') is not allowed.",
+        };
+      }
+      const url = `https://storage.googleapis.com/${bucket}/${key}`;
+      try {
+        if (new URL(url).hostname !== "storage.googleapis.com") {
+          return {
+            ok: false,
+            reason: "Invalid GCS URI: resolved host mismatch.",
+          };
+        }
+      } catch {
+        return { ok: false, reason: "Invalid GCS URI." };
+      }
       return {
         ok: true,
-        url: `https://storage.googleapis.com/${bucket}/${key}`,
+        url,
         fileName: parsed.fileName,
       };
     }

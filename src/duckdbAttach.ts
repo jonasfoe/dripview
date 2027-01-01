@@ -22,6 +22,7 @@ import {
   quoteIdent,
   readerFn,
 } from "./duckdbFormats";
+import { escapeDuckDbGlobLiteral } from "./folderDataset";
 import type { ParsedRemoteDatasetUri } from "./remoteDatasetUri";
 
 export type AttachedSource =
@@ -142,7 +143,7 @@ export async function loadXlsxTableOrFallback(
   sheetName?: string,
   useTempTable = false
 ): Promise<void> {
-  const escaped = escapeSqlLiteral(filePath);
+  const escaped = escapeSqlLiteral(escapeDuckDbGlobLiteral(filePath));
   const sheetClause = sheetName
     ? `, sheet = '${escapeSqlLiteral(sheetName)}'`
     : "";
@@ -179,7 +180,7 @@ export async function applyAttachedSource(
       if (isXlsxFile(src.filePath)) {
         await ensureDuckDBExtension(conn, opts.loadedExtensions, "excel");
       }
-      const escaped = escapeSqlLiteral(src.filePath);
+      const escaped = escapeSqlLiteral(escapeDuckDbGlobLiteral(src.filePath));
       const targetView = src.useTempView
         ? `CREATE OR REPLACE TEMP VIEW ${quoteIdent(src.alias)}`
         : opts.isRemotePrimary
@@ -198,7 +199,7 @@ export async function applyAttachedSource(
     case "xlsx": {
       await ensureDuckDBExtension(conn, opts.loadedExtensions, "excel");
       const qAlias = quoteIdent(src.alias);
-      const escaped = escapeSqlLiteral(src.filePath);
+      const escaped = escapeSqlLiteral(escapeDuckDbGlobLiteral(src.filePath));
       await conn.run(`ATTACH ':memory:' AS ${qAlias}`);
       let loadedCount = 0;
       let lastErr: unknown;

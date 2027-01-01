@@ -166,7 +166,7 @@ export class SingleFileAdapter implements DuckDBSourceAdapter {
           spec.requiredExtension
         );
       }
-      const escaped = escapeSqlLiteral(this.filePath);
+      const escaped = escapeSqlLiteral(escapeDuckDbGlobLiteral(this.filePath));
       const scope = this.isShared ? "TEMP VIEW" : "VIEW";
       const createSql = `CREATE OR REPLACE ${scope} data AS SELECT * FROM ${readerFn(this.filePath)}('${escaped}')`;
       if (spec?.id === "parquet") {
@@ -695,7 +695,7 @@ export class FolderDatasetAdapter implements DuckDBSourceAdapter {
           let sourceSql: string;
           if (!detected.truncated && detected.parquetFiles.length > 0) {
             const fileList = detected.parquetFiles
-              .map((f) => `'${escapeSqlLiteral(f)}'`)
+              .map((f) => `'${escapeSqlLiteral(escapeDuckDbGlobLiteral(f))}'`)
               .join(", ");
             sourceSql = `[${fileList}]`;
           } else if (detected.hiveDirPaths.length > 0) {
@@ -721,7 +721,7 @@ export class FolderDatasetAdapter implements DuckDBSourceAdapter {
           ) {
             try {
               const fileList = detected.parquetFiles
-                .map((f) => `'${escapeSqlLiteral(f)}'`)
+                .map((f) => `'${escapeSqlLiteral(escapeDuckDbGlobLiteral(f))}'`)
                 .join(", ");
               const metaReader = await connection.runAndReadAll(
                 `SELECT SUM(num_rows)::BIGINT FROM parquet_file_metadata([${fileList}])`
@@ -742,7 +742,7 @@ export class FolderDatasetAdapter implements DuckDBSourceAdapter {
 
         case "sharded-parquet": {
           const fileList = detected.parquetFiles
-            .map((f) => `'${escapeSqlLiteral(f)}'`)
+            .map((f) => `'${escapeSqlLiteral(escapeDuckDbGlobLiteral(f))}'`)
             .join(", ");
           await runWithGeoCrsFallback(connection, ctx.loadedExtensions, () =>
             connection.run(
@@ -784,7 +784,9 @@ export class FolderDatasetAdapter implements DuckDBSourceAdapter {
                   entry.requiredExtension
                 );
               }
-              const escaped = escapeSqlLiteral(entry.filePath);
+              const escaped = escapeSqlLiteral(
+                escapeDuckDbGlobLiteral(entry.filePath)
+              );
               const createSql = `CREATE OR REPLACE ${scope} ${quoteIdent(entry.tableName)} AS SELECT * FROM ${entry.readerFn}('${escaped}')`;
               if (entry.formatId === "parquet") {
                 await runWithGeoCrsFallback(
@@ -823,7 +825,7 @@ export class FolderDatasetAdapter implements DuckDBSourceAdapter {
           if (parquetPaths.length > 0 && parquetPaths.length <= 200) {
             try {
               const fileList = parquetPaths
-                .map((f) => `'${escapeSqlLiteral(f)}'`)
+                .map((f) => `'${escapeSqlLiteral(escapeDuckDbGlobLiteral(f))}'`)
                 .join(", ");
               const metaReader = await connection.runAndReadAll(
                 `SELECT file_name, num_rows FROM parquet_file_metadata([${fileList}])`
@@ -1037,7 +1039,7 @@ export class DuckDbFileAdapter implements DuckDBSourceAdapter {
       const base = await openBaseConnection(true);
       const alias = allocateInternalAlias("dv_db");
       try {
-        const escaped = escapeSqlLiteral(this.filePath);
+        const escaped = escapeSqlLiteral(escapeDuckDbGlobLiteral(this.filePath));
         await base.connection.run(
           `ATTACH '${escaped}' AS ${quoteIdent(alias)} (READ_ONLY)`
         );

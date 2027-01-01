@@ -3,6 +3,16 @@ import type { DuckDBConnection } from "@duckdb/node-api";
 import type { RemoteConnectionParams, RemoteSslMode } from "./dataProvider";
 import { escapeSqlLiteral, quoteIdent } from "./duckdbFormats";
 
+export class DuckDBTlsPolicyError extends Error {
+  readonly allowNativeFallback: boolean;
+
+  constructor(message: string, allowNativeFallback: boolean) {
+    super(message);
+    this.name = "DuckDBTlsPolicyError";
+    this.allowNativeFallback = allowNativeFallback;
+  }
+}
+
 export type DuckDBRemoteTlsResolution =
   | {
       supported: true;
@@ -445,7 +455,7 @@ export async function attachRemoteWithSecret(
 ): Promise<void> {
   const tls = resolveDuckDBRemoteTlsConfig(params);
   if (!tls.supported) {
-    throw new Error(tls.reason);
+    throw new DuckDBTlsPolicyError(tls.reason, tls.allowNativeFallback);
   }
 
   const isPg = params.dialect === "postgres";

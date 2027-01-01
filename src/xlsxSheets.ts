@@ -115,6 +115,12 @@ function readIndexedZipEntry(
       return null;
     }
     if (
+      entry.compressionMethod === 0 &&
+      entry.compressedSize > maxUncompressedBytes
+    ) {
+      return null;
+    }
+    if (
       entry.uncompressedSize === 0 &&
       entry.compressedSize > MAX_SHEET_UNKNOWN_COMPRESSED_BYTES
     ) {
@@ -135,6 +141,12 @@ function readIndexedZipEntry(
   }
   const payload = buf.subarray(dataStart, dataStart + entry.compressedSize);
   if (entry.compressionMethod === 0) {
+    if (
+      maxUncompressedBytes !== undefined &&
+      payload.byteLength > maxUncompressedBytes
+    ) {
+      return null;
+    }
     return payload;
   }
   if (entry.compressionMethod === 8) {

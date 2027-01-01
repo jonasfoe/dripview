@@ -100,6 +100,14 @@ export interface IQueryResult {
   cellImages?: Map<string, StoredCellImage>;
 }
 
+export interface RunQueryOptions {
+  /**
+   * When true, prepare the statement via DuckDB's native `conn.prepare()` so
+   * multi-statement SQL is rejected by the engine itself.
+   */
+  singleStatement?: boolean;
+}
+
 export interface IDataProvider {
   readonly sourceLabel: string;
   readonly sourceTooltip: string;
@@ -129,7 +137,11 @@ export interface IDataProvider {
   ): string | undefined;
   getDatasetState?(): Omit<DatasetStateMsg, "type"> | undefined;
   selectDatasetSnapshot?(snapshotId: string | null): Promise<void>;
-  runQuery(sql: string, maxRows?: number): Promise<IQueryResult>;
+  runQuery(
+    sql: string,
+    maxRows?: number,
+    opts?: RunQueryOptions
+  ): Promise<IQueryResult>;
   interrupt?(): void;
   attachFile(filePath: string, alias: string): Promise<string>;
   attachDatabase(filePath: string, alias: string): Promise<string>;

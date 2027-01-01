@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Clarified AI privacy notice:** Updated the one-time DripView AI prompt to note that AI runs read-only SQL queries using your local DuckDB environment and configured database account permissions.
+
+### Fixed
+- **Engine-level single-statement protection for AI queries:** Executed AI-submitted DuckDB queries through prepared statements so multi-statement SQL smuggling is rejected directly by DuckDB.
+- **Hardened remote dataset URI parsing and redaction:** Redacted embedded URL credentials and query/fragment tokens from labels, tooltips, table names, and error messages; parsed MotherDuck query parameters separately; rejected pathless remote URIs; and validated cloud bucket names and `..` traversal segments before browser URL resolution.
+- **Chart date granularity & pagination clamping:** Validated chart date granularity options against an explicit allowlist before SQL interpolation, and clamped negative or non-finite page and page-size values in DuckDB table pagination.
+- **Literal local paths with glob characters:** Escaped DuckDB glob metacharacters (`[`, `]`, `*`, `?`) for local file paths passed to DuckDB reader and metadata functions so filenames like `report[1].csv` always read the exact file.
+- **Fail-closed TLS policy on reconnect & XLSX stored ZIP limits:** Prevented unrecognized TLS modes from silently falling back to native remote drivers during reconnect, and enforced entry size limits for stored ZIP entries in `.xlsx` metadata scanning even with spoofed headers.
+
 ## [0.11.2] - 2026-12-30
 
 ### Fixed

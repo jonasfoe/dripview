@@ -1976,6 +1976,11 @@ describe("DripViewSession host behavior and single-source-of-truth", () => {
       );
       assert.equal(typeof autoProvider.getTableData, "function");
       assert.equal(autoProvider.getTableData.length >= 8, true);
+      assert.equal(
+        typeof autoProvider.getDiagramMetadata,
+        "function",
+        "AutoRemoteProvider must forward getDiagramMetadata to the active provider"
+      );
       autoProvider.dispose();
     } finally {
       env.mockParams.dialect = saved.dialect;

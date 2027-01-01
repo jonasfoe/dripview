@@ -231,6 +231,16 @@ async function build() {
       sourcemap: !production,
       minify: production,
     }),
+    esbuild.build({
+      entryPoints: [path.join(REPO_ROOT, "src/webview/diagramElk.ts")],
+      bundle: true,
+      outfile: path.join(OUT_DIR, "diagram.js"),
+      platform: "browser",
+      format: "iife",
+      target: "es2022",
+      sourcemap: !production,
+      minify: production,
+    }),
   ]);
 
   fs.copyFileSync(
@@ -289,6 +299,7 @@ async function build() {
     styleHref: versionedAsset("style.css"),
     scriptHref: versionedAsset("webview.js"),
     editorHref: versionedAsset("editor.js"),
+    diagramHref: versionedAsset("diagram.js"),
     nonce: "playground",
     csp,
     modKey: "Ctrl",

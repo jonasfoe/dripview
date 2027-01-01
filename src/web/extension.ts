@@ -190,6 +190,9 @@ async function setupWebSessionPanel(
   const editorUri = wv.asWebviewUri(
     vscode.Uri.joinPath(extUri, "dist", "editor.js")
   );
+  const diagramUri = wv.asWebviewUri(
+    vscode.Uri.joinPath(extUri, "dist", "diagram.js")
+  );
 
   const nonce = getNonce();
   const modKey =
@@ -418,6 +421,7 @@ async function setupWebSessionPanel(
     styleHref: String(styleUri),
     scriptHref: String(scriptUri),
     editorHref: String(editorUri),
+    diagramHref: String(diagramUri),
     nonce,
     csp: `default-src 'none'; img-src data:; style-src ${wv.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}';`,
     modKey,

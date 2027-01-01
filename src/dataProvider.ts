@@ -2,6 +2,7 @@ import type {
   ColumnFilter,
   DatasetStateMsg,
   DeepLinkTarget,
+  DiagramSchemaData,
   GitRevisionContext,
   SchemaInfo,
   SortDir,
@@ -119,6 +120,7 @@ export interface IDataProvider {
   connect(): Promise<void>;
   reconnect(): Promise<void>;
   getSchema(opts?: { lazyCounts?: boolean }): Promise<SchemaInfo>;
+  getDiagramMetadata?(schema: SchemaInfo): Promise<DiagramSchemaData>;
   getTableData(
     table: string,
     page: number,

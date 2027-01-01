@@ -83,6 +83,14 @@ export const PUBLIC_REMOTE_DATASETS: readonly PublicRemoteDatasetPreset[] = [
     browserCors: true,
   },
   {
+    id: "gh-sakila",
+    label: "Sakila DVD Rental (16 tables, 21 FKs)",
+    uri: "https://raw.githubusercontent.com/neilotoole/sq/master/drivers/duckdb/testdata/sakila.duckdb",
+    format: "DuckDB",
+    description: "GitHub Raw DuckDB · 16 tables, 7 views, 21 foreign keys — great for ER diagrams (21 MB)",
+    browserCors: true,
+  },
+  {
     id: "nyc-taxi",
     label: "NYC Yellow Taxi (Jan 2024)",
     uri: "https://d37ci6vzurychx.cloudfront.net/trip-data/yellow_tripdata_2024-01.parquet",

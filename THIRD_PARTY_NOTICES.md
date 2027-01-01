@@ -36,6 +36,16 @@ Bundled into the webview SQL editor (`@codemirror/autocomplete`, `@codemirror/co
 
 ---
 
+## `elkjs` (Eclipse Layout Kernel)
+
+Bundled into the lazy-loaded webview Schema / ER diagram layout module (`dist/diagram.js`).
+
+* **License:** Eclipse Public License 2.0 (`EPL-2.0`) OR GNU General Public License v3.0 or later (`GPL-3.0-or-later`)
+* **Copyright:** Copyright (c) 2017-2026 Kiel University and others
+* **Source:** https://github.com/kieler/elkjs
+
+---
+
 ## Web Target (`--target web`) Bundled Components
 
 ### `@duckdb/duckdb-wasm`

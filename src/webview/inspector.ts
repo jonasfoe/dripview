@@ -20,7 +20,7 @@ export interface InspectorController {
   openColumn(colName: string): void;
   close(): void;
   syncForNewResult(): void;
-  syncVisibilityForActiveView(view: "table" | "chart" | "diff"): void;
+  syncVisibilityForActiveView(view: "table" | "chart" | "diagram" | "diff"): void;
   handleColumnSummary(msg: ColumnSummaryMsg): void;
   refreshHeaderState(): void;
 }
@@ -597,7 +597,7 @@ export function createInspectorController(deps: {
   }
 
   function syncVisibilityForActiveView(
-    _view: "table" | "chart" | "diff"
+    _view: "table" | "chart" | "diagram" | "diff"
   ): void {
     syncDrawerVisibility();
   }

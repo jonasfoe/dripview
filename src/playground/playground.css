@@ -637,3 +637,8 @@
   margin-right: 4px;
   flex-shrink: 0;
 }
+
+.pg-no-diagram #diagram-view-btn,
+.pg-no-diagram #diagram-panel {
+  display: none !important;
+}

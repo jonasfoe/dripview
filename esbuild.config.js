@@ -67,6 +67,18 @@ const editorBuild = {
   minify: production,
 };
 
+/** @type {import('esbuild').BuildOptions} */
+const diagramBuild = {
+  entryPoints: ["src/webview/diagramElk.ts"],
+  bundle: true,
+  outfile: "dist/diagram.js",
+  platform: "browser",
+  format: "iife",
+  target: "es2022",
+  sourcemap: !production,
+  minify: production,
+};
+
 function copyWebWasmAssets() {
   const srcDir = path.join(__dirname, "node_modules", "@duckdb", "duckdb-wasm", "dist");
   const dstDir = path.join(__dirname, "dist", "web", "wasm");
@@ -90,18 +102,25 @@ async function main() {
     }
     copyWebWasmAssets();
     if (watch) {
-      const [extCtx, webCtx, editorCtx] = await Promise.all([
+      const [extCtx, webCtx, editorCtx, diagramCtx] = await Promise.all([
         esbuild.context(webExtensionBuild),
         esbuild.context(webviewBuild),
         esbuild.context(editorBuild),
+        esbuild.context(diagramBuild),
       ]);
-      await Promise.all([extCtx.watch(), webCtx.watch(), editorCtx.watch()]);
+      await Promise.all([
+        extCtx.watch(),
+        webCtx.watch(),
+        editorCtx.watch(),
+        diagramCtx.watch(),
+      ]);
       console.log("Watching web build for changes...");
     } else {
       await Promise.all([
         esbuild.build(webExtensionBuild),
         esbuild.build(webviewBuild),
         esbuild.build(editorBuild),
+        esbuild.build(diagramBuild),
       ]);
       console.log("Web build complete.");
     }
@@ -115,18 +134,25 @@ async function main() {
     });
   }
   if (watch) {
-    const [extCtx, webCtx, editorCtx] = await Promise.all([
+    const [extCtx, webCtx, editorCtx, diagramCtx] = await Promise.all([
       esbuild.context(extensionBuild),
       esbuild.context(webviewBuild),
       esbuild.context(editorBuild),
+      esbuild.context(diagramBuild),
     ]);
-    await Promise.all([extCtx.watch(), webCtx.watch(), editorCtx.watch()]);
+    await Promise.all([
+      extCtx.watch(),
+      webCtx.watch(),
+      editorCtx.watch(),
+      diagramCtx.watch(),
+    ]);
     console.log("Watching for changes...");
   } else {
     await Promise.all([
       esbuild.build(extensionBuild),
       esbuild.build(webviewBuild),
       esbuild.build(editorBuild),
+      esbuild.build(diagramBuild),
     ]);
     console.log("Build complete.");
   }

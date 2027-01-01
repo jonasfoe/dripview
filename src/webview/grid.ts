@@ -243,6 +243,10 @@ export function createGridController(deps: {
       "no-type-coloring",
       !settings.semanticTypeColoring
     );
+    els.diagramPanel.classList.toggle(
+      "no-type-coloring",
+      !settings.semanticTypeColoring
+    );
     if (!settings.columnHoverHighlight) {
       setHoveredColumn(null);
     }

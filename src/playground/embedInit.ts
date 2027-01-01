@@ -1,5 +1,6 @@
 import {
   PLAYGROUND_SAMPLES,
+  parseEmbedDiagramFlag,
   parseEmbedMode,
   parseEmbedTheme,
   type EmbedMode,
@@ -12,7 +13,15 @@ export function applyEarlyEmbedState(
   const params = new URLSearchParams(win.location.search);
   const embedMode = parseEmbedMode(params.get("embed"));
   const requestedTheme = parseEmbedTheme(params.get("theme"));
+  const diagramFlag = parseEmbedDiagramFlag(params.get("diagram"));
   const root = doc.documentElement;
+
+  const diagramEnabled =
+    diagramFlag !== null ? diagramFlag : embedMode !== "table";
+  if (!diagramEnabled) {
+    root.classList.add("pg-no-diagram");
+    root.dataset.diagram = "off";
+  }
 
   if (embedMode) {
     root.classList.add("pg-embed", `pg-embed-${embedMode}`);

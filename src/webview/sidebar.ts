@@ -460,10 +460,14 @@ export function createSidebarController(deps: {
   }
 
   function syncSidebarActiveState(): void {
-    const activeTable = state.pendingTable ?? getActiveTable(state.source);
-    const contextTable = state.pendingTable
-      ? null
-      : getContextTable(state.source);
+    const activeTable =
+      state.activeView === "diagram"
+        ? state.diagram.selectedTable
+        : (state.pendingTable ?? getActiveTable(state.source));
+    const contextTable =
+      state.activeView === "diagram" || state.pendingTable
+        ? null
+        : getContextTable(state.source);
     let sidebarTargetEl: Element | null = null;
     document.querySelectorAll(".tree-table").forEach((el) => {
       const tName = el.getAttribute("data-table");

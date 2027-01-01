@@ -7,6 +7,7 @@ import { afterAll, beforeAll, describe, it } from "vitest";
 import { Window } from "happy-dom";
 import { applyEarlyEmbedState } from "../../src/playground/embedInit";
 import { initPlayground } from "../../src/playground/main";
+import { parseEmbedDiagramFlag } from "../../src/playground/protocol";
 import { DuckDBWasmProvider } from "../../src/web/duckdbWasmProvider";
 import { WebSessionController } from "../../src/web/webSession";
 import { generatePlaygroundSamples } from "../generate-playground-samples.mjs";
@@ -606,6 +607,15 @@ describe("DripView Web Playground embed modes & postMessage v1 bridge", () => {
         idle: true,
         theme: "light",
         prefersLight: false,
+        noDiagram: true,
+      },
+      {
+        url: "https://jonasfoe.github.io/dripview/?embed=table&diagram=1",
+        mode: "table",
+        idle: true,
+        theme: "dark",
+        prefersLight: false,
+        noDiagram: false,
       },
       {
         url: "https://jonasfoe.github.io/dripview/?embed=browser&sample=warehouse",
@@ -613,6 +623,15 @@ describe("DripView Web Playground embed modes & postMessage v1 bridge", () => {
         idle: false,
         theme: "dark",
         prefersLight: false,
+        noDiagram: false,
+      },
+      {
+        url: "https://jonasfoe.github.io/dripview/?embed=browser&diagram=0",
+        mode: "browser",
+        idle: true,
+        theme: "dark",
+        prefersLight: false,
+        noDiagram: true,
       },
       {
         url: "https://jonasfoe.github.io/dripview/?embed=full&url=https://example.com/data.parquet",
@@ -620,8 +639,18 @@ describe("DripView Web Playground embed modes & postMessage v1 bridge", () => {
         idle: false,
         theme: "light",
         prefersLight: true,
+        noDiagram: false,
       },
     ];
+
+    assert.equal(parseEmbedDiagramFlag("1"), true);
+    assert.equal(parseEmbedDiagramFlag("true"), true);
+    assert.equal(parseEmbedDiagramFlag("on"), true);
+    assert.equal(parseEmbedDiagramFlag("0"), false);
+    assert.equal(parseEmbedDiagramFlag("false"), false);
+    assert.equal(parseEmbedDiagramFlag("off"), false);
+    assert.equal(parseEmbedDiagramFlag(null), null);
+    assert.equal(parseEmbedDiagramFlag("maybe"), null);
 
     for (const tc of cases) {
       const win = new Window({ url: tc.url });
@@ -648,6 +677,10 @@ describe("DripView Web Playground embed modes & postMessage v1 bridge", () => {
         assert.equal(
           win.document.documentElement.classList.contains("pg-embed-idle"),
           tc.idle
+        );
+        assert.equal(
+          win.document.documentElement.classList.contains("pg-no-diagram"),
+          tc.noDiagram
         );
         assert.equal(win.document.documentElement.dataset.theme, tc.theme);
       } finally {

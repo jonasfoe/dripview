@@ -4,6 +4,7 @@ export interface ViewerHtmlOptions {
   styleHref: string;
   scriptHref: string;
   editorHref: string;
+  diagramHref?: string;
   nonce: string;
   csp: string;
   modKey: "Cmd" | "Ctrl";
@@ -175,6 +176,7 @@ ${bodyPrefixBlock}  <div class="app">
       <div class="workspace-bar" id="workspace-bar">
         <div class="view-toggle-left" id="view-toggle-left" style="display:none">
           <button class="view-btn active" id="table-view-btn">Table</button>
+          <button class="view-btn" id="diagram-view-btn" style="display:none" title="Schema &amp; ER Diagram">Diagram</button>
           <button class="view-btn" id="chart-view-btn">Chart</button>
           <button class="view-btn" id="diff-view-btn" style="display:none">Diff</button>
         </div>
@@ -306,6 +308,46 @@ ${bodyPrefixBlock}  <div class="app">
             </div>
           </div>
           <div class="chart-canvas" id="chart-canvas"></div>
+        </div>
+        <div class="diagram-panel" id="diagram-panel" data-diagram-src="${opts.diagramHref ? esc(opts.diagramHref) : ""}" data-csp-nonce="${opts.nonce}" style="display:none">
+          <div class="diagram-controls">
+            <div class="diagram-control-group diagram-filter-group">
+              <input type="text" class="diagram-filter-input" id="diagram-filter" placeholder="Filter tables…" autocomplete="off" spellcheck="false" aria-label="Filter tables in diagram" />
+            </div>
+            <div class="diagram-control-group">
+              <label for="diagram-direction">Layout</label>
+              <select class="builder-select" id="diagram-direction">
+                <option value="RIGHT" selected>Left → Right</option>
+                <option value="DOWN">Top → Bottom</option>
+              </select>
+            </div>
+            <div class="diagram-control-group" id="diagram-schema-group" style="display:none">
+              <label for="diagram-schema-filter">Schema</label>
+              <select class="builder-select" id="diagram-schema-filter" aria-label="Filter diagram by schema"></select>
+            </div>
+            <button type="button" class="btn btn-secondary btn-sm diagram-toggle-btn" id="diagram-keys-only-btn" aria-pressed="false" title="Show only primary, foreign, and unique key columns">Keys only</button>
+            <button type="button" class="btn btn-secondary btn-sm diagram-toggle-btn" id="diagram-views-btn" aria-pressed="false" style="display:none" title="Show or hide database views in the diagram">Views</button>
+            <button type="button" class="btn btn-secondary btn-sm diagram-toggle-btn" id="diagram-inferred-btn" aria-pressed="false" title="Show inferred candidate foreign-key links (*_id name matching)">Inferred</button>
+            <button type="button" class="btn btn-secondary btn-sm diagram-toggle-btn" id="diagram-isolate-btn" aria-pressed="false" style="display:none" title="Show only the selected table and its directly linked neighbors">Isolate</button>
+            <div class="diagram-actions">
+              <div class="diagram-zoom-group" role="group" aria-label="Diagram zoom controls">
+                <button type="button" class="icon-btn diagram-zoom-btn" id="diagram-zoom-out-btn" title="Zoom out" aria-label="Zoom out">−</button>
+                <span class="diagram-zoom-label" id="diagram-zoom-label">100%</span>
+                <button type="button" class="icon-btn diagram-zoom-btn" id="diagram-zoom-in-btn" title="Zoom in" aria-label="Zoom in">+</button>
+              </div>
+              <button type="button" class="btn btn-secondary btn-sm" id="diagram-fit-btn" title="Fit diagram to viewport">Fit</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="diagram-reset-layout-btn" title="Re-run automatic layout">Reset</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="diagram-export-svg-btn" title="Save ER diagram as SVG image" disabled>Save SVG</button>
+            </div>
+          </div>
+          <div class="diagram-viewport" id="diagram-viewport" tabindex="0">
+            <div class="diagram-stage" id="diagram-stage">
+              <svg class="diagram-edges-svg" id="diagram-edges-svg" aria-hidden="true"></svg>
+              <div class="diagram-nodes-layer" id="diagram-nodes-layer"></div>
+            </div>
+            <div class="diagram-status" id="diagram-status" style="display:none"></div>
+            <div class="diagram-tooltip" id="diagram-tooltip" role="tooltip" style="display:none"></div>
+          </div>
         </div>
         <div class="diff-panel" id="diff-panel" style="display:none">
           <div class="diff-summary" id="diff-summary"></div>

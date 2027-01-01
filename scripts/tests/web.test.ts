@@ -1231,4 +1231,91 @@ describe("web extension foundation", () => {
       checkConn.close();
     }
   });
+
+  it("detaches internal __db_* catalog when disposing a DuckDBWasmProvider opened on a .duckdb file", async () => {
+    const { DuckDBInstance } = await import("@duckdb/node-api");
+    const tmpDir = mkdtempSync(join(tmpdir(), "dripview-web-detach-"));
+    const dbFile = join(tmpDir, "detach_test.duckdb");
+    let dbBytes;
+    try {
+      const inst = await DuckDBInstance.create(":memory:");
+      const conn = await inst.connect();
+      try {
+        const escaped = dbFile.replace(/\\/g, "/").replace(/'/g, "''");
+        await conn.run(`
+          SET storage_compatibility_version = 'v1.0.0';
+          ATTACH '${escaped}' AS d;
+          CREATE TABLE d.customers (id INTEGER PRIMARY KEY, name VARCHAR);
+          INSERT INTO d.customers VALUES (1, 'Acme');
+          CHECKPOINT d;
+          DETACH d;
+        `);
+      } finally {
+        conn.closeSync();
+        inst.closeSync();
+      }
+      dbBytes = new Uint8Array(readFileSync(dbFile));
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+
+    const duckdb = require("@duckdb/duckdb-wasm/blocking");
+    const distDir = join(REPO_ROOT, "node_modules/@duckdb/duckdb-wasm/dist");
+    const sharedDb = await duckdb.createDuckDB(
+      {
+        mvp: {
+          mainModule: join(distDir, "duckdb-mvp.wasm"),
+          mainWorker: join(distDir, "duckdb-node-mvp.worker.cjs"),
+        },
+        eh: {
+          mainModule: join(distDir, "duckdb-eh.wasm"),
+          mainWorker: join(distDir, "duckdb-node-eh.worker.cjs"),
+        },
+      },
+      new duckdb.VoidLogger(),
+      duckdb.NODE_RUNTIME
+    );
+    await sharedDb.instantiate();
+    sharedDb.open({});
+
+    const { DuckDBWasmProvider } = webMods;
+    const provider = new DuckDBWasmProvider({
+      fileName: "detach_test.duckdb",
+      filePath: "detach_test.duckdb",
+      bytes: dbBytes,
+      getSharedDb: async () => sharedDb,
+    });
+    await provider.connect();
+    const schema = await provider.getSchema({ lazyCounts: true });
+    assert.deepEqual(
+      schema.tables.map((t) => t.name),
+      ["customers"]
+    );
+    const catalogBefore = schema.tables[0].catalog;
+    assert.ok(catalogBefore && catalogBefore.startsWith("__db_"));
+
+    provider.dispose();
+
+    const checkConn = sharedDb.connect();
+    try {
+      const dbRes = checkConn.query(
+        "SELECT database_name FROM duckdb_databases()"
+      );
+      const dbNames = dbRes
+        .toArray()
+        .map((r) => String(r.toJSON().database_name ?? ""));
+      assert.equal(
+        dbNames.includes(catalogBefore),
+        false,
+        `expected ${catalogBefore} to be detached, got: ${JSON.stringify(dbNames)}`
+      );
+      assert.equal(
+        dbNames.some((n) => n.startsWith("__db_")),
+        false,
+        `unexpected leaked __db_* catalog(s): ${JSON.stringify(dbNames)}`
+      );
+    } finally {
+      checkConn.close();
+    }
+  });
 });

@@ -19,6 +19,9 @@ export function getViewerHtml(
   const editorScriptUri = wv.asWebviewUri(
     vscode.Uri.joinPath(extensionUri, "dist", "editor.js")
   );
+  const diagramScriptUri = wv.asWebviewUri(
+    vscode.Uri.joinPath(extensionUri, "dist", "diagram.js")
+  );
   const nonce = getNonce();
   const fileName = displayLabel || path.basename(filePath);
   const modKey = process.platform === "darwin" ? "Cmd" : "Ctrl";
@@ -29,6 +32,7 @@ export function getViewerHtml(
     styleHref: String(styleUri),
     scriptHref: String(scriptUri),
     editorHref: String(editorScriptUri),
+    diagramHref: String(diagramScriptUri),
     nonce,
     csp: `default-src 'none'; img-src data:; style-src ${wv.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}';`,
     modKey,

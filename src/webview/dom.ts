@@ -61,11 +61,12 @@ export interface WebviewElements {
   viewToggleRight: HTMLElement;
   tableViewBtn: HTMLElement;
   chartViewBtn: HTMLButtonElement;
+  diagramViewBtn: HTMLButtonElement;
   diffViewBtn: HTMLElement;
   gitUnifiedDiffBtn: HTMLButtonElement;
   sparklinesBtn: HTMLButtonElement;
-  snapshotBtn: HTMLElement;
-  compareBtn: HTMLElement;
+  snapshotBtn: HTMLButtonElement;
+  compareBtn: HTMLButtonElement;
   chartPanel: HTMLElement;
   chartTypeSelect: HTMLSelectElement;
   chartXColSelect: HTMLSelectElement;
@@ -85,6 +86,27 @@ export interface WebviewElements {
   chartEditSqlBtn: HTMLButtonElement;
   chartExportSvgBtn: HTMLButtonElement;
   chartCanvas: HTMLElement;
+  diagramPanel: HTMLElement;
+  diagramFilterInput: HTMLInputElement;
+  diagramDirectionSelect: HTMLSelectElement;
+  diagramSchemaGroup: HTMLElement;
+  diagramSchemaSelect: HTMLSelectElement;
+  diagramKeysOnlyBtn: HTMLButtonElement;
+  diagramViewsBtn: HTMLButtonElement;
+  diagramInferredBtn: HTMLButtonElement;
+  diagramIsolateBtn: HTMLButtonElement;
+  diagramZoomOutBtn: HTMLButtonElement;
+  diagramZoomLabel: HTMLElement;
+  diagramZoomInBtn: HTMLButtonElement;
+  diagramFitBtn: HTMLButtonElement;
+  diagramResetLayoutBtn: HTMLButtonElement;
+  diagramExportSvgBtn: HTMLButtonElement;
+  diagramViewport: HTMLElement;
+  diagramStage: HTMLElement;
+  diagramEdgesSvg: SVGSVGElement;
+  diagramNodesLayer: HTMLElement;
+  diagramStatus: HTMLElement;
+  diagramTooltip: HTMLElement;
   diffPanel: HTMLElement;
   diffSummary: HTMLElement;
   diffGrid: HTMLElement;
@@ -162,11 +184,12 @@ export function getElements(): WebviewElements {
     viewToggleRight: $("view-toggle-right"),
     tableViewBtn: $("table-view-btn"),
     chartViewBtn: $("chart-view-btn") as HTMLButtonElement,
+    diagramViewBtn: $("diagram-view-btn") as HTMLButtonElement,
     diffViewBtn: $("diff-view-btn"),
     gitUnifiedDiffBtn: $("git-unified-diff-btn") as HTMLButtonElement,
     sparklinesBtn: $("sparklines-btn") as HTMLButtonElement,
-    snapshotBtn: $("snapshot-btn"),
-    compareBtn: $("compare-btn"),
+    snapshotBtn: $("snapshot-btn") as HTMLButtonElement,
+    compareBtn: $("compare-btn") as HTMLButtonElement,
     chartPanel: $("chart-panel"),
     chartTypeSelect: $("chart-type") as HTMLSelectElement,
     chartXColSelect: $("chart-x-col") as HTMLSelectElement,
@@ -186,6 +209,27 @@ export function getElements(): WebviewElements {
     chartEditSqlBtn: $("chart-edit-sql-btn") as HTMLButtonElement,
     chartExportSvgBtn: $("chart-export-svg-btn") as HTMLButtonElement,
     chartCanvas: $("chart-canvas"),
+    diagramPanel: $("diagram-panel"),
+    diagramFilterInput: $("diagram-filter") as HTMLInputElement,
+    diagramDirectionSelect: $("diagram-direction") as HTMLSelectElement,
+    diagramSchemaGroup: $("diagram-schema-group"),
+    diagramSchemaSelect: $("diagram-schema-filter") as HTMLSelectElement,
+    diagramKeysOnlyBtn: $("diagram-keys-only-btn") as HTMLButtonElement,
+    diagramViewsBtn: $("diagram-views-btn") as HTMLButtonElement,
+    diagramInferredBtn: $("diagram-inferred-btn") as HTMLButtonElement,
+    diagramIsolateBtn: $("diagram-isolate-btn") as HTMLButtonElement,
+    diagramZoomOutBtn: $("diagram-zoom-out-btn") as HTMLButtonElement,
+    diagramZoomLabel: $("diagram-zoom-label"),
+    diagramZoomInBtn: $("diagram-zoom-in-btn") as HTMLButtonElement,
+    diagramFitBtn: $("diagram-fit-btn") as HTMLButtonElement,
+    diagramResetLayoutBtn: $("diagram-reset-layout-btn") as HTMLButtonElement,
+    diagramExportSvgBtn: $("diagram-export-svg-btn") as HTMLButtonElement,
+    diagramViewport: $("diagram-viewport"),
+    diagramStage: $("diagram-stage"),
+    diagramEdgesSvg: $("diagram-edges-svg") as unknown as SVGSVGElement,
+    diagramNodesLayer: $("diagram-nodes-layer"),
+    diagramStatus: $("diagram-status"),
+    diagramTooltip: $("diagram-tooltip"),
     diffPanel: $("diff-panel"),
     diffSummary: $("diff-summary"),
     diffGrid: $("diff-grid"),

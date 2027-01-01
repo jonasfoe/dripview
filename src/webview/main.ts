@@ -11,6 +11,7 @@ import {
 import { getHostBridge } from "./bridge";
 import { createCellPreviewController } from "./cellPreview";
 import { createChartsController } from "./charts";
+import { createDiagramController } from "./diagram";
 import { createDiffController } from "./diff";
 import { createUiChrome, getElements } from "./dom";
 import { createEditor, type EditorController } from "./editor";
@@ -465,8 +466,20 @@ sidebar = createSidebarController({
   els,
   bridge,
   ui,
-  onSelectTable: selectTable,
-  onSelectColumn: selectColumn,
+  onSelectTable: (tableName) => {
+    if (state.activeView === "diagram") {
+      diagram.focusTable(tableName);
+      return;
+    }
+    selectTable(tableName);
+  },
+  onSelectColumn: (tableName, colName) => {
+    if (state.activeView === "diagram") {
+      diagram.focusColumn(tableName, colName);
+      return;
+    }
+    selectColumn(tableName, colName);
+  },
   onOpenTableDiff: (tableName) => {
     if (
       state.diff.hasDiff &&
@@ -500,6 +513,26 @@ const charts = createChartsController({
   },
 });
 
+const diagram = createDiagramController({
+  state,
+  els,
+  bridge,
+  ui,
+  onOpenTable: (tableName) => {
+    switchView("table");
+    selectTable(tableName);
+  },
+  onOpenJoinSql: (sql) => {
+    switchView("table");
+    editor.setValue(sql);
+    state.editorDirty = true;
+    updateResetButtonVisibility();
+    editor.focus();
+    runQuery();
+  },
+  onSelectionChanged: () => sidebar.syncSidebarActiveState(),
+});
+
 const diff = createDiffController({
   state,
   els,
@@ -509,6 +542,7 @@ const diff = createDiffController({
   onDiffTablesUpdated: () => sidebar.renderSchemaTree(),
   onViewChanged: (view) => {
     inspector.syncVisibilityForActiveView(view);
+    syncTableActionButtons();
   },
 });
 
@@ -761,34 +795,27 @@ function renderResult(result: QueryResultMsg): void {
   syncChartAvailability();
 
   if (state.activeView === "chart" && state.engineState.engineKind !== "native") {
-    els.gridWrapper.style.display = "none";
-    els.chartPanel.style.display = "flex";
-    els.diffPanel.style.display = "none";
-    els.diffViewBtn.classList.remove("active");
+    applyActiveViewDom("chart");
     sparklines.syncButton();
     charts.populateChartControls();
     charts.ensureChartData();
-  } else if (state.activeView === "diff") {
-    state.activeView = "table";
-    els.tableViewBtn.classList.add("active");
-    els.chartViewBtn.classList.remove("active");
-    els.diffViewBtn.classList.remove("active");
-    els.gridWrapper.style.display = "flex";
-    els.chartPanel.style.display = "none";
-    els.diffPanel.style.display = "none";
+  } else if (state.activeView === "diagram" && result.preserveView) {
+    applyActiveViewDom("diagram");
+    grid.renderGrid();
+    sparklines.syncButton();
+  } else if (state.activeView === "diff" || state.activeView === "diagram") {
+    applyActiveViewDom("table");
     inspector.syncVisibilityForActiveView("table");
     sidebar.syncSidebarActiveState();
     sparklines.syncTableView();
     grid.renderGrid();
   } else {
-    els.diffViewBtn.classList.remove("active");
-    els.gridWrapper.style.display = "flex";
-    els.chartPanel.style.display = "none";
-    els.diffPanel.style.display = "none";
+    applyActiveViewDom("table");
     grid.renderGrid();
     sparklines.requestForCurrentResult();
   }
 
+  syncTableActionButtons();
   grid.renderPagination();
   editor.scheduleIdleHydration?.();
   if (
@@ -800,6 +827,12 @@ function renderResult(result: QueryResultMsg): void {
   } else {
     inspector.syncForNewResult();
   }
+}
+
+function syncTableActionButtons(): void {
+  const notTable = state.activeView !== "table";
+  els.snapshotBtn.disabled = notTable;
+  els.compareBtn.disabled = notTable;
 }
 
 function syncChartAvailability(): void {
@@ -817,11 +850,48 @@ function syncChartAvailability(): void {
   }
 }
 
-function switchView(view: "table" | "chart" | "diff"): void {
+function isDiagramDisabledByEmbed(): boolean {
+  return document.documentElement.classList.contains("pg-no-diagram");
+}
+
+function syncDiagramAvailability(): void {
+  const available =
+    !isDiagramDisabledByEmbed() && state.schemaTables.length > 0;
+  els.diagramViewBtn.style.display = available ? "" : "none";
+  if (!available && state.activeView === "diagram") {
+    switchView("table");
+  }
+}
+
+function applyActiveViewDom(
+  view: "table" | "chart" | "diagram" | "diff"
+): void {
+  state.activeView = view;
+  els.tableViewBtn.classList.toggle("active", view === "table");
+  els.chartViewBtn.classList.toggle("active", view === "chart");
+  els.diagramViewBtn.classList.toggle("active", view === "diagram");
+  els.diffViewBtn.classList.toggle("active", view === "diff");
+  if (view === "diagram") {
+    els.emptyState.style.display = "none";
+  }
+  els.gridWrapper.style.display = view === "table" ? "flex" : "none";
+  els.chartPanel.style.display = view === "chart" ? "flex" : "none";
+  els.diagramPanel.style.display = view === "diagram" ? "flex" : "none";
+  els.diffPanel.style.display = view === "diff" ? "flex" : "none";
+}
+
+function switchView(
+  view: "table" | "chart" | "diagram" | "diff",
+  opts?: { skipAutoSelect?: boolean }
+): void {
   if (view === "chart" && state.engineState.engineKind === "native") {
     return;
   }
+  if (view === "diagram" && isDiagramDisabledByEmbed()) {
+    return;
+  }
   if (
+    !opts?.skipAutoSelect &&
     view === "table" &&
     state.source.kind === "empty" &&
     state.schemaTables.length > 0 &&
@@ -830,22 +900,18 @@ function switchView(view: "table" | "chart" | "diff"): void {
     selectTable(state.schemaTables[0].name, undefined, { skipHistory: true });
     return;
   }
-  state.activeView = view;
-  els.tableViewBtn.classList.toggle("active", view === "table");
-  els.chartViewBtn.classList.toggle("active", view === "chart");
-  els.diffViewBtn.classList.toggle("active", view === "diff");
-
-  els.gridWrapper.style.display = view === "table" ? "flex" : "none";
-  els.chartPanel.style.display = view === "chart" ? "flex" : "none";
-  els.diffPanel.style.display = view === "diff" ? "flex" : "none";
+  applyActiveViewDom(view);
   inspector.syncVisibilityForActiveView(view);
 
   if (view === "chart") {
     charts.populateChartControls();
     charts.ensureChartData();
+  } else if (view === "diagram") {
+    diagram.ensureDiagramLoaded();
   }
   sidebar.syncSidebarActiveState();
   sparklines.syncTableView();
+  syncTableActionButtons();
   grid.renderPagination();
 }
 
@@ -1135,6 +1201,8 @@ bridge.onMessage((msg: WebviewIncomingMessage) => {
       state.chart.loading = false;
       state.chart.requestKey = null;
       state.chart.pendingRequestKey = null;
+      diagram.reset();
+      els.diagramViewBtn.style.display = "none";
       state.sparklines.requestGen++;
       state.sparklines.byColumn.clear();
       state.sparklines.requestedColumns.clear();
@@ -1145,8 +1213,10 @@ bridge.onMessage((msg: WebviewIncomingMessage) => {
       state.source = { kind: "empty" };
       state.columns = [];
       state.rows = [];
+      state.schemaTables = [];
+      sidebar.renderSchemaTree();
       if (state.activeView !== "table") {
-        switchView("table");
+        switchView("table", { skipAutoSelect: true });
       }
       ui.clearError();
       ui.showLoading();
@@ -1177,12 +1247,17 @@ bridge.onMessage((msg: WebviewIncomingMessage) => {
         sidebar.renderSchemaTree();
       }
       editor.updateSchema(state.schemaTables, state.engineState.sqlDialect);
+      syncDiagramAvailability();
+      diagram.markDirty();
       syncEmptyState();
       if (!state.isLoadingResult) {
         ui.hideLoading();
       }
       break;
     }
+    case "diagramSchema":
+      diagram.handleDiagramSchema(msg);
+      break;
     case "queryResult":
       renderResult(msg);
       ui.hideLoading();
@@ -1439,6 +1514,7 @@ els.cancelQueryBtn.addEventListener("click", () => {
 
 els.tableViewBtn.addEventListener("click", () => switchView("table"));
 els.chartViewBtn.addEventListener("click", () => switchView("chart"));
+els.diagramViewBtn.addEventListener("click", () => switchView("diagram"));
 els.diffViewBtn.addEventListener("click", () => switchView("diff"));
 els.sparklinesBtn.addEventListener("click", (e) => {
   e.stopPropagation();
@@ -1540,6 +1616,8 @@ document.addEventListener("keydown", (e) => {
       selection.clearCellSelection();
     } else if (!hadOverlay && state.highlight) {
       grid.clearHighlight();
+    } else if (!hadOverlay && state.activeView === "diagram") {
+      diagram.clearSelection();
     } else if (!hadOverlay && state.inspector.open) {
       inspector.close();
     }
@@ -1552,4 +1630,5 @@ document.addEventListener("click", () => {
 });
 
 syncChartAvailability();
+syncTableActionButtons();
 bridge.postMessage({ type: "ready" });

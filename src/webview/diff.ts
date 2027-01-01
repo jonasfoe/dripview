@@ -36,6 +36,7 @@ export function createDiffController(deps: {
   let activeDocClickTimer: ReturnType<typeof setTimeout> | null = null;
 
   function takeSnapshot(): void {
+    if (state.activeView !== "table") return;
     const resultId = getResultId(state.source);
     if (!state.columns.length || resultId === null) return;
     bridge.postMessage({ type: "takeSnapshot", resultId });
@@ -56,7 +57,7 @@ export function createDiffController(deps: {
   }
 
   function showDiffView(): void {
-    if (!state.diff.hasSnapshot) return;
+    if (state.activeView !== "table" || !state.diff.hasSnapshot) return;
     ui.showLoading();
     bridge.postMessage({
       type: "compareSnapshot",
@@ -452,10 +453,12 @@ export function createDiffController(deps: {
     els.emptyState.style.display = "none";
     els.gridWrapper.style.display = "none";
     els.chartPanel.style.display = "none";
+    els.diagramPanel.style.display = "none";
     els.diffPanel.style.display = "flex";
     els.diffViewBtn.style.display = "";
     els.tableViewBtn.classList.remove("active");
     els.chartViewBtn.classList.remove("active");
+    els.diagramViewBtn.classList.remove("active");
     els.diffViewBtn.classList.add("active");
     els.sparklinesBtn.style.display = "none";
     ui.setViewControlsVisible(true);

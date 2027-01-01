@@ -64,6 +64,7 @@ Forked from [caioricciuti/vs-duckdb-viewer](https://github.com/caioricciuti/vs-d
 - **Sorting & filter chips** — Click headers to sort or right-click headers and cells to apply full-dataset filter chips, with one-click **Edit in SQL**.
 - **SQL editor** — Resizable CodeMirror 6 editor with DuckDB autocomplete, run-selection (`Ctrl/Cmd+Enter`), query cancellation, one-click reset (`↺`), and view/editor Undo & Redo.
 - **Sparklines, inspector & charts** — Toggle inline column-header sparklines (histograms, category bars, null rates), inspect full distributions in a side drawer, plot DuckDB-powered charts, or run `SUMMARIZE` / `DESCRIBE`.
+- **Schema & ER diagram** — Explore multi-table schemas on an interactive pan/zoom canvas with foreign keys, SQL comments on hover, click-to-JOIN, and SVG export.
 - **Inline image preview** — Preview `BLOB`, `{bytes, path}` struct, and base64/`data:image` cells inline with Fit/100% zoom, dimensions, and one-click download.
 - **Git diff & key-column compare** — Inspect SCM `git:` revisions or launch unified Git, snapshot, and table-to-table diffs with schema badges and key-column matching.
 - **Safe browsing, copy & export** — Paginated host-side browsing with cell truncation on large values, spreadsheet-ready TSV range copy, and CSV/Parquet/JSON file export.

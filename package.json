@@ -545,6 +545,7 @@
     "@types/node": "^25.9.13",
     "@types/vscode": "^1.100.0",
     "@vitest/coverage-v8": "^5.1.2",
+    "elkjs": "^0.12.2",
     "esbuild": "^0.28.2",
     "happy-dom": "^21.0.4",
     "oxlint": "^1.100.0",

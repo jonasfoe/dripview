@@ -684,6 +684,7 @@ export class DripViewSession implements vscode.Disposable {
             source: prevSource,
             page: prevPage,
             navGen: opGen,
+            preserveView: true,
           });
         }
       }
@@ -1403,6 +1404,7 @@ export class DripViewSession implements vscode.Disposable {
                 source: prevSource,
                 page,
                 navGen: opGen,
+                preserveView: true,
               });
               if (isStale()) break;
               if (!prevFilters?.length) {
@@ -1453,6 +1455,7 @@ export class DripViewSession implements vscode.Disposable {
                     initialFilters,
                     initialSort: { colIdx, dir },
                     navGen: opGen,
+                    preserveView: true,
                   });
                 } else {
                   await this.core.postQueryResult(result, {
@@ -1464,6 +1467,7 @@ export class DripViewSession implements vscode.Disposable {
                     },
                     initialFilters,
                     navGen: opGen,
+                    preserveView: true,
                   });
                 }
               } else if (prevSource.sortColumn && prevSource.sqlAlreadySorted) {
@@ -1479,6 +1483,7 @@ export class DripViewSession implements vscode.Disposable {
                   },
                   initialFilters,
                   navGen: opGen,
+                  preserveView: true,
                 });
               } else {
                 await this.core.postQueryResult(result, {
@@ -1490,6 +1495,7 @@ export class DripViewSession implements vscode.Disposable {
                   },
                   initialFilters,
                   navGen: opGen,
+                  preserveView: true,
                 });
               }
             } else if (schema.tables.length > 0) {

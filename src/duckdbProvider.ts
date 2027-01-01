@@ -77,6 +77,11 @@ import {
 import { formatWkbAsWkt } from "./wkb";
 import { parseRemoteDatasetUri } from "./remoteDatasetUri";
 import {
+  extractDuckDbDiagramMetadata,
+  type RemoteAttachedDiagramSource,
+  type SqliteDiagramSource,
+} from "./diagramMetadata";
+import {
   MAX_QUERY_ROWS,
   PAGE_SIZE,
   buildWhereClauseSql,
@@ -85,6 +90,7 @@ import {
   type ColumnInfo,
   type DatasetStateMsg,
   type DeepLinkTarget,
+  type DiagramSchemaData,
   type GitRevisionContext,
   type SchemaInfo,
   type SchemaTable,
@@ -970,6 +976,61 @@ export class DuckDBProvider implements IDataProvider {
       };
       await this.attachSource(activeConn, src);
       return safeAlias;
+    });
+  }
+
+  async getDiagramMetadata(schema: SchemaInfo): Promise<DiagramSchemaData> {
+    return this.withConnection(async (conn) => {
+      const sqliteSources: SqliteDiagramSource[] = [];
+      const remoteAttachedSources: RemoteAttachedDiagramSource[] = [];
+      let currentDb: string | null = null;
+      const getCurrentDb = async () => {
+        if (currentDb === null) {
+          const dbRes = await conn.runAndReadAll("SELECT current_database()");
+          currentDb = String(dbRes.getRows()[0]?.[0] ?? "main");
+        }
+        return currentDb;
+      };
+      if (this.adapter.kind === "sqlite") {
+        sqliteSources.push({
+          catalog: await getCurrentDb(),
+          filePath: this.filePath,
+        });
+      } else if (
+        this.adapter.kind === "remote" &&
+        (this.dialect === "postgres" || this.dialect === "mysql")
+      ) {
+        remoteAttachedSources.push({
+          catalog: await getCurrentDb(),
+          dialect: this.dialect,
+        });
+      }
+      for (const src of this.attachedSources) {
+        if (src.kind === "sqlite") {
+          sqliteSources.push({ catalog: src.alias, filePath: src.filePath });
+        } else if (src.kind === "postgres" || src.kind === "mysql") {
+          remoteAttachedSources.push({ catalog: src.alias, dialect: src.kind });
+        }
+      }
+      const opts: {
+        sqliteSources?: SqliteDiagramSource[];
+        remoteAttachedSources?: RemoteAttachedDiagramSource[];
+      } = {};
+      if (sqliteSources.length > 0) opts.sqliteSources = sqliteSources;
+      if (remoteAttachedSources.length > 0) {
+        opts.remoteAttachedSources = remoteAttachedSources;
+      }
+      return extractDuckDbDiagramMetadata(
+        schema,
+        async (sql) => {
+          const reader = await conn.runAndReadAll(sql);
+          return {
+            columns: extractColumns(reader),
+            rows: readSafeJsRows(reader),
+          };
+        },
+        Object.keys(opts).length > 0 ? opts : undefined
+      );
     });
   }
 

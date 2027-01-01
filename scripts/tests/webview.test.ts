@@ -2370,4 +2370,1039 @@ describe("DripView webview DOM smoke tests", () => {
       await view.close();
     }
   });
+
+  it("diagram tab fetches schema metadata, renders comments on hover, toggles keys/inferred, and runs JOIN on edge click", async () => {
+    const view = await mountWebview();
+    const { document, posted, send, win } = view;
+    try {
+      const diagramBtn = document.getElementById("diagram-view-btn");
+      assert.ok(diagramBtn);
+      assert.equal(diagramBtn.style.display, "none");
+
+      send({
+        type: "schemaLoaded",
+        schema: {
+          tables: [
+            {
+              name: "customers",
+              tableName: "customers",
+              rowCount: 10,
+              columns: [
+                { name: "customer_id", type: "BIGINT" },
+                { name: "email", type: "VARCHAR" },
+              ],
+            },
+            {
+              name: "orders",
+              tableName: "orders",
+              rowCount: 25,
+              columns: [
+                { name: "order_id", type: "BIGINT" },
+                { name: "customer_id", type: "BIGINT" },
+                { name: "coupon_id", type: "BIGINT" },
+              ],
+            },
+          ],
+        },
+      });
+      assert.notEqual(diagramBtn.style.display, "none");
+
+      diagramBtn.click();
+      assert.equal(document.getElementById("diagram-panel").style.display, "flex");
+      assert.ok(posted.some((m) => m.type === "getDiagramSchema"));
+
+      send({
+        type: "diagramSchema",
+        diagram: {
+          hasExplicitForeignKeys: true,
+          inferredCount: 1,
+          tables: [
+            {
+              id: "customers",
+              name: "customers",
+              tableName: "customers",
+              kind: "table",
+              rowCount: 10,
+              comment: "Customer accounts directory",
+              columns: [
+                { name: "customer_id", type: "BIGINT", isPrimaryKey: true, nullable: false },
+                { name: "email", type: "VARCHAR", isUnique: true, comment: "Primary contact email" },
+              ],
+            },
+            {
+              id: "orders",
+              name: "orders",
+              tableName: "orders",
+              kind: "table",
+              rowCount: 25,
+              columns: [
+                { name: "order_id", type: "BIGINT", isPrimaryKey: true, nullable: false },
+                { name: "customer_id", type: "BIGINT", isForeignKey: true, nullable: false, comment: "Buyer FK" },
+                { name: "notes", type: "VARCHAR" },
+              ],
+            },
+          ],
+          relations: [
+            {
+              id: "fk_1",
+              fromTable: "orders",
+              fromColumns: ["customer_id"],
+              toTable: "customers",
+              toColumns: ["customer_id"],
+              source: "explicit",
+              cardinality: "many-to-one",
+            },
+            {
+              id: "inf_1",
+              fromTable: "orders",
+              fromColumns: ["notes"],
+              toTable: "customers",
+              toColumns: ["email"],
+              source: "inferred",
+              cardinality: "many-to-one",
+            },
+          ],
+        },
+      });
+
+      // Allow async fallback layout task to flush
+      await new Promise((r) => setTimeout(r, 20));
+
+      const nodes = document.querySelectorAll(".diagram-node");
+      assert.equal(nodes.length, 2);
+      assert.equal(document.querySelectorAll(".diagram-key-badge.is-pk").length, 2);
+      assert.equal(document.querySelectorAll(".diagram-key-badge.is-fk").length, 1);
+      assert.equal(document.querySelectorAll(".diagram-comment-icon").length, 3);
+      assert.equal(document.querySelectorAll(".diagram-edge").length, 1);
+
+      // Semantic type dots sit flush at the very right of .diagram-col-right and honor semanticTypeColoring
+      const idRight = document.querySelector(
+        '.diagram-col-row[data-col-key="customers\0customer_id"] .diagram-col-right'
+      );
+      assert.ok(idRight?.classList.contains("col-type-number"));
+      assert.ok(idRight?.lastElementChild?.classList.contains("col-type-dot"));
+      const emailRight = document.querySelector(
+        '.diagram-col-row[data-col-key="customers\0email"] .diagram-col-right'
+      );
+      assert.ok(emailRight?.classList.contains("col-type-text"));
+      assert.ok(emailRight?.lastElementChild?.classList.contains("col-type-dot"));
+      send({
+        type: "settingsUpdated",
+        settings: {
+          semanticTypeColoring: false,
+          columnHoverHighlight: true,
+          columnSparklines: true,
+          showAskAiButton: true,
+          maxAutoColumnWidth: 380,
+        },
+      });
+      assert.equal(
+        document.getElementById("diagram-panel").classList.contains("no-type-coloring"),
+        true
+      );
+      send({
+        type: "settingsUpdated",
+        settings: {
+          semanticTypeColoring: true,
+          columnHoverHighlight: true,
+          columnSparklines: true,
+          showAskAiButton: true,
+          maxAutoColumnWidth: 380,
+        },
+      });
+      assert.equal(
+        document.getElementById("diagram-panel").classList.contains("no-type-coloring"),
+        false
+      );
+
+      // Hover table header shows SQL comment in tooltip
+      const custHeader = document.querySelector('.diagram-node[data-table="customers"] .diagram-node-header');
+      assert.ok(custHeader);
+      custHeader.dispatchEvent(new win.Event("pointerenter"));
+      const tt = document.getElementById("diagram-tooltip");
+      assert.equal(tt.style.display, "block");
+      assert.match(tt.textContent, /Customer accounts directory/);
+
+      // Hover column row shows column SQL comment
+      const emailRow = document.querySelector('.diagram-col-row[data-col-key="customers\0email"]');
+      assert.ok(emailRow);
+      emailRow.dispatchEvent(new win.Event("pointerenter"));
+      assert.match(tt.textContent, /Primary contact email/);
+      emailRow.dispatchEvent(new win.Event("pointerleave"));
+
+      // Toggle Inferred shows dashed inferred edge
+      document.getElementById("diagram-inferred-btn").click();
+      await new Promise((r) => setTimeout(r, 20));
+      assert.equal(document.querySelectorAll(".diagram-edge").length, 2);
+      assert.equal(document.querySelectorAll(".diagram-edge-inferred").length, 1);
+
+      // Toggle Keys only: inferred link keeps `notes` visible while Inferred is ON
+      document.getElementById("diagram-keys-only-btn").click();
+      await new Promise((r) => setTimeout(r, 20));
+      assert.equal(document.querySelectorAll(".diagram-edge").length, 2);
+
+      // Turning Inferred OFF hides the non-key `notes` column with "+1 more column"
+      document.getElementById("diagram-inferred-btn").click();
+      await new Promise((r) => setTimeout(r, 20));
+      assert.equal(document.querySelectorAll(".diagram-edge").length, 1);
+      assert.match(
+        document.querySelector('.diagram-node[data-table="orders"]')?.textContent ?? "",
+        /\+1 more column/
+      );
+
+      // Clicking explicit FK edge switches to Table view and runs JOIN SQL
+      const fkEdge = document.querySelector('.diagram-edge[data-edge-id="fk_1"]');
+      assert.ok(fkEdge);
+      fkEdge.dispatchEvent(new win.Event("click", { bubbles: true }));
+      const joinMsg = posted.filter((m) => m.type === "runQuery").at(-1);
+      assert.ok(joinMsg);
+      assert.match(joinMsg.sql, /JOIN "customers" AS b/);
+      assert.match(joinMsg.sql, /a\."customer_id" = b\."customer_id"/);
+
+      // Switching back to Diagram view: sidebar table & column clicks highlight in diagram instead of switching to Table
+      diagramBtn.click();
+      assert.equal(document.getElementById("diagram-panel").style.display, "flex");
+      const beforeFocusSelects = posted.filter((m) => m.type === "selectTable").length;
+
+      const ordersSidebarRow = document.querySelector('.tree-table[data-table="orders"]');
+      assert.ok(ordersSidebarRow);
+      ordersSidebarRow.click();
+      assert.equal(document.getElementById("diagram-panel").style.display, "flex");
+      assert.equal(posted.filter((m) => m.type === "selectTable").length, beforeFocusSelects);
+      assert.equal(ordersSidebarRow.classList.contains("active"), true);
+      assert.equal(
+        document.querySelector('.diagram-node[data-table="orders"]')?.classList.contains("is-selected"),
+        true
+      );
+      assert.equal(
+        document.querySelector('.diagram-edge[data-edge-id="fk_1"]')?.classList.contains("is-highlighted"),
+        true
+      );
+
+      // Expand orders in sidebar and click its customer_id column
+      const ordersToggle = ordersSidebarRow.querySelector(".tree-toggle");
+      if (ordersToggle) ordersToggle.click();
+      const ordersGroup = document
+        .querySelector('.tree-table[data-table="orders"]')
+        ?.parentElement;
+      const fkSidebarCol = Array.from(
+        ordersGroup?.querySelectorAll(".tree-column") ?? []
+      ).find(
+        (el) => el.querySelector(".tree-col-name")?.textContent === "customer_id"
+      );
+      assert.ok(fkSidebarCol);
+      fkSidebarCol.click();
+      assert.equal(document.getElementById("diagram-panel").style.display, "flex");
+      assert.equal(posted.filter((m) => m.type === "selectTable").length, beforeFocusSelects);
+      assert.equal(
+        document.querySelector('.diagram-col-row[data-col-key="orders\0customer_id"]')?.classList.contains("is-highlighted"),
+        true
+      );
+      assert.equal(
+        document.querySelector('.diagram-edge[data-edge-id="fk_1"]')?.classList.contains("is-highlighted"),
+        true
+      );
+
+      // Sending sessionReset while in Diagram view clears schema and must NOT fire a stale selectTable
+      const beforeResetSelects = posted.filter((m) => m.type === "selectTable").length;
+      send({ type: "sessionReset" });
+      assert.equal(document.getElementById("diagram-panel").style.display, "none");
+      assert.equal(document.getElementById("grid-wrapper").style.display, "flex");
+      assert.equal(diagramBtn.style.display, "none");
+      assert.equal(document.querySelectorAll(".tree-table").length, 0);
+      assert.equal(
+        posted.filter((m) => m.type === "selectTable").length,
+        beforeResetSelects
+      );
+    } finally {
+      await view.close();
+    }
+  });
+
+  it("disables Snapshot and Compare buttons outside Table view", async () => {
+    const view = mountWebview();
+    const { document, send } = view;
+    try {
+      const snapshotBtn = document.getElementById("snapshot-btn");
+      const compareBtn = document.getElementById("compare-btn");
+      const tableBtn = document.getElementById("table-view-btn");
+      const chartBtn = document.getElementById("chart-view-btn");
+      const diagramBtn = document.getElementById("diagram-view-btn");
+
+      send({
+        type: "schemaLoaded",
+        schema: {
+          tables: [
+            {
+              name: "items",
+              tableName: "items",
+              rowCount: 2,
+              columns: [
+                { name: "id", type: "INTEGER" },
+                { name: "val", type: "DOUBLE" },
+              ],
+            },
+          ],
+        },
+      });
+      send({
+        type: "queryResult",
+        resultId: 1,
+        table: "items",
+        columns: [
+          { name: "id", type: "INTEGER" },
+          { name: "val", type: "DOUBLE" },
+        ],
+        rows: [
+          [1, 10],
+          [2, 20],
+        ],
+        totalRows: 2,
+        timeMs: 1,
+      });
+      send({
+        type: "snapshotSaved",
+        rowCount: 2,
+        colCount: 2,
+        label: "items",
+        truncated: false,
+      });
+
+      assert.equal(snapshotBtn.disabled, false);
+      assert.equal(compareBtn.disabled, false);
+
+      chartBtn.click();
+      assert.equal(snapshotBtn.disabled, true);
+      assert.equal(compareBtn.disabled, true);
+
+      diagramBtn.click();
+      assert.equal(snapshotBtn.disabled, true);
+      assert.equal(compareBtn.disabled, true);
+
+      tableBtn.click();
+      assert.equal(snapshotBtn.disabled, false);
+      assert.equal(compareBtn.disabled, false);
+
+      send({
+        type: "diffResult",
+        columns: [{ name: "id", type: "INTEGER", changed: false }],
+        rows: [],
+        totalRows: 0,
+        page: 0,
+        pageSize: 500,
+        summary: { added: 0, removed: 0, changed: 0, unchanged: 0 },
+        snapshotLabel: "s1",
+        currentLabel: "s2",
+        snapshotTruncated: false,
+        currentTruncated: false,
+        onlyChanges: false,
+      });
+      assert.equal(snapshotBtn.disabled, true);
+      assert.equal(compareBtn.disabled, true);
+
+      tableBtn.click();
+      assert.equal(snapshotBtn.disabled, false);
+      assert.equal(compareBtn.disabled, false);
+    } finally {
+      await view.close();
+    }
+  });
+
+  it("hides views by default on large schemas with a Views toggle and respects pg-no-diagram embed flag", async () => {
+    const view = mountWebview();
+    const { document, send } = view;
+    try {
+      const diagramBtn = document.getElementById("diagram-view-btn");
+      const viewsBtn = document.getElementById("diagram-views-btn");
+      const tables = Array.from({ length: 10 }, (_, i) => ({
+        id: `t${i}`,
+        name: `t${i}`,
+        tableName: `t${i}`,
+        kind: "table",
+        rowCount: 5,
+        columns: [{ name: "id", type: "INTEGER", isPrimaryKey: true }],
+      }));
+      const views = [
+        {
+          id: "v_summary",
+          name: "v_summary",
+          tableName: "v_summary",
+          kind: "view",
+          rowCount: -1,
+          columns: [{ name: "id", type: "INTEGER" }],
+        },
+        {
+          id: "v_detail",
+          name: "v_detail",
+          tableName: "v_detail",
+          kind: "view",
+          rowCount: -1,
+          columns: [{ name: "id", type: "INTEGER" }],
+        },
+      ];
+
+      send({
+        type: "schemaLoaded",
+        schema: { tables: [...tables, ...views] },
+      });
+      diagramBtn.click();
+      send({
+        type: "diagramSchema",
+        diagram: {
+          tables: [...tables, ...views],
+          relations: [],
+          hasExplicitForeignKeys: false,
+          inferredCount: 0,
+        },
+      });
+      await new Promise((r) => setTimeout(r, 20));
+
+      assert.equal(viewsBtn.style.display, "");
+      assert.equal(viewsBtn.textContent, "Views (2)");
+      assert.equal(viewsBtn.getAttribute("aria-pressed"), "false");
+      assert.equal(document.querySelectorAll(".diagram-node").length, 10);
+
+      viewsBtn.click();
+      await new Promise((r) => setTimeout(r, 20));
+      assert.equal(viewsBtn.getAttribute("aria-pressed"), "true");
+      assert.equal(document.querySelectorAll(".diagram-node").length, 12);
+    } finally {
+      await view.close();
+    }
+
+    const view2 = mountWebview();
+    try {
+      view2.document.documentElement.classList.add("pg-no-diagram");
+      view2.send({
+        type: "schemaLoaded",
+        schema: {
+          tables: [
+            {
+              name: "items",
+              tableName: "items",
+              rowCount: 2,
+              columns: [{ name: "id", type: "INTEGER" }],
+            },
+          ],
+        },
+      });
+      const diagBtn = view2.document.getElementById("diagram-view-btn");
+      assert.equal(diagBtn.style.display, "none");
+      diagBtn.click();
+      assert.equal(
+        view2.posted.some((m) => m.type === "getDiagramSchema"),
+        false
+      );
+    } finally {
+      await view2.close();
+    }
+  });
+
+  it("renders ELK junction dots for merged FK trunks and opens a member JOIN menu on click", async () => {
+    const view = mountWebview();
+    const { document, posted, send, win } = view;
+    try {
+      const diagramPanel = document.getElementById("diagram-panel");
+      diagramPanel.setAttribute("data-diagram-src", "mock://elk");
+      win.__dripviewLayoutDiagram = async () => ({
+        id: "root",
+        children: [
+          { id: "a", x: 0, y: 0, width: 220, height: 62 },
+          { id: "b", x: 0, y: 120, width: 220, height: 62 },
+          { id: "t", x: 320, y: 60, width: 220, height: 62 },
+        ],
+        edges: [
+          {
+            id: "fk_a",
+            sources: ["a"],
+            targets: ["t"],
+            sections: [
+              {
+                id: "s1",
+                startPoint: { x: 220, y: 44 },
+                bendPoints: [
+                  { x: 260, y: 44 },
+                  { x: 260, y: 104 },
+                ],
+                endPoint: { x: 320, y: 104 },
+              },
+            ],
+            junctionPoints: [{ x: 260, y: 104 }],
+          },
+          {
+            id: "fk_b",
+            sources: ["b"],
+            targets: ["t"],
+            sections: [
+              {
+                id: "s2",
+                startPoint: { x: 220, y: 164 },
+                bendPoints: [
+                  { x: 260, y: 164 },
+                  { x: 260, y: 104 },
+                ],
+                endPoint: { x: 320, y: 104 },
+              },
+            ],
+          },
+        ],
+      });
+
+      const mkTable = (name, col) => ({
+        id: name,
+        name,
+        tableName: name,
+        kind: "table",
+        rowCount: 1,
+        columns: [{ name: col, type: "INTEGER" }],
+      });
+      const schemaTables = [mkTable("a", "t_id"), mkTable("b", "t_id"), mkTable("t", "id")];
+      send({ type: "schemaLoaded", schema: { tables: schemaTables } });
+      document.getElementById("diagram-view-btn").click();
+      send({
+        type: "diagramSchema",
+        diagram: {
+          hasExplicitForeignKeys: true,
+          inferredCount: 0,
+          tables: schemaTables,
+          relations: [
+            {
+              id: "fk_a",
+              fromTable: "a",
+              fromColumns: ["t_id"],
+              toTable: "t",
+              toColumns: ["id"],
+              source: "explicit",
+              cardinality: "many-to-one",
+            },
+            {
+              id: "fk_b",
+              fromTable: "b",
+              fromColumns: ["t_id"],
+              toTable: "t",
+              toColumns: ["id"],
+              source: "explicit",
+              cardinality: "many-to-one",
+            },
+          ],
+        },
+      });
+      await new Promise((r) => setTimeout(r, 30));
+
+      const jEl = document.querySelector(".diagram-junction");
+      assert.ok(jEl, "expected junction dot to render");
+      jEl.dispatchEvent(new win.Event("pointerenter"));
+      assert.equal(
+        document.querySelector('.diagram-edge[data-edge-id="fk_a"]')?.classList.contains("is-highlighted"),
+        true
+      );
+      assert.equal(
+        document.querySelector('.diagram-edge[data-edge-id="fk_b"]')?.classList.contains("is-highlighted"),
+        true
+      );
+      const ttText = document.getElementById("diagram-tooltip").textContent ?? "";
+      assert.match(ttText, /2 overlapping links/);
+      assert.match(ttText, /a → t/);
+      assert.match(ttText, /b → t/);
+
+      // pointerdown on an edge or junction must NOT start canvas pan drag
+      const edgeA = document.querySelector('.diagram-edge[data-edge-id="fk_a"]');
+      assert.ok(edgeA);
+      edgeA.dispatchEvent(new win.MouseEvent("pointerdown", { bubbles: true, button: 0 }));
+      assert.equal(
+        document.getElementById("diagram-viewport").classList.contains("is-panning"),
+        false
+      );
+      jEl.dispatchEvent(new win.MouseEvent("pointerdown", { bubbles: true, button: 0 }));
+      assert.equal(
+        document.getElementById("diagram-viewport").classList.contains("is-panning"),
+        false
+      );
+
+      // pointermove with unchanged hit set must NOT detach/re-insert the edge DOM node
+      edgeA.dispatchEvent(new win.MouseEvent("pointerenter", { clientX: 230, clientY: 44 }));
+      const origInsertBefore = document.getElementById("diagram-edges-svg").insertBefore;
+      let moveReinserts = 0;
+      document.getElementById("diagram-edges-svg").insertBefore = function (...args) {
+        moveReinserts++;
+        return origInsertBefore.apply(this, args);
+      };
+      try {
+        edgeA.dispatchEvent(new win.MouseEvent("pointermove", { clientX: 231, clientY: 44 }));
+      } finally {
+        document.getElementById("diagram-edges-svg").insertBefore = origInsertBefore;
+      }
+      assert.equal(moveReinserts, 0);
+      edgeA.dispatchEvent(new win.MouseEvent("pointerleave"));
+
+      jEl.dispatchEvent(new win.Event("click", { bubbles: true }));
+      const menuItems = Array.from(
+        document.querySelectorAll(".context-menu .dropdown-item")
+      );
+      assert.equal(menuItems.length, 2);
+      assert.match(menuItems[0].textContent ?? "", /JOIN a → t/);
+      assert.match(menuItems[1].textContent ?? "", /JOIN b → t/);
+
+      menuItems[1].click();
+      const joinMsg = posted.filter((m) => m.type === "runQuery").at(-1);
+      assert.ok(joinMsg);
+      assert.match(joinMsg.sql, /FROM "b" AS a/);
+      assert.match(joinMsg.sql, /JOIN "t" AS b/);
+    } finally {
+      await view.close();
+    }
+  });
+
+  it("reveals hidden views when clicked in sidebar, maps composite FK tooltip columns, and suppresses click after card drag", async () => {
+    const view = mountWebview();
+    const { document, send, win } = view;
+    try {
+      const tables = Array.from({ length: 10 }, (_, i) => ({
+        id: `t${i}`,
+        name: `t${i}`,
+        tableName: `t${i}`,
+        kind: "table",
+        rowCount: 5,
+        columns:
+          i === 0
+            ? [
+                { name: "tenant_id", type: "INTEGER", isPrimaryKey: true },
+                { name: "item_code", type: "VARCHAR", isPrimaryKey: true },
+              ]
+            : i === 1
+              ? [
+                  { name: "tenant_id", type: "INTEGER", isForeignKey: true },
+                  { name: "code_ref", type: "VARCHAR", isForeignKey: true },
+                ]
+              : [{ name: "id", type: "INTEGER", isPrimaryKey: true }],
+      }));
+      const hiddenView = {
+        id: "v_report",
+        name: "v_report",
+        tableName: "v_report",
+        kind: "view",
+        rowCount: -1,
+        columns: [{ name: "id", type: "INTEGER" }],
+      };
+
+      send({
+        type: "schemaLoaded",
+        schema: { tables: [...tables, hiddenView] },
+      });
+      document.getElementById("diagram-view-btn").click();
+      send({
+        type: "diagramSchema",
+        diagram: {
+          hasExplicitForeignKeys: true,
+          inferredCount: 0,
+          tables: [...tables, hiddenView],
+          relations: [
+            {
+              id: "fk_comp",
+              fromTable: "t1",
+              fromColumns: ["tenant_id", "code_ref"],
+              toTable: "t0",
+              toColumns: ["tenant_id", "item_code"],
+              source: "explicit",
+              cardinality: "many-to-one",
+            },
+          ],
+        },
+      });
+      await new Promise((r) => setTimeout(r, 25));
+
+      // 1. Composite FK second column tooltip maps to second target column (`item_code`), not `[0]`
+      const compColRow = document.querySelector(
+        '.diagram-col-row[data-col-key="t1\0code_ref"]'
+      );
+      assert.ok(compColRow);
+      compColRow.dispatchEvent(new win.Event("pointerenter"));
+      assert.match(
+        document.getElementById("diagram-tooltip").textContent ?? "",
+        /→ t0\.item_code/
+      );
+      compColRow.dispatchEvent(new win.Event("pointerleave"));
+
+      // 2. Dragging a card (> 3px) suppresses the subsequent click so selection does not toggle
+      const card = document.querySelector('.diagram-node[data-table="t0"]');
+      const header = card?.querySelector(".diagram-node-header");
+      assert.ok(card && header);
+      header.dispatchEvent(
+        new win.MouseEvent("pointerdown", { bubbles: true, button: 0, clientX: 10, clientY: 10 })
+      );
+      win.dispatchEvent(
+        new win.MouseEvent("pointermove", { bubbles: true, clientX: 30, clientY: 30 })
+      );
+      win.dispatchEvent(new win.MouseEvent("pointerup", { bubbles: true }));
+      card.dispatchEvent(new win.MouseEvent("click", { bubbles: true }));
+      assert.equal(card.classList.contains("is-selected"), false);
+      await new Promise((r) => setTimeout(r, 10));
+
+      // 3. Clicking hidden view in sidebar automatically enables Views and selects it
+      assert.equal(document.querySelector('.diagram-node[data-table="v_report"]'), null);
+      const viewSidebarRow = document.querySelector('.tree-table[data-table="v_report"]');
+      assert.ok(viewSidebarRow);
+      viewSidebarRow.click();
+      await new Promise((r) => setTimeout(r, 30));
+      assert.equal(
+        document.getElementById("diagram-views-btn").getAttribute("aria-pressed"),
+        "true"
+      );
+      assert.equal(
+        document
+          .querySelector('.diagram-node[data-table="v_report"]')
+          ?.classList.contains("is-selected"),
+        true
+      );
+    } finally {
+      await view.close();
+    }
+  });
+
+  it("previews linked edges and soft-highlighted PK/FK columns on table header hover without dimming", async () => {
+    const view = mountWebview();
+    const { document, send, win } = view;
+    try {
+      const tables = [
+        {
+          id: "customers",
+          name: "customers",
+          tableName: "customers",
+          kind: "table",
+          rowCount: 10,
+          columns: [
+            { name: "customer_id", type: "INTEGER", isPrimaryKey: true },
+            { name: "name", type: "VARCHAR" },
+          ],
+        },
+        {
+          id: "orders",
+          name: "orders",
+          tableName: "orders",
+          kind: "table",
+          rowCount: 20,
+          columns: [
+            { name: "order_id", type: "INTEGER", isPrimaryKey: true },
+            { name: "customer_id", type: "INTEGER", isForeignKey: true },
+          ],
+        },
+        {
+          id: "audit_log",
+          name: "audit_log",
+          tableName: "audit_log",
+          kind: "table",
+          rowCount: 5,
+          columns: [{ name: "log_id", type: "INTEGER", isPrimaryKey: true }],
+        },
+        {
+          id: "notes",
+          name: "notes",
+          tableName: "notes",
+          kind: "table",
+          rowCount: 2,
+          columns: [
+            { name: "note_id", type: "INTEGER", isPrimaryKey: true },
+            { name: "log_id", type: "INTEGER", isForeignKey: true },
+          ],
+        },
+      ];
+      send({ type: "schemaLoaded", schema: { tables } });
+      document.getElementById("diagram-view-btn").click();
+      send({
+        type: "diagramSchema",
+        diagram: {
+          hasExplicitForeignKeys: true,
+          inferredCount: 0,
+          tables,
+          relations: [
+            {
+              id: "fk_orders_customers",
+              fromTable: "orders",
+              fromColumns: ["customer_id"],
+              toTable: "customers",
+              toColumns: ["customer_id"],
+              source: "explicit",
+              cardinality: "many-to-one",
+            },
+            {
+              id: "fk_notes_audit",
+              fromTable: "notes",
+              fromColumns: ["log_id"],
+              toTable: "audit_log",
+              toColumns: ["log_id"],
+              source: "explicit",
+              cardinality: "many-to-one",
+            },
+          ],
+        },
+      });
+      await new Promise((r) => setTimeout(r, 25));
+
+      const customersCard = document.querySelector('.diagram-node[data-table="customers"]');
+      const customersHeader = customersCard.querySelector(".diagram-node-header");
+      const ordersCard = document.querySelector('.diagram-node[data-table="orders"]');
+      const auditCard = document.querySelector('.diagram-node[data-table="audit_log"]');
+      const fkEdge = document.querySelector('.diagram-edge[data-edge-id="fk_orders_customers"]');
+      const otherEdge = document.querySelector('.diagram-edge[data-edge-id="fk_notes_audit"]');
+      const custPkRow = document.querySelector('.diagram-col-row[data-col-key="customers\0customer_id"]');
+      const ordFkRow = document.querySelector('.diagram-col-row[data-col-key="orders\0customer_id"]');
+      const custNameRow = document.querySelector('.diagram-col-row[data-col-key="customers\0name"]');
+
+      // Hovering header previews all connected edges, neighbor borders, and soft PK/FK tint without dimming
+      customersHeader.dispatchEvent(new win.MouseEvent("pointerenter", { clientX: 10, clientY: 10 }));
+      assert.equal(customersCard.classList.contains("is-highlighted"), true);
+      assert.equal(ordersCard.classList.contains("is-highlighted"), true);
+      assert.equal(fkEdge.classList.contains("is-highlighted"), true);
+      assert.equal(custPkRow.classList.contains("is-highlighted-soft"), true);
+      assert.equal(custPkRow.classList.contains("is-highlighted"), false);
+      assert.equal(ordFkRow.classList.contains("is-highlighted-soft"), true);
+      assert.equal(ordFkRow.classList.contains("is-highlighted"), false);
+      assert.equal(custNameRow.classList.contains("is-highlighted-soft"), false);
+      assert.equal(auditCard.classList.contains("is-dimmed"), false);
+      assert.equal(otherEdge.classList.contains("is-dimmed"), false);
+
+      // Leaving header clears preview highlights
+      customersHeader.dispatchEvent(new win.MouseEvent("pointerleave"));
+      assert.equal(customersCard.classList.contains("is-highlighted"), false);
+      assert.equal(ordersCard.classList.contains("is-highlighted"), false);
+      assert.equal(fkEdge.classList.contains("is-highlighted"), false);
+      assert.equal(custPkRow.classList.contains("is-highlighted-soft"), false);
+      assert.equal(ordFkRow.classList.contains("is-highlighted-soft"), false);
+
+      // Clicking table pins selection, dims unrelated nodes/edges, and soft-highlights linked PK/FK columns
+      customersCard.dispatchEvent(new win.MouseEvent("click", { bubbles: true }));
+      assert.equal(customersCard.classList.contains("is-selected"), true);
+      assert.equal(auditCard.classList.contains("is-dimmed"), true);
+      assert.equal(otherEdge.classList.contains("is-dimmed"), true);
+      assert.equal(fkEdge.classList.contains("is-highlighted"), true);
+      assert.equal(custPkRow.classList.contains("is-highlighted-soft"), true);
+      assert.equal(ordFkRow.classList.contains("is-highlighted-soft"), true);
+    } finally {
+      await view.close();
+    }
+  });
+
+  it("expands/collapses wide tables, filters by schema, isolates 1-hop neighborhood, and cycles/clears filter matches", async () => {
+    const view = mountWebview();
+    const { document, send, win } = view;
+    try {
+      const wideCols = Array.from({ length: 22 }, (_, i) => ({
+        name: i === 0 ? "id" : `field_${i}`,
+        type: i === 0 ? "INTEGER" : "VARCHAR",
+        ...(i === 0 ? { isPrimaryKey: true } : {}),
+      }));
+      const tables = [
+        {
+          id: "sales.customers",
+          name: "sales.customers",
+          schema: "sales",
+          tableName: "customers",
+          kind: "table",
+          rowCount: 10,
+          columns: wideCols,
+        },
+        {
+          id: "sales.orders",
+          name: "sales.orders",
+          schema: "sales",
+          tableName: "orders",
+          kind: "table",
+          rowCount: 20,
+          columns: [
+            { name: "id", type: "INTEGER", isPrimaryKey: true },
+            { name: "customer_id", type: "INTEGER", isForeignKey: true },
+          ],
+        },
+        {
+          id: "hr.employees",
+          name: "hr.employees",
+          schema: "hr",
+          tableName: "employees",
+          kind: "table",
+          rowCount: 5,
+          columns: [{ name: "id", type: "INTEGER", isPrimaryKey: true }],
+        },
+      ];
+      send({ type: "schemaLoaded", schema: { tables } });
+      document.getElementById("diagram-view-btn").click();
+      send({
+        type: "diagramSchema",
+        diagram: {
+          hasExplicitForeignKeys: true,
+          inferredCount: 0,
+          tables,
+          relations: [
+            {
+              id: "fk_ord_cust",
+              fromTable: "sales.orders",
+              fromColumns: ["customer_id"],
+              toTable: "sales.customers",
+              toColumns: ["id"],
+              source: "explicit",
+              cardinality: "many-to-one",
+            },
+          ],
+        },
+      });
+      await new Promise((r) => setTimeout(r, 25));
+
+      // 1. Wide table capped at 16 visible columns with clickable expander footer
+      const custCard = () => document.querySelector('.diagram-node[data-table="sales.customers"]');
+      assert.equal(custCard().querySelectorAll(".diagram-col-row").length, 16);
+      const expandBtn = custCard().querySelector("button.diagram-node-footer");
+      assert.ok(expandBtn);
+      assert.match(expandBtn.textContent ?? "", /\+6 more columns/);
+      expandBtn.click();
+      await new Promise((r) => setTimeout(r, 25));
+      assert.equal(custCard().querySelectorAll(".diagram-col-row").length, 22);
+      const collapseBtn = custCard().querySelector("button.diagram-node-footer");
+      assert.match(collapseBtn.textContent ?? "", /Show fewer columns/);
+      collapseBtn.click();
+      await new Promise((r) => setTimeout(r, 25));
+      assert.equal(custCard().querySelectorAll(".diagram-col-row").length, 16);
+
+      // 2. Multi-schema dropdown appears and filters tables
+      const schemaGroup = document.getElementById("diagram-schema-group");
+      const schemaSelect = document.getElementById("diagram-schema-filter");
+      assert.equal(schemaGroup.style.display, "");
+      schemaSelect.value = "hr";
+      schemaSelect.dispatchEvent(new win.Event("change"));
+      await new Promise((r) => setTimeout(r, 25));
+      assert.equal(document.querySelectorAll(".diagram-node").length, 1);
+      assert.ok(document.querySelector('.diagram-node[data-table="hr.employees"]'));
+
+      // Reset back to all schemas
+      schemaSelect.value = "";
+      schemaSelect.dispatchEvent(new win.Event("change"));
+      await new Promise((r) => setTimeout(r, 25));
+      assert.equal(document.querySelectorAll(".diagram-node").length, 3);
+
+      // 3. Filter Enter cycles matches and Escape clears
+      const filterInput = document.getElementById("diagram-filter");
+      filterInput.value = "sales.";
+      filterInput.dispatchEvent(new win.Event("input"));
+      filterInput.dispatchEvent(new win.KeyboardEvent("keydown", { key: "Enter" }));
+      assert.equal(
+        document.querySelector('.diagram-node[data-table="sales.customers"]').classList.contains("is-selected"),
+        true
+      );
+      filterInput.dispatchEvent(new win.KeyboardEvent("keydown", { key: "Enter" }));
+      assert.equal(
+        document.querySelector('.diagram-node[data-table="sales.orders"]').classList.contains("is-selected"),
+        true
+      );
+      filterInput.dispatchEvent(new win.KeyboardEvent("keydown", { key: "Escape" }));
+      assert.equal(filterInput.value, "");
+
+      // 4. Isolate button isolates selected table + 1-hop neighbors and exits on second click
+      const isolateBtn = document.getElementById("diagram-isolate-btn");
+      assert.equal(isolateBtn.style.display, "");
+      isolateBtn.click();
+      await new Promise((r) => setTimeout(r, 25));
+      assert.equal(isolateBtn.getAttribute("aria-pressed"), "true");
+      assert.equal(document.querySelectorAll(".diagram-node").length, 2);
+      assert.equal(document.querySelector('.diagram-node[data-table="hr.employees"]'), null);
+      isolateBtn.click();
+      await new Promise((r) => setTimeout(r, 25));
+      assert.equal(isolateBtn.getAttribute("aria-pressed"), "false");
+      assert.equal(document.querySelectorAll(".diagram-node").length, 3);
+    } finally {
+      await view.close();
+    }
+  });
+
+  it("preserves Diagram view on preserveView queryResult and recovers from stale loading / off-tab schema updates", async () => {
+    const view = mountWebview();
+    const { document, posted, send } = view;
+    try {
+      const tables = [
+        {
+          id: "users",
+          name: "users",
+          tableName: "users",
+          kind: "table",
+          rowCount: 10,
+          columns: [{ name: "id", type: "INTEGER", isPrimaryKey: true }],
+        },
+        {
+          id: "posts",
+          name: "posts",
+          tableName: "posts",
+          kind: "table",
+          rowCount: 20,
+          columns: [
+            { name: "id", type: "INTEGER", isPrimaryKey: true },
+            { name: "user_id", type: "INTEGER", isForeignKey: true },
+          ],
+        },
+      ];
+
+      send({ type: "schemaLoaded", schema: { tables } });
+      document.getElementById("diagram-view-btn").click();
+      const firstReqCount = posted.filter((m) => m.type === "getDiagramSchema").length;
+      assert.equal(firstReqCount, 1);
+
+      // 1. Receiving schemaLoaded while still waiting on an older request re-issues getDiagramSchema
+      send({ type: "schemaLoaded", schema: { tables } });
+      const secondReqCount = posted.filter((m) => m.type === "getDiagramSchema").length;
+      assert.equal(secondReqCount, 2);
+
+      // 2. Receiving diagramSchema renders nodes and clears loading status
+      send({
+        type: "diagramSchema",
+        diagram: {
+          hasExplicitForeignKeys: true,
+          inferredCount: 0,
+          tables,
+          relations: [
+            {
+              id: "fk_posts_users",
+              fromTable: "posts",
+              fromColumns: ["user_id"],
+              toTable: "users",
+              toColumns: ["id"],
+              source: "explicit",
+              cardinality: "many-to-one",
+            },
+          ],
+        },
+      });
+      await new Promise((r) => setTimeout(r, 25));
+      assert.equal(document.getElementById("diagram-status").style.display, "none");
+      assert.equal(document.querySelectorAll(".diagram-node").length, 2);
+
+      // 3. Engine switch / refresh queryResult with preserveView keeps Diagram active
+      send({
+        type: "queryResult",
+        resultId: 99,
+        columns: [{ name: "id", type: "INTEGER" }],
+        rows: [[1]],
+        totalRows: 1,
+        timeMs: 5,
+        table: "users",
+        preserveView: true,
+      });
+      assert.equal(document.getElementById("diagram-view-btn").classList.contains("active"), true);
+      assert.equal(document.getElementById("diagram-panel").style.display, "flex");
+      assert.equal(document.getElementById("grid-wrapper").style.display, "none");
+
+      // 4. Receiving updated diagramSchema while on Table view clears status and re-layouts on return
+      document.getElementById("table-view-btn").click();
+      send({
+        type: "diagramSchema",
+        diagram: {
+          hasExplicitForeignKeys: false,
+          inferredCount: 0,
+          tables: [tables[0]],
+          relations: [],
+        },
+      });
+      assert.equal(document.getElementById("diagram-status").style.display, "none");
+      document.getElementById("diagram-view-btn").click();
+      await new Promise((r) => setTimeout(r, 25));
+      assert.equal(document.querySelectorAll(".diagram-node").length, 1);
+    } finally {
+      await view.close();
+    }
+  });
 });

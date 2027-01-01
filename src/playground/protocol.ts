@@ -57,6 +57,19 @@ export function parseEmbedTheme(raw: string | null | undefined): EmbedTheme | nu
   return null;
 }
 
+export function parseEmbedDiagramFlag(
+  raw: string | null | undefined
+): boolean | null {
+  const normalized = raw?.trim().toLowerCase();
+  if (normalized === "1" || normalized === "true" || normalized === "on") {
+    return true;
+  }
+  if (normalized === "0" || normalized === "false" || normalized === "off") {
+    return false;
+  }
+  return null;
+}
+
 export type EmbedToParentMessage =
   | { type: "dripview:ready"; version: 1 }
   | { type: "dripview:wasmReady"; version: 1 }

@@ -25,6 +25,7 @@ import {
 import {
   PAGE_SIZE,
   buildCellImageRowMap,
+  buildFallbackDiagramData,
   buildWhereClauseSql,
   collectPageImageBadges,
   computeColumnSummaryInMemory,
@@ -74,6 +75,7 @@ export interface PostQueryResultOpts {
   initialFilters?: ColumnFilter[];
   initialSort?: { colIdx: number; dir: SortDir };
   navGen?: number;
+  preserveView?: boolean;
 }
 
 export interface CoreSessionHost {
@@ -125,6 +127,7 @@ export class CoreViewerSession {
   private sparklineGen = 0;
   private lastSparklineSig: string | null = null;
   private chartGen = 0;
+  private diagramGen = 0;
   private activeBackgroundOps = 0;
   private activeForegroundOps = 0;
 
@@ -157,6 +160,7 @@ export class CoreViewerSession {
     this.summaryGen++;
     this.sparklineGen++;
     this.chartGen++;
+    this.diagramGen++;
   }
 
   resetForNewSource(): void {
@@ -165,6 +169,7 @@ export class CoreViewerSession {
     this.summaryGen++;
     this.sparklineGen++;
     this.chartGen++;
+    this.diagramGen++;
   }
 
   deriveActiveSql(): DerivedResultSql | null {
@@ -286,6 +291,7 @@ export class CoreViewerSession {
       activeSql: derived.activeSql,
       exportSql: derived.exportSql,
       canExport: derived.canExport,
+      ...(opts.preserveView ? { preserveView: true } : {}),
     };
     await this.host.postMessage(msg);
 
@@ -1290,6 +1296,39 @@ export class CoreViewerSession {
             type: "historyLoaded",
             history: this.host.getHistory(),
           });
+          return true;
+        }
+        case "getDiagramSchema": {
+          if (!this.host.provider) return true;
+          const myDiagramGen = ++this.diagramGen;
+          const isStale = () =>
+            this.host.disposed || this.diagramGen !== myDiagramGen;
+          this.activeBackgroundOps++;
+          try {
+            let schema = this.host.cachedSchema;
+            if (!schema) {
+              schema = await this.host.provider.getSchema({ lazyCounts: true });
+              if (isStale()) return true;
+              this.host.setCachedSchema(schema);
+            }
+            const diagram = this.host.provider.getDiagramMetadata
+              ? await this.host.provider.getDiagramMetadata(schema)
+              : buildFallbackDiagramData(schema);
+            if (isStale()) return true;
+            await this.host.postMessage({
+              type: "diagramSchema",
+              diagram,
+            });
+          } catch (diagErr: unknown) {
+            if (isStale()) return true;
+            await this.host.postMessage({
+              type: "diagramSchema",
+              error:
+                diagErr instanceof Error ? diagErr.message : String(diagErr),
+            });
+          } finally {
+            this.activeBackgroundOps--;
+          }
           return true;
         }
         case "getColumnSummary": {

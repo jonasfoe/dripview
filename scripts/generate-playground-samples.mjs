@@ -175,7 +175,16 @@ export async function generatePlaygroundSamples(outDir = DEFAULT_OUT_DIR) {
       SET storage_compatibility_version = 'v1.0.0';
       ATTACH '${escapeSqlPath(warehousePath)}' AS wh;
 
-      CREATE TABLE wh.customers AS
+      CREATE TABLE wh.customers (
+        customer_id BIGINT PRIMARY KEY,
+        company VARCHAR NOT NULL,
+        country VARCHAR NOT NULL,
+        segment VARCHAR NOT NULL,
+        signup_date DATE NOT NULL,
+        contact_email VARCHAR NOT NULL
+      );
+
+      INSERT INTO wh.customers
       SELECT
         i AS customer_id,
         (['Acme', 'Nordic', 'Helios', 'Kestrel', 'Solstice', 'Boreal', 'Veridian', 'Atlas'])[1 + (i % 8)]
@@ -188,7 +197,21 @@ export async function generatePlaygroundSamples(outDir = DEFAULT_OUT_DIR) {
         'ops@org' || i || '.example.org' AS contact_email
       FROM range(1, 151) t(i);
 
-      CREATE TABLE wh.products AS
+      COMMENT ON TABLE wh.customers IS 'B2B customer accounts and billing segments.';
+      COMMENT ON COLUMN wh.customers.customer_id IS 'Surrogate primary key for the customer account.';
+      COMMENT ON COLUMN wh.customers.segment IS 'Commercial tier: Starter, Pro, or Enterprise.';
+      COMMENT ON COLUMN wh.customers.contact_email IS 'Primary operations contact email address.';
+
+      CREATE TABLE wh.products (
+        product_id BIGINT PRIMARY KEY,
+        sku VARCHAR NOT NULL UNIQUE,
+        name VARCHAR NOT NULL,
+        family VARCHAR NOT NULL,
+        unit_price DOUBLE NOT NULL,
+        active BOOLEAN NOT NULL
+      );
+
+      INSERT INTO wh.products
       SELECT
         i AS product_id,
         'SKU-' || lpad(CAST(i AS VARCHAR), 3, '0') AS sku,
@@ -200,7 +223,22 @@ export async function generatePlaygroundSamples(outDir = DEFAULT_OUT_DIR) {
         (i % 7 <> 0) AS active
       FROM range(1, 31) t(i);
 
-      CREATE TABLE wh.orders AS
+      COMMENT ON TABLE wh.products IS 'Catalog of licensable software SKUs and list prices.';
+      COMMENT ON COLUMN wh.products.sku IS 'Unique external SKU code printed on invoices.';
+      COMMENT ON COLUMN wh.products.unit_price IS 'Monthly list price in USD before volume discounts.';
+      COMMENT ON COLUMN wh.products.active IS 'False for retired SKUs kept only for historical orders.';
+
+      CREATE TABLE wh.orders (
+        order_id BIGINT PRIMARY KEY,
+        customer_id BIGINT NOT NULL REFERENCES wh.customers(customer_id),
+        product_id BIGINT NOT NULL REFERENCES wh.products(product_id),
+        order_date DATE NOT NULL,
+        quantity BIGINT NOT NULL,
+        status VARCHAR NOT NULL,
+        total_usd DOUBLE NOT NULL
+      );
+
+      INSERT INTO wh.orders
       SELECT
         i AS order_id,
         1 + CAST(floor(random() * 150) AS INTEGER) AS customer_id,
@@ -210,6 +248,12 @@ export async function generatePlaygroundSamples(outDir = DEFAULT_OUT_DIR) {
         (['paid', 'paid', 'paid', 'pending', 'refunded'])[1 + CAST(floor(random() * 5) AS INTEGER)] AS status,
         round((1 + floor(random() * 12)) * (25 + random() * 240), 2) AS total_usd
       FROM range(1, 501) t(i);
+
+      COMMENT ON TABLE wh.orders IS 'Fact table of customer product orders and invoice totals.';
+      COMMENT ON COLUMN wh.orders.customer_id IS 'Customer account that placed the order.';
+      COMMENT ON COLUMN wh.orders.product_id IS 'Purchased SKU from the products catalog.';
+      COMMENT ON COLUMN wh.orders.status IS 'Settlement lifecycle: paid, pending, or refunded.';
+      COMMENT ON COLUMN wh.orders.total_usd IS 'Net invoice total recorded in US dollars.';
 
       CHECKPOINT wh;
       DETACH wh;

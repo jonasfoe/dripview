@@ -17,6 +17,7 @@ import {
   safeJsonStringify,
   stripDataExtension,
 } from "../duckdbFormatSpecs";
+import { extractDuckDbDiagramMetadata } from "../diagramMetadata";
 import {
   MAX_BUFFERED_RESULT_IMAGE_BYTES,
   MAX_IMAGE_PREVIEW_BYTES,
@@ -26,6 +27,7 @@ import {
   extractImageFromRawCell,
   type ColumnFilter,
   type ColumnInfo,
+  type DiagramSchemaData,
   type SchemaColumn,
   type SchemaInfo,
   type SchemaTable,
@@ -991,6 +993,12 @@ export class DuckDBWasmProvider implements IDataProvider {
     return this.cachedSchema;
   }
 
+  async getDiagramMetadata(schema: SchemaInfo): Promise<DiagramSchemaData> {
+    return extractDuckDbDiagramMetadata(schema, (sql) =>
+      this.runQuery(sql, 50_000)
+    );
+  }
+
   private quotePrimaryEntry(meta: PrimaryTableEntry): string {
     if (meta.catalog === "temp") {
       return `${quoteIdent("temp")}.${quoteIdent("main")}.${quoteIdent(meta.tableName ?? meta.name)}`;
@@ -1477,7 +1485,7 @@ export class DuckDBWasmProvider implements IDataProvider {
       }
       for (const catalog of this.ownedCatalogs) {
         try {
-          conn.query(`DETACH IF EXISTS ${quoteIdent(catalog)}`);
+          conn.query(`DETACH DATABASE IF EXISTS ${quoteIdent(catalog)}`);
         } catch {
           // Ignore cleanup errors
         }

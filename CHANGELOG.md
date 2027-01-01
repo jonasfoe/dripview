@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Interactive Schema / ER Diagram viewer (`Diagram` tab):** Added a **Diagram** tab next to **Table** and **Chart** powered by a lazy-loaded `elkjs` layout engine with orthogonal column-level foreign-key routing, junction dots with stacked multi-link tooltips, table-header hover link previews, wide-table column expansion, schema filtering, 1-hop neighborhood isolation, **Keys only**, **Views**, and **Inferred** toggles, **SQL table & column comments on hover**, DuckDB-attached Postgres/MySQL FK & comment introspection, sidebar focus sync, click-edge-to-`JOIN`, and **Save SVG** export (optional in iframe embeds via `?diagram=0|1`, defaulting off in `?embed=table`).
+
+### Fixed
+- **Dataset switching & DuckDB-Wasm catalog cleanup:** Cleared stale schema state on `sessionReset` so switching datasets from Chart/Diagram/Diff never fires a stale table query, and switched DuckDB-Wasm cleanup to `DETACH DATABASE IF EXISTS` so closed `.duckdb` catalogs detach cleanly.
+
 ## [0.11.3] - 2027-01-01
 
 ### Changed

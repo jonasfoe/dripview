@@ -19,6 +19,7 @@ import {
   type ColumnInfo,
   type ColumnSparklineData,
   type ColumnSummaryStats,
+  type DiagramSchemaData,
   type DiffTableOption,
   type HighlightSearch,
   type QueryResultMsg,
@@ -105,6 +106,22 @@ export interface ChartState {
   loading: boolean;
 }
 
+export interface DiagramState {
+  loading: boolean;
+  data: DiagramSchemaData | null;
+  error: string | null;
+  dirty: boolean;
+  direction: "RIGHT" | "DOWN";
+  keysOnly: boolean;
+  showViews: boolean;
+  showViewsUserSet: boolean;
+  showInferred: boolean;
+  showInferredUserSet: boolean;
+  selectedTable: string | null;
+  schemaFilter: string | null;
+  isolatedTable: string | null;
+}
+
 export interface SelectionState {
   anchor: { row: number; col: number } | null;
   focus: { row: number; col: number } | null;
@@ -158,7 +175,7 @@ export interface ViewerState {
   source: ViewSource;
   pendingTable: string | null;
   isLoadingResult: boolean;
-  activeView: "table" | "chart" | "diff";
+  activeView: "table" | "chart" | "diagram" | "diff";
   page: number;
   pageSize: number;
   totalRows: number;
@@ -195,6 +212,7 @@ export interface ViewerState {
   inspector: InspectorState;
   sparklines: SparklinesState;
   chart: ChartState;
+  diagram: DiagramState;
   diff: {
     hasSnapshot: boolean;
     hasDiff: boolean;
@@ -296,6 +314,21 @@ export function createInitialState(): ViewerState {
       result: null,
       error: null,
       loading: false,
+    },
+    diagram: {
+      loading: false,
+      data: null,
+      error: null,
+      dirty: true,
+      direction: "RIGHT",
+      keysOnly: false,
+      showViews: true,
+      showViewsUserSet: false,
+      showInferred: false,
+      showInferredUserSet: false,
+      selectedTable: null,
+      schemaFilter: null,
+      isolatedTable: null,
     },
     diff: {
       hasSnapshot: false,

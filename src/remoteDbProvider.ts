@@ -5,11 +5,13 @@ import type {
   IQueryResult,
   RemoteWhereFilter,
 } from "./dataProvider";
+import { extractRemoteDiagramMetadata } from "./diagramMetadata";
 import {
   PAGE_SIZE,
   buildWhereClauseSql,
   quoteIdentForDialect,
   type ColumnFilter,
+  type DiagramSchemaData,
   type SchemaInfo,
   type SortDir,
 } from "./shared/types";
@@ -64,6 +66,12 @@ export class RemoteDbProvider implements IDataProvider {
 
   async getSchema(_opts?: { lazyCounts?: boolean }): Promise<SchemaInfo> {
     return this.api.getSchema(this.uri);
+  }
+
+  async getDiagramMetadata(schema: SchemaInfo): Promise<DiagramSchemaData> {
+    return extractRemoteDiagramMetadata(schema, this.dialect, (sql) =>
+      this.runQuery(sql, 50_000)
+    );
   }
 
   async countTableRows(table: string): Promise<number> {

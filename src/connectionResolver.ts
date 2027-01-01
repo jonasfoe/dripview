@@ -29,7 +29,14 @@ import {
   formatScratchpadLabel,
 } from "./scratchpadUri";
 import { RemoteDbProvider } from "./remoteDbProvider";
-import type { ColumnFilter, SchemaInfo, SortDir, SqlDialect } from "./shared/types";
+import {
+  buildFallbackDiagramData,
+  type ColumnFilter,
+  type DiagramSchemaData,
+  type SchemaInfo,
+  type SortDir,
+  type SqlDialect,
+} from "./shared/types";
 
 export const DATA_CONNECTION_PROVIDER_PROTOCOL_VERSION = 1 as const;
 
@@ -424,6 +431,13 @@ class AutoRemoteProvider implements IDataProvider {
     alias: string
   ): Promise<string> {
     return this.active.attachRemoteDatabase(params, alias);
+  }
+
+  async getDiagramMetadata(schema: SchemaInfo): Promise<DiagramSchemaData> {
+    if (typeof this.active.getDiagramMetadata === "function") {
+      return this.active.getDiagramMetadata(schema);
+    }
+    return buildFallbackDiagramData(schema);
   }
 
   getDuckDbProvider(): DuckDBProvider | null {

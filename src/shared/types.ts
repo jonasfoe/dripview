@@ -17,6 +17,7 @@ import {
   type SortDir,
 } from "./primitives";
 import type { ChartQueryRequest, ChartQueryResult } from "./charts";
+import type { DiagramSchemaData } from "./diagram";
 import type { CellImageBadge, CellImagePreview } from "./imagePreview";
 import type { ColumnSparklineData, SparklineScanMode } from "./sparklines";
 import type { ColumnSummaryStats } from "./summary";
@@ -28,6 +29,7 @@ export * from "./summary";
 export * from "./sparklines";
 export * from "./imagePreview";
 export * from "./charts";
+export * from "./diagram";
 
 export interface GitRevisionContext {
   workingFilePath: string;
@@ -486,6 +488,7 @@ export function parseChartNumber(value: unknown): number | null {
 export type ExtensionMessage =
   | { type: "ready" }
   | { type: "getSchema" }
+  | { type: "getDiagramSchema" }
   | { type: "refresh" }
   | {
       type: "selectTable";
@@ -639,6 +642,7 @@ export interface QueryResultMsg {
   activeSql?: string;
   exportSql?: string;
   canExport?: boolean;
+  preserveView?: boolean;
 }
 
 export interface TableCountUpdatedMsg {
@@ -708,6 +712,12 @@ export interface GitContextMsg {
 export interface SchemaLoadedMsg {
   type: "schemaLoaded";
   schema: SchemaInfo;
+}
+
+export interface DiagramSchemaMsg {
+  type: "diagramSchema";
+  diagram?: DiagramSchemaData;
+  error?: string;
 }
 
 export interface HistoryLoadedMsg {
@@ -803,6 +813,7 @@ export type WebviewIncomingMessage =
   | SnapshotSavedMsg
   | DiffResultMsg
   | SchemaLoadedMsg
+  | DiagramSchemaMsg
   | HistoryLoadedMsg
   | ErrorMsg
   | ExportCompleteMsg

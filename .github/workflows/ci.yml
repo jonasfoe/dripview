@@ -41,6 +41,23 @@ jobs:
         env:
           DRIPVIEW_REQUIRE_WEB_DIST: "1"
 
+  playground-e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - run: npm ci
+      - run: npm run build:playground:prod
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:e2e:playground
+
   mysql-integration:
     runs-on: ubuntu-latest
 

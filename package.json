@@ -511,6 +511,7 @@
     "test:webview": "node --test scripts/tests/webview.test.mjs",
     "test:web": "node --test scripts/tests/web.test.mjs",
     "test:playground": "node --test scripts/tests/playground.test.mjs",
+    "test:e2e:playground": "node --test --test-timeout=60000 scripts/tests/playground.e2e.mjs",
     "test:remote": "node --test scripts/tests/remoteUrl.test.mjs",
     "test:integration": "node scripts/run-db-integration.mjs all",
     "test:integration:mysql": "node scripts/run-db-integration.mjs mysql",
@@ -544,6 +545,7 @@
     "happy-dom": "^21.0.4",
     "oxlint": "^1.100.0",
     "oxlint-tsgolint": "^7.1.2000",
+    "playwright": "^1.66.1",
     "typescript": "^7.1.2"
   }
 }

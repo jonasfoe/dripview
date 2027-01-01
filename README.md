@@ -23,6 +23,9 @@
     <a href="#features"><img src="https://img.shields.io/badge/%2B_more…-8B5CF6?style=flat-square" alt="and many more" /></a>
   </p>
   <p>
+    <a href="https://github.com/jonasfoe/dripview/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/jonasfoe/dripview/ci.yml?branch=main&style=flat-square&label=CI" alt="CI" /></a>
+    <a href="https://marketplace.visualstudio.com/items?itemName=dripgrep.dripview"><img src="https://img.shields.io/github/v/release/jonasfoe/dripview?style=flat-square&label=VS%20Code%20Marketplace&color=007ACC" alt="VS Code Marketplace" /></a>
+    <a href="https://open-vsx.org/extension/dripgrep/dripview"><img src="https://img.shields.io/open-vsx/v/dripgrep/dripview?style=flat-square&label=Open%20VSX" alt="Open VSX" /></a>
     <a href="#ai-native-development"><img src="https://img.shields.io/badge/development-AI--native-8B5CF6?style=flat-square" alt="AI-Native Development" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-0F172A?style=flat-square" alt="MIT License" /></a>
   </p>

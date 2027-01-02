@@ -1,6 +1,9 @@
 import type {
+  CancellationTokenLike,
   DataConnectionProviderApiV1,
   DataConnectionSummary,
+  ExecuteUserSqlOptions,
+  ExecuteUserSqlResult,
   IDataProvider,
   IQueryResult,
   RemoteWhereFilter,
@@ -145,6 +148,35 @@ export class RemoteDbProvider implements IDataProvider {
       };
     }
     return res;
+  }
+
+  async executeUserSql(
+    sql: string,
+    opts: ExecuteUserSqlOptions,
+    token?: CancellationTokenLike
+  ): Promise<ExecuteUserSqlResult> {
+    if (typeof this.api.executeUserSql === "function") {
+      return this.api.executeUserSql(this.uri, sql, opts, token);
+    }
+    if (!opts.readOnly || opts.multiStatement) {
+      throw new Error(
+        "Update DripDB (dripgrep.dripdb) to run Read/Write or Multi-statement SQL."
+      );
+    }
+    const res = await this.runQuery(sql, opts.maxRows);
+    return {
+      entries: [
+        {
+          kind: "rows",
+          columns: res.columns,
+          rows: res.rows,
+          totalRows: res.totalRows,
+          ...(res.truncated ? { truncated: true } : {}),
+          timeMs: res.timeMs,
+        },
+      ],
+      totalTimeMs: res.timeMs,
+    };
   }
 
   async attachFile(): Promise<string> {

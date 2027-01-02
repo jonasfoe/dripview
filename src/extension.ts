@@ -37,6 +37,7 @@ import {
   SUPPORTED_DATA_EXTENSIONS,
   type DeepLinkTarget,
 } from "./shared/types";
+import { SqlRunnerController } from "./sqlRunner/sqlRunnerController";
 import { DripViewPanel } from "./webviewPanel";
 
 export interface DripViewApi {
@@ -561,6 +562,7 @@ export function activate(context: vscode.ExtensionContext): DripViewApi {
   );
 
   const aiToolDisposables = registerDripViewTools(context);
+  const sqlRunner = new SqlRunnerController(context);
 
   context.subscriptions.push(
     editorProvider,
@@ -575,6 +577,7 @@ export function activate(context: vscode.ExtensionContext): DripViewApi {
     openDbCmd,
     attachDbCmd,
     askAiCmd,
+    sqlRunner,
     ...aiToolDisposables
   );
   console.log(

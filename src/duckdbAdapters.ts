@@ -1098,10 +1098,12 @@ export class RemoteDbAdapter implements DuckDBSourceAdapter {
   >;
   private pendingParams: RemoteConnectionParams | null;
   private readonly refreshParams?: () => Promise<RemoteConnectionParams | null>;
+  private readonly verifyWriteAllowed?: () => Promise<boolean>;
 
   constructor(
     remoteParams: RemoteConnectionParams,
-    refreshParams?: () => Promise<RemoteConnectionParams | null>
+    refreshParams?: () => Promise<RemoteConnectionParams | null>,
+    verifyWriteAllowed?: () => Promise<boolean>
   ) {
     this.remoteMeta = {
       dialect: remoteParams.dialect,
@@ -1109,6 +1111,27 @@ export class RemoteDbAdapter implements DuckDBSourceAdapter {
     };
     this.pendingParams = remoteParams;
     this.refreshParams = refreshParams;
+    this.verifyWriteAllowed = verifyWriteAllowed;
+  }
+
+  async resolveWriteParams(): Promise<RemoteConnectionParams> {
+    if (this.verifyWriteAllowed) {
+      const allowed = await this.verifyWriteAllowed();
+      if (!allowed) {
+        throw new Error(
+          "Write access is disabled for this database connection. Enable Write Access in DripDB to run read/write SQL."
+        );
+      }
+    }
+    const params = this.refreshParams
+      ? await this.refreshParams()
+      : this.pendingParams;
+    if (!params) {
+      throw new Error(
+        "Unable to obtain database credentials for DuckDB ATTACH write execution."
+      );
+    }
+    return params;
   }
 
   holdsFileLock(): boolean {
@@ -1400,10 +1423,15 @@ export function createDuckDBSourceAdapter(
   filePath: string,
   remoteParams?: RemoteConnectionParams,
   refreshRemoteParams?: () => Promise<RemoteConnectionParams | null>,
-  motherDuckToken?: string
+  motherDuckToken?: string,
+  verifyWriteAllowed?: () => Promise<boolean>
 ): DuckDBSourceAdapter {
   if (remoteParams) {
-    return new RemoteDbAdapter(remoteParams, refreshRemoteParams);
+    return new RemoteDbAdapter(
+      remoteParams,
+      refreshRemoteParams,
+      verifyWriteAllowed
+    );
   }
   if (isScratchpadUri(filePath)) {
     return new ScratchpadAdapter();

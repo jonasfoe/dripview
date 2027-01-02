@@ -2,6 +2,15 @@ import type { ViewerState } from "./state";
 
 export interface WebviewElements {
   tableList: HTMLElement;
+  queryBar: HTMLElement | null;
+  companionBar: HTMLElement | null;
+  companionSidebarExpandBtn: HTMLButtonElement | null;
+  companionSourceName: HTMLElement | null;
+  companionTargetLabel: HTMLElement | null;
+  companionRwBadge: HTMLElement | null;
+  companionMultiBadge: HTMLElement | null;
+  companionExpandBtn: HTMLButtonElement | null;
+  companionDetachBtn: HTMLButtonElement | null;
   queryEditorEl: HTMLElement;
   runBtn: HTMLElement;
   askAiBtn: HTMLButtonElement;
@@ -65,8 +74,11 @@ export interface WebviewElements {
   diffViewBtn: HTMLElement;
   gitUnifiedDiffBtn: HTMLButtonElement;
   sparklinesBtn: HTMLButtonElement;
+  pinResultBtn: HTMLButtonElement | null;
   snapshotBtn: HTMLButtonElement;
   compareBtn: HTMLButtonElement;
+  resultTabsBar: HTMLElement | null;
+  statusResultCard: HTMLElement | null;
   chartPanel: HTMLElement;
   chartTypeSelect: HTMLSelectElement;
   chartXColSelect: HTMLSelectElement;
@@ -123,6 +135,21 @@ export function getElements(): WebviewElements {
   const $ = (id: string) => document.getElementById(id)!;
   return {
     tableList: $("table-list"),
+    queryBar: document.getElementById("query-bar"),
+    companionBar: document.getElementById("companion-bar"),
+    companionSidebarExpandBtn: document.getElementById(
+      "companion-sidebar-expand-btn"
+    ) as HTMLButtonElement | null,
+    companionSourceName: document.getElementById("companion-source-name"),
+    companionTargetLabel: document.getElementById("companion-target-label"),
+    companionRwBadge: document.getElementById("companion-rw-badge"),
+    companionMultiBadge: document.getElementById("companion-multi-badge"),
+    companionExpandBtn: document.getElementById(
+      "companion-expand-btn"
+    ) as HTMLButtonElement | null,
+    companionDetachBtn: document.getElementById(
+      "companion-detach-btn"
+    ) as HTMLButtonElement | null,
     queryEditorEl: $("query-editor"),
     runBtn: $("run-btn"),
     askAiBtn: $("ask-ai-btn") as HTMLButtonElement,
@@ -188,8 +215,13 @@ export function getElements(): WebviewElements {
     diffViewBtn: $("diff-view-btn"),
     gitUnifiedDiffBtn: $("git-unified-diff-btn") as HTMLButtonElement,
     sparklinesBtn: $("sparklines-btn") as HTMLButtonElement,
+    pinResultBtn: document.getElementById(
+      "pin-result-btn"
+    ) as HTMLButtonElement | null,
     snapshotBtn: $("snapshot-btn") as HTMLButtonElement,
     compareBtn: $("compare-btn") as HTMLButtonElement,
+    resultTabsBar: document.getElementById("result-tabs-bar"),
+    statusResultCard: document.getElementById("status-result-card"),
     chartPanel: $("chart-panel"),
     chartTypeSelect: $("chart-type") as HTMLSelectElement,
     chartXColSelect: $("chart-x-col") as HTMLSelectElement,

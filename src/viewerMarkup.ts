@@ -89,7 +89,28 @@ ${bodyPrefixBlock}  <div class="app">
     <div class="sidebar-resizer" id="sidebar-resizer" title="Drag to resize sidebar (double-click to reset)"></div>
 
     <main class="main">
-      <div class="query-bar">
+      <div class="companion-bar" id="companion-bar" style="display:none">
+        <button class="icon-btn companion-sidebar-expand-btn" id="companion-sidebar-expand-btn" style="display:none" title="Show schema sidebar" aria-label="Show schema sidebar">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/><path d="m14 9 3 3-3 3"/>
+          </svg>
+        </button>
+        <div class="companion-info">
+          <span class="companion-driven-label">Driven by <strong id="companion-source-name"></strong></span>
+          <button type="button" class="companion-target-badge" id="companion-target-label" style="display:none" title="Configure SQL target &amp; execution options"></button>
+          <button type="button" class="companion-rw-badge" id="companion-rw-badge" style="display:none" title="Read/Write access enabled — click to configure">RW</button>
+          <button type="button" class="companion-multi-badge" id="companion-multi-badge" style="display:none" title="Multi-statement execution enabled — click to configure">multi</button>
+        </div>
+        <div class="companion-actions">
+          <button type="button" class="btn btn-secondary btn-sm" id="companion-expand-btn" title="Show or hide the built-in SQL editor">Expand SQL</button>
+          <button type="button" class="icon-btn companion-detach-btn" id="companion-detach-btn" title="Detach from external .sql file" aria-label="Detach from external .sql file">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M18 6 6 18"/><path d="m6 6 12 12"/>
+            </svg>
+          </button>
+        </div>
+      </div>
+      <div class="query-bar" id="query-bar">
         <button class="icon-btn sidebar-expand-btn" id="sidebar-expand-btn" style="display:none" title="Show schema sidebar" aria-label="Show schema sidebar">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/><path d="m14 9 3 3-3 3"/>
@@ -195,6 +216,7 @@ ${bodyPrefixBlock}  <div class="app">
             </svg>
             Sparklines <span class="sparklines-caret" aria-hidden="true">▾</span>
           </button>
+          <button type="button" class="btn btn-secondary btn-sm" id="pin-result-btn" style="display:none" title="Pin this query result to keep it across runs and compare tabs">Pin</button>
           <button class="btn btn-secondary btn-sm" id="snapshot-btn" title="Save a snapshot of the current view to compare against another query or attached file/table (use + in Schema to attach files)">Snapshot</button>
           <button class="btn btn-secondary btn-sm" id="compare-btn" style="display:none">Compare</button>
         </div>
@@ -217,6 +239,7 @@ ${bodyPrefixBlock}  <div class="app">
         </button>
       </div>
 
+      <div class="result-tabs-bar" id="result-tabs-bar" style="display:none"></div>
       <div class="result-area" id="result-area">
         <div class="empty-state" id="empty-state">
           <svg width="48" height="48" viewBox="0 0 48 48" fill="currentColor" opacity="0.35">
@@ -230,6 +253,7 @@ ${bodyPrefixBlock}  <div class="app">
             <button type="button" class="btn btn-primary" id="empty-attach-btn">+ Attach Data Source…</button>
           </div>
         </div>
+        <div class="status-result-card" id="status-result-card" style="display:none"></div>
         <div class="grid-wrapper" id="grid-wrapper" style="display:none">
           <div class="grid-container" id="grid-container" tabindex="0">
             <table class="data-grid" id="data-grid"></table>

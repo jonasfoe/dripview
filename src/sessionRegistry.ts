@@ -5,7 +5,7 @@ import type {
   AiRunQueryResult,
   AiSessionContext,
 } from "./aiTypes";
-import type { DeepLinkTarget } from "./shared/types";
+import type { DeepLinkTarget, SchemaInfo } from "./shared/types";
 
 export interface SessionUriLike {
   scheme: string;
@@ -13,15 +13,43 @@ export interface SessionUriLike {
   toString(): string;
 }
 
+export interface CompanionModeState {
+  sourceFileName: string;
+  sourceFilePath: string;
+  sourceFileUri?: string;
+  targetLabel: string;
+  readOnly: boolean;
+  multiStatement?: boolean;
+  canToggleWrite?: boolean;
+}
+
 export interface SessionPanelLike {
   readonly visible?: boolean;
   readonly active?: boolean;
-  reveal(): void;
+  reveal(viewColumn?: unknown, preserveFocus?: boolean): void;
 }
 
 export interface SessionTargetLike {
   applyTarget(target: DeepLinkTarget): Promise<void>;
   getSourceFilePath?(): string | undefined;
+  getSourceUri?(): SessionUriLike;
+  getSourceLabel?(): string;
+  getEngineKind?(): "duckdb" | "native" | undefined;
+  getAttachedCount?(): number;
+  getProvider?(): unknown;
+  getCachedSchema?(): SchemaInfo | null;
+  switchEngine?(target: "duckdb" | "native"): Promise<boolean>;
+  setCompanionState?(state: CompanionModeState | null): Promise<void>;
+  runExternalSql?(
+    sql: string,
+    opts?: {
+      engineOverride?: "duckdb" | "native";
+      companion?: CompanionModeState;
+      fileSearchPaths?: readonly string[];
+      readOnly?: boolean;
+      multiStatement?: boolean;
+    }
+  ): Promise<void>;
   promptAttachDatabase?(): Promise<void>;
   getAiContext?(opts?: {
     includeSampleRows?: boolean;
@@ -37,6 +65,8 @@ export interface SessionTargetLike {
 export interface RegisteredSession {
   panel: SessionPanelLike;
   session: SessionTargetLike;
+  uri?: SessionUriLike;
+  kind?: "panel" | "customEditor";
 }
 
 export function uriSessionKey(
@@ -66,6 +96,9 @@ export class SessionRegistry {
 
   register(uri: SessionUriLike, entry: RegisteredSession): void {
     const key = uriSessionKey(uri);
+    if (!entry.uri) {
+      entry.uri = uri;
+    }
     const list = this.entries.get(key) ?? [];
     if (!list.includes(entry)) {
       list.push(entry);

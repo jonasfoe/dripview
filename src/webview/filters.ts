@@ -302,9 +302,14 @@ export function createFiltersController(deps: {
       els.filterChips.appendChild(chip);
     }
 
+    const editDisabled =
+      state.source.kind === "query" && Boolean(state.source.disableEditInSql);
     const showEditInSql =
-      state.source.kind === "query" || state.editorDirty;
+      !editDisabled && (state.source.kind === "query" || state.editorDirty);
     els.filterEditSqlBtn.style.display = showEditInSql ? "" : "none";
+    els.filterEditSqlBtn.title = editDisabled
+      ? "Filters run locally on the retrieved result snapshot"
+      : "Apply active filters to the SQL editor";
   }
 
   els.filterClearBtn.addEventListener("click", () => onClearFilters());
@@ -318,7 +323,9 @@ export function createFiltersController(deps: {
     const menu = document.createElement("div");
     menu.className = "context-menu";
     ui.addContextMenuItem(menu, "Clear all filters", () => onClearFilters());
-    if (state.source.kind === "query" || state.editorDirty) {
+    const editDisabled =
+      state.source.kind === "query" && Boolean(state.source.disableEditInSql);
+    if (!editDisabled && (state.source.kind === "query" || state.editorDirty)) {
       ui.addContextMenuItem(menu, "Edit filters in SQL", () =>
         onEditFiltersInSql()
       );

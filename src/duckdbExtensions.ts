@@ -451,7 +451,8 @@ export async function attachRemoteWithSecret(
   alias: string,
   secretName: string,
   loaded: Set<DuckDBExtensionName>,
-  connectTimeoutMs = 15_000
+  connectTimeoutMs = 15_000,
+  opts?: { readOnly?: boolean }
 ): Promise<void> {
   const tls = resolveDuckDBRemoteTlsConfig(params);
   if (!tls.supported) {
@@ -492,8 +493,9 @@ export async function attachRemoteWithSecret(
       )
     `);
     try {
+      const roClause = opts?.readOnly === false ? "" : ", READ_ONLY";
       await conn.run(
-        `ATTACH '' AS ${qAlias} (TYPE ${dbType}, SECRET ${qSecret}, READ_ONLY)`
+        `ATTACH '' AS ${qAlias} (TYPE ${dbType}, SECRET ${qSecret}${roClause})`
       );
     } catch (err: unknown) {
       try {

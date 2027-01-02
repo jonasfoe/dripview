@@ -898,9 +898,15 @@ export function createGridController(deps: {
         state.inspector.open && state.inspector.column === col.name;
       const inspectBtn = `<button type="button" class="col-inspect-btn${isInspected ? " active" : ""}" data-col-idx="${i}" title="Inspect column summary & distribution" aria-label="Inspect column ${esc(col.name)}"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg></button>`;
 
-      html += `<th class="${sortClass}${sortedClass}${filteredClass}${highlightClass}" data-col-idx="${i}" title="${thTitle}">`;
+      const colTitle = col.storedAsTextReason
+        ? `${thTitle}\n\n${col.storedAsTextReason}`
+        : thTitle;
+      const fallbackIcon = col.storedAsTextReason
+        ? `<span class="col-type-fallback" title="${esc(col.storedAsTextReason)}" aria-label="Stored locally as text">⚠</span>`
+        : "";
+      html += `<th class="${sortClass}${sortedClass}${filteredClass}${highlightClass}" data-col-idx="${i}" title="${esc(colTitle)}">`;
       html += `<div class="th-top"><span class="col-name">${esc(col.name)}</span>${filterIcon}${arrow}${inspectBtn}</div>`;
-      html += `<span class="col-type col-type-${typeFamily}"><span class="col-type-dot" aria-hidden="true"></span>${esc(col.type)}</span>`;
+      html += `<span class="col-type col-type-${typeFamily}"><span class="col-type-dot" aria-hidden="true"></span>${esc(col.type)}${fallbackIcon}</span>`;
       if (sparklines.isEffectiveVisible()) {
         html += sparklines.renderHeaderCellHtml(col, i);
       }

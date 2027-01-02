@@ -84,7 +84,8 @@
   },
   "activationEvents": [
     "onCustomEditor:dripview.dataViewer",
-    "onCustomEditor:dripview.textDataViewer"
+    "onCustomEditor:dripview.textDataViewer",
+    "onLanguage:sql"
   ],
   "contributes": {
     "customEditors": [
@@ -231,6 +232,31 @@
       {
         "command": "dripview.askAi",
         "title": "DripView: Ask AI in Chat"
+      },
+      {
+        "command": "dripview.sql.selectTarget",
+        "title": "DripView: Select SQL Target…"
+      },
+      {
+        "command": "dripview.sql.runSelectionOrStatement",
+        "title": "DripView: Run SQL Selection / Statement",
+        "icon": "$(play)"
+      },
+      {
+        "command": "dripview.sql.runFile",
+        "title": "DripView: Run SQL File"
+      },
+      {
+        "command": "dripview.sql.runStatementAtRange",
+        "title": "DripView: Run SQL Statement"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "dripview.sql.runSelectionOrStatement",
+        "key": "ctrl+enter",
+        "mac": "cmd+enter",
+        "when": "editorTextFocus && editorLangId == sql && !isWeb && dripview.sqlRunnerActive"
       }
     ],
     "chatSkills": [
@@ -376,6 +402,22 @@
         {
           "command": "dripview.askAi",
           "when": "!isWeb"
+        },
+        {
+          "command": "dripview.sql.selectTarget",
+          "when": "!isWeb"
+        },
+        {
+          "command": "dripview.sql.runSelectionOrStatement",
+          "when": "!isWeb"
+        },
+        {
+          "command": "dripview.sql.runFile",
+          "when": "!isWeb"
+        },
+        {
+          "command": "dripview.sql.runStatementAtRange",
+          "when": "false"
         }
       ],
       "explorer/context": [
@@ -416,6 +458,11 @@
         {
           "command": "dripview.diffWithGitHead",
           "when": "!isWeb && (activeCustomEditorId == dripview.dataViewer || activeCustomEditorId == dripview.textDataViewer)",
+          "group": "navigation"
+        },
+        {
+          "command": "dripview.sql.runSelectionOrStatement",
+          "when": "!isWeb && editorLangId == sql && dripview.sqlRunnerActive",
           "group": "navigation"
         }
       ],
@@ -489,6 +536,26 @@
           "minimum": 120,
           "maximum": 1200,
           "description": "Maximum auto-fitted column width (in pixels) before cell text truncates with an ellipsis."
+        },
+        "dripview.sqlTools": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "always",
+            "off"
+          ],
+          "default": "auto",
+          "description": "Controls when DripView's .sql editor affordances (status bar target pill, Run button, and Ctrl+Enter/Cmd+Enter keybinding) activate. 'auto' activates when a database connection provider (e.g. DripDB / Drip Suite) is installed or after you explicitly bind a SQL target."
+        },
+        "dripview.sqlCodeLens": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "always",
+            "off"
+          ],
+          "default": "auto",
+          "description": "Controls when DripView shows ▶ Run CodeLens above SQL statements. 'auto' follows dripview.sqlTools so standalone viewer users see no unsolicited CodeLens."
         }
       }
     }

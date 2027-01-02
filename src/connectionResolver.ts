@@ -5,8 +5,11 @@ import {
 } from "./credentialInbox";
 export { receiveConnectionParams };
 import type {
+  CancellationTokenLike,
   DataConnectionProviderApiV1,
   DataConnectionSummary,
+  ExecuteUserSqlOptions,
+  ExecuteUserSqlResult,
   IDataProvider,
   IQueryResult,
   RemoteConnectionParams,
@@ -28,6 +31,11 @@ import {
   SCRATCHPAD_URI_SCHEME,
   formatScratchpadLabel,
 } from "./scratchpadUri";
+import { BorrowedSessionProvider } from "./sqlRunner/borrowedProvider";
+import {
+  SQL_COMPANION_URI_SCHEME,
+  parseCompanionUri,
+} from "./sqlRunner/companionUri";
 import { RemoteDbProvider } from "./remoteDbProvider";
 import {
   buildFallbackDiagramData,
@@ -260,7 +268,14 @@ class AutoRemoteProvider implements IDataProvider {
     this.active =
       mode === "native"
         ? new RemoteDbProvider(uri, summary, api)
-        : DuckDBProvider.forRemote(params, () => resolveParamsWithApi(uri, api));
+        : DuckDBProvider.forRemote(
+            params,
+            () => resolveParamsWithApi(uri, api),
+            async () => {
+              const list = (await api.listConnections?.()) ?? [];
+              return Boolean(list.find((c) => c.uri === uri)?.allowWrite);
+            }
+          );
   }
 
   get sourceLabel(): string {
@@ -416,6 +431,30 @@ class AutoRemoteProvider implements IDataProvider {
     opts?: RunQueryOptions
   ): Promise<IQueryResult> {
     return this.active.runQuery(sql, maxRows, opts);
+  }
+
+  async executeUserSql(
+    sql: string,
+    opts: ExecuteUserSqlOptions,
+    token?: CancellationTokenLike
+  ): Promise<ExecuteUserSqlResult> {
+    if (this.active.executeUserSql) {
+      return this.active.executeUserSql(sql, opts, token);
+    }
+    const res = await this.active.runQuery(sql, opts.maxRows);
+    return {
+      entries: [
+        {
+          kind: "rows",
+          columns: res.columns,
+          rows: res.rows,
+          totalRows: res.totalRows,
+          ...(res.truncated ? { truncated: true } : {}),
+          timeMs: res.timeMs,
+        },
+      ],
+      totalTimeMs: res.timeMs,
+    };
   }
 
   async attachFile(filePath: string, alias: string): Promise<string> {
@@ -609,10 +648,36 @@ export function consumeTransientMotherDuckToken(
 
 export async function createProviderForUri(
   uri: vscode.Uri,
-  opts?: { engineOverride?: "duckdb" | "native" }
+  opts?: {
+    engineOverride?: "duckdb" | "native";
+    fileSearchPaths?: readonly string[];
+  }
 ): Promise<IDataProvider> {
   if (uri.scheme === "file") {
-    return new DuckDBProvider(uri.fsPath);
+    return new DuckDBProvider(uri.fsPath, undefined, undefined, {
+      fileSearchPaths: opts?.fileSearchPaths,
+    });
+  }
+
+  if (uri.scheme.toLowerCase() === SQL_COMPANION_URI_SCHEME) {
+    const parsed = parseCompanionUri(uri);
+    if (!parsed) {
+      throw new Error(`Invalid DripView SQL companion URI: ${uri.toString()}`);
+    }
+    if (parsed.kind === "file") {
+      return new DuckDBProvider(parsed.fsPath, undefined, undefined, {
+        sourceLabel: parsed.label,
+        sourceTooltip: parsed.fsPath,
+        fileSearchPaths: opts?.fileSearchPaths,
+      });
+    }
+    if (parsed.kind === "tab") {
+      return new BorrowedSessionProvider(parsed.sessionKey, parsed.label);
+    }
+    return createProviderForUri(vscode.Uri.parse(parsed.dripDbUri), {
+      engineOverride: opts?.engineOverride ?? parsed.engine,
+      fileSearchPaths: opts?.fileSearchPaths,
+    });
   }
 
   if (uri.scheme.toLowerCase() === "git") {
@@ -633,6 +698,7 @@ export async function createProviderForUri(
     return new DuckDBProvider(uriStr, undefined, undefined, {
       sourceLabel: label,
       sourceTooltip: `${label} (in-memory DuckDB)`,
+      fileSearchPaths: opts?.fileSearchPaths,
     });
   }
   if (isRemoteDatasetUri(rawRemoteCandidate)) {

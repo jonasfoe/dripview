@@ -35,6 +35,8 @@ import {
   runDuckDbChartQuery,
   sortRowsByColumn,
   truncatePageRows,
+  type ChartQueryRequest,
+  type ChartQueryResult,
   type ChartResultMsg,
   type ColumnFilter,
   type ColumnInfo,
@@ -76,6 +78,7 @@ export interface PostQueryResultOpts {
   initialSort?: { colIdx: number; dir: SortDir };
   navGen?: number;
   preserveView?: boolean;
+  preserveTabId?: number;
 }
 
 export interface CoreSessionHost {
@@ -114,6 +117,29 @@ export interface CoreSessionHost {
     resultId: number;
     navGen: number;
   }): void;
+  onMaterializeQueryResult?(info: {
+    resultId: number;
+    result: IQueryResult;
+    storedRows: unknown[][];
+    truncated: boolean;
+    source: ActiveResultSource;
+    executedSql?: string;
+    preserveTabId?: number;
+  }): Promise<void>;
+  onTableResultPosted?(): Promise<void>;
+  isResultBackedByStore?(resultId: number): boolean;
+  isEditInSqlDisabled?(resultId: number): boolean;
+  filterResultStoreQuery?(
+    resultId: number,
+    filters: ColumnFilter[] | undefined,
+    sortColumn?: string,
+    sortDir?: SortDir
+  ): Promise<IQueryResult | null>;
+  runResultStoreChartQuery?(
+    resultId: number,
+    request: ChartQueryRequest,
+    isStale: () => boolean
+  ): Promise<ChartQueryResult | null>;
   onClearTransientDiff?(): void;
   readonly diffCtrl?: CoreDiffController;
 }
@@ -262,6 +288,22 @@ export class CoreViewerSession {
       result.hasMore
     );
 
+    if (opts.source.kind === "query" && this.host.onMaterializeQueryResult) {
+      await this.host.onMaterializeQueryResult({
+        resultId: id,
+        result,
+        storedRows,
+        truncated,
+        source: opts.source,
+        executedSql: opts.executedSql,
+        preserveTabId: opts.preserveTabId,
+      });
+    } else if (opts.source.kind === "table" && this.host.onTableResultPosted) {
+      await this.host.onTableResultPosted();
+    }
+    const backedByStore = Boolean(this.host.isResultBackedByStore?.(id));
+    const disableEditInSql = Boolean(this.host.isEditInSqlDisabled?.(id));
+
     const msg: QueryResultMsg = {
       type: "queryResult",
       resultId: id,
@@ -290,7 +332,9 @@ export class CoreViewerSession {
       executedSql: opts.executedSql,
       activeSql: derived.activeSql,
       exportSql: derived.exportSql,
-      canExport: derived.canExport,
+      canExport: derived.canExport || backedByStore,
+      ...(backedByStore ? { backedByResultStore: true } : {}),
+      ...(disableEditInSql ? { disableEditInSql: true } : {}),
       ...(opts.preserveView ? { preserveView: true } : {}),
     };
     await this.host.postMessage(msg);
@@ -325,6 +369,12 @@ export class CoreViewerSession {
       this.host.provider?.engineKind,
       this.host.getSqlDialect()
     );
+    const backedByStore = Boolean(
+      this.host.isResultBackedByStore?.(this.activeResult.id)
+    );
+    const disableEditInSql = Boolean(
+      this.host.isEditInSqlDisabled?.(this.activeResult.id)
+    );
     await this.host.postMessage({
       type: "queryResult",
       resultId: this.activeResult.id,
@@ -345,7 +395,9 @@ export class CoreViewerSession {
         : undefined,
       activeSql: derived.activeSql,
       exportSql: derived.exportSql,
-      canExport: derived.canExport,
+      canExport: derived.canExport || backedByStore,
+      ...(backedByStore ? { backedByResultStore: true } : {}),
+      ...(disableEditInSql ? { disableEditInSql: true } : {}),
     });
   }
 
@@ -706,6 +758,26 @@ export class CoreViewerSession {
           }
 
           if (
+            !msg.applyToSql &&
+            this.host.filterResultStoreQuery &&
+            this.host.isResultBackedByStore?.(this.activeResult.id)
+          ) {
+            const storeRes = await this.host.filterResultStoreQuery(
+              this.activeResult.id,
+              nextFilters,
+              querySource.sqlAlreadySorted ? undefined : querySource.sortColumn,
+              querySource.sortDir
+            );
+            if (storeRes) {
+              this.activeResult.rows = storeRes.rows;
+              this.activeResult.totalRows = storeRes.rows.length;
+              querySource.filters = nextFilters;
+              await this.postHostPaginatedPage(0);
+              return true;
+            }
+          }
+
+          if (
             this.host.provider &&
             querySource.baseSql &&
             isWrappableSelectSql(querySource.baseSql)
@@ -849,6 +921,33 @@ export class CoreViewerSession {
               navGen: opGen,
             });
             return true;
+          }
+
+          if (
+            this.host.filterResultStoreQuery &&
+            this.host.isResultBackedByStore?.(this.activeResult.id)
+          ) {
+            const nextSortCol = msg.sortColumn || undefined;
+            const nextSortDir: SortDir | undefined = nextSortCol
+              ? msg.sortDir === "DESC"
+                ? "DESC"
+                : "ASC"
+              : undefined;
+            const storeRes = await this.host.filterResultStoreQuery(
+              this.activeResult.id,
+              querySource.filters,
+              nextSortCol,
+              nextSortDir
+            );
+            if (storeRes) {
+              this.activeResult.rows = storeRes.rows;
+              this.activeResult.totalRows = storeRes.rows.length;
+              querySource.sortColumn = nextSortCol;
+              querySource.sortDir = nextSortDir;
+              querySource.sqlAlreadySorted = false;
+              await this.postHostPaginatedPage(0);
+              return true;
+            }
           }
 
           const baseRows =
@@ -1139,6 +1238,50 @@ export class CoreViewerSession {
             return true;
           }
           const resultId = this.activeResult.id;
+          const myChartGen = ++this.chartGen;
+          const isStale = () =>
+            this.host.disposed ||
+            this.chartGen !== myChartGen ||
+            this.activeResult?.id !== resultId;
+
+          if (
+            this.host.runResultStoreChartQuery &&
+            this.host.isResultBackedByStore?.(resultId)
+          ) {
+            this.activeBackgroundOps++;
+            try {
+              const storeChart = await this.host.runResultStoreChartQuery(
+                resultId,
+                msg.request,
+                isStale
+              );
+              if (storeChart) {
+                if (isStale()) return true;
+                const chartMsg: ChartResultMsg = {
+                  type: "chartResult",
+                  resultId,
+                  requestKey: msg.requestKey,
+                  result: storeChart,
+                };
+                await this.host.postMessage(chartMsg);
+                return true;
+              }
+            } catch (chartErr: unknown) {
+              if (isStale()) return true;
+              const chartErrMsg: ChartResultMsg = {
+                type: "chartResult",
+                resultId,
+                requestKey: msg.requestKey,
+                error:
+                  chartErr instanceof Error ? chartErr.message : String(chartErr),
+              };
+              await this.host.postMessage(chartErrMsg);
+              return true;
+            } finally {
+              this.activeBackgroundOps--;
+            }
+          }
+
           if (this.host.provider.engineKind === "native") {
             const chartErrMsg: ChartResultMsg = {
               type: "chartResult",
@@ -1149,11 +1292,6 @@ export class CoreViewerSession {
             await this.host.postMessage(chartErrMsg);
             return true;
           }
-          const myChartGen = ++this.chartGen;
-          const isStale = () =>
-            this.host.disposed ||
-            this.chartGen !== myChartGen ||
-            this.activeResult?.id !== resultId;
           this.activeBackgroundOps++;
           try {
             const result = await runDuckDbChartQuery({

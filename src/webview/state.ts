@@ -23,6 +23,7 @@ import {
   type DiffTableOption,
   type HighlightSearch,
   type QueryResultMsg,
+  type ResultTabInfo,
   type SchemaTable,
   type SortDir,
   type SparklineScanMode,
@@ -63,6 +64,8 @@ export type ViewSource =
       filters: ColumnFilter[];
       activeSql: string | null;
       canExport: boolean;
+      backedByResultStore?: boolean;
+      disableEditInSql?: boolean;
       truncated: boolean;
     };
 
@@ -220,6 +223,13 @@ export interface ViewerState {
     pageState: DiffPageState | null;
     tables: DiffTableOption[];
   };
+  resultTabs: {
+    tabs: ResultTabInfo[];
+    showBar: boolean;
+    canPinActive: boolean;
+    activePinned: boolean;
+    activeTabId: number | null;
+  };
 }
 
 export function createInitialState(): ViewerState {
@@ -337,6 +347,13 @@ export function createInitialState(): ViewerState {
       hasDiff: false,
       pageState: null,
       tables: [],
+    },
+    resultTabs: {
+      tabs: [],
+      showBar: false,
+      canPinActive: false,
+      activePinned: false,
+      activeTabId: null,
     },
   };
 }
@@ -495,6 +512,8 @@ export function applyQueryResultToState(
       filters: nextFilters,
       activeSql: nextActiveSql,
       canExport: nextCanExport,
+      ...(result.backedByResultStore ? { backedByResultStore: true } : {}),
+      ...(result.disableEditInSql ? { disableEditInSql: true } : {}),
       truncated: nextTruncated,
     };
   } else {
@@ -507,6 +526,8 @@ export function applyQueryResultToState(
       filters: nextFilters,
       activeSql: nextActiveSql,
       canExport: nextCanExport,
+      ...(result.backedByResultStore ? { backedByResultStore: true } : {}),
+      ...(result.disableEditInSql ? { disableEditInSql: true } : {}),
       truncated: nextTruncated,
     };
   }

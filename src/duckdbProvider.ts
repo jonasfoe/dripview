@@ -2,22 +2,28 @@ import * as path from "path";
 import {
   DuckDBDateValue,
   DuckDBGeometryValue,
+  DuckDBInstance,
   DuckDBTypeId,
   JSDuckDBValueConverter,
+  StatementType,
   dateFromDateValue,
   type DuckDBConnection,
-  type DuckDBInstance,
   type DuckDBPreparedStatement,
   type DuckDBResultReader,
   type DuckDBValueConverter,
   type JS,
 } from "@duckdb/node-api";
 import type {
+  CancellationTokenLike,
+  ExecuteUserSqlOptions,
+  ExecuteUserSqlResult,
+  ExecuteUserSqlResultEntry,
   IDataProvider,
   RemoteConnectionParams,
   RunQueryOptions,
 } from "./dataProvider";
 import {
+  RemoteDbAdapter,
   createDuckDBSourceAdapter,
   type AdapterContext,
   type DuckDBSourceAdapter,
@@ -26,7 +32,10 @@ import {
   applyAttachedSource,
   type AttachedSource,
 } from "./duckdbAttach";
-import type { DuckDBExtensionName } from "./duckdbExtensions";
+import {
+  attachRemoteWithSecret,
+  type DuckDBExtensionName,
+} from "./duckdbExtensions";
 import {
   SINGLE_FILE_FORMAT_SPECS,
   allocateAlias,
@@ -130,6 +139,19 @@ export {
 
 export type { ColumnInfo, SchemaInfo, SchemaTable, SchemaColumn, XlsxSheetMeta };
 
+function normalizeFileSearchPaths(dirs?: readonly string[]): string[] {
+  if (!dirs || dirs.length === 0) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of dirs) {
+    const trimmed = raw.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+  }
+  return out;
+}
+
 const safeJsValueConverter: DuckDBValueConverter<JS> = (
   value,
   type,
@@ -203,6 +225,7 @@ export interface DuckDBProviderOptions {
   sourceTooltip?: string;
   gitContext?: GitRevisionContext;
   motherDuckToken?: string;
+  fileSearchPaths?: readonly string[];
   onReconnect?: () => Promise<void>;
   onDispose?: () => void;
 }
@@ -223,6 +246,7 @@ export class DuckDBProvider implements IDataProvider {
   private disposeCallbackRan = false;
   private readonly isRemoteSource: boolean;
   private readonly adapter: DuckDBSourceAdapter;
+  private fileSearchPaths: string[];
   private tableCatalog = new Map<string, TableCatalogEntry>();
   private readonly tableRowCountCache = new Map<string, RowCountCacheEntry>();
   private attachedSources: AttachedSource[] = [];
@@ -240,18 +264,21 @@ export class DuckDBProvider implements IDataProvider {
     filePath: string,
     remoteParams?: RemoteConnectionParams,
     refreshRemoteParams?: () => Promise<RemoteConnectionParams | null>,
-    options?: DuckDBProviderOptions
+    options?: DuckDBProviderOptions,
+    verifyWriteAllowed?: () => Promise<boolean>
   ) {
     this.filePath = filePath;
     this.isRemoteSource = Boolean(remoteParams);
     this.gitContext = options?.gitContext;
+    this.fileSearchPaths = normalizeFileSearchPaths(options?.fileSearchPaths);
     this.onReconnectCallback = options?.onReconnect;
     this.onDisposeCallback = options?.onDispose;
     this.adapter = createDuckDBSourceAdapter(
       filePath,
       remoteParams,
       refreshRemoteParams,
-      options?.motherDuckToken
+      options?.motherDuckToken,
+      verifyWriteAllowed
     );
     this.useDedicatedInstance = this.adapter.kind === "scratchpad";
     if (remoteParams) {
@@ -268,9 +295,16 @@ export class DuckDBProvider implements IDataProvider {
 
   static forRemote(
     params: RemoteConnectionParams,
-    refreshParams?: () => Promise<RemoteConnectionParams | null>
+    refreshParams?: () => Promise<RemoteConnectionParams | null>,
+    verifyWriteAllowed?: () => Promise<boolean>
   ): DuckDBProvider {
-    return new DuckDBProvider(params.database, params, refreshParams);
+    return new DuckDBProvider(
+      params.database,
+      params,
+      refreshParams,
+      undefined,
+      verifyWriteAllowed
+    );
   }
 
   static forMysql(
@@ -479,11 +513,39 @@ export class DuckDBProvider implements IDataProvider {
     return this.connection!;
   }
 
+  private async applyFileSearchPaths(conn: DuckDBConnection): Promise<void> {
+    if (this.fileSearchPaths.length === 0) return;
+    const value = this.fileSearchPaths.join(",");
+    try {
+      await conn.run(`SET file_search_path = '${escapeSqlLiteral(value)}'`);
+    } catch {
+      /* ignore on engines/modes that disallow SET file_search_path */
+    }
+  }
+
+  async setFileSearchPaths(dirs: readonly string[]): Promise<void> {
+    const normalized = normalizeFileSearchPaths(dirs);
+    if (
+      normalized.length === this.fileSearchPaths.length &&
+      normalized.every((d, idx) => d === this.fileSearchPaths[idx])
+    ) {
+      return;
+    }
+    this.fileSearchPaths = normalized;
+    if (this.connection && !this.disposed) {
+      await this.withConnection(async (conn) => {
+        await this.applyFileSearchPaths(conn);
+      });
+    }
+  }
+
   private async openHandles(): Promise<void> {
     const opened = await this.adapter.open(this.adapterContext());
     this.instance = opened.instance;
     this.connection = opened.connection;
     this.ownsInstance = opened.ownsInstance;
+
+    await this.applyFileSearchPaths(this.connection);
 
     const extSet = this.effectiveLoadedExtensions();
     for (const src of this.attachedSources) {
@@ -819,6 +881,249 @@ export class DuckDBProvider implements IDataProvider {
         prep?.destroySync();
       }
     });
+  }
+
+  private runSerialized<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.opChain.then(fn);
+    this.opChain = run.then(
+      () => undefined,
+      () => undefined
+    );
+    return run;
+  }
+
+  private async executeExtractedStatements(
+    conn: DuckDBConnection,
+    sql: string,
+    opts: ExecuteUserSqlOptions,
+    token?: CancellationTokenLike
+  ): Promise<ExecuteUserSqlResult> {
+    const totalStart = performance.now();
+    const maxRows = opts.maxRows ?? MAX_QUERY_ROWS;
+    const cancelSub = token?.onCancellationRequested(() => {
+      try {
+        conn.interrupt();
+      } catch {
+        /* ignore interrupt errors */
+      }
+    });
+
+    const DML_TYPES = new Set<StatementType>([
+      StatementType.INSERT,
+      StatementType.UPDATE,
+      StatementType.DELETE,
+      StatementType.MERGE_INTO,
+    ]);
+    const CMD_TYPES = new Set<StatementType>([
+      StatementType.CREATE,
+      StatementType.ALTER,
+      StatementType.DROP,
+      StatementType.SET,
+      StatementType.VARIABLE_SET,
+      StatementType.TRANSACTION,
+      StatementType.ANALYZE,
+      StatementType.VACUUM,
+      StatementType.ATTACH,
+      StatementType.DETACH,
+      StatementType.LOAD,
+      StatementType.COPY,
+      StatementType.EXPORT,
+    ]);
+
+    try {
+      const extracted = await conn.extractStatements(sql);
+      const count = extracted.count;
+      if (!opts.multiStatement && count > 1) {
+        throw new Error(
+          "Multiple SQL statements detected. Switch to Multi-statement mode or select a single statement."
+        );
+      }
+
+      const entries: ExecuteUserSqlResultEntry[] = [];
+      for (let idx = 0; idx < count; idx++) {
+        if (token?.isCancellationRequested) {
+          throw new Error("SQL execution cancelled.");
+        }
+        const stmtStart = performance.now();
+        const prep = await extracted.prepare(idx);
+        const stmtType = prep.statementType;
+        try {
+          const reader = await prep.runAndReadUntil(maxRows + 1);
+          if (token?.isCancellationRequested) {
+            throw new Error("SQL execution cancelled.");
+          }
+          const timeMs = Math.round(performance.now() - stmtStart);
+          const columns = extractColumns(reader);
+          const rawRows = readSafeJsRows(reader);
+          const commandName = StatementType[stmtType] ?? "OK";
+          const isCountSummary =
+            columns.length === 1 &&
+            columns[0].name === "Count" &&
+            rawRows.length <= 1;
+          const isSuccessSummary =
+            columns.length === 1 &&
+            columns[0].name === "Success" &&
+            rawRows.length <= 1;
+
+          if (DML_TYPES.has(stmtType) && isCountSummary) {
+            entries.push({
+              kind: "status",
+              command: commandName,
+              affectedRows: Number(rawRows[0]?.[0] ?? 0),
+              timeMs,
+            });
+          } else if (
+            CMD_TYPES.has(stmtType) &&
+            (columns.length === 0 || isCountSummary || isSuccessSummary)
+          ) {
+            entries.push({
+              kind: "status",
+              command: commandName,
+              affectedRows: isCountSummary ? Number(rawRows[0]?.[0] ?? 0) : 0,
+              timeMs,
+            });
+          } else if (columns.length > 0) {
+            const truncated = rawRows.length > maxRows;
+            const capped = truncated ? rawRows.slice(0, maxRows) : rawRows;
+            const rows = sanitizeRows(capped);
+            entries.push({
+              kind: "rows",
+              columns,
+              rows,
+              totalRows: rows.length,
+              ...(truncated ? { truncated: true } : {}),
+              timeMs,
+            });
+          } else {
+            entries.push({
+              kind: "status",
+              command: commandName,
+              affectedRows: 0,
+              timeMs,
+            });
+          }
+          reader.closeSync();
+        } finally {
+          prep.destroySync();
+        }
+      }
+      return {
+        entries,
+        totalTimeMs: Math.round(performance.now() - totalStart),
+      };
+    } catch (err: unknown) {
+      if (token?.isCancellationRequested) {
+        throw new Error("SQL execution cancelled.");
+      }
+      throw err;
+    } finally {
+      cancelSub?.dispose();
+    }
+  }
+
+  async executeUserSql(
+    sql: string,
+    opts: ExecuteUserSqlOptions,
+    token?: CancellationTokenLike
+  ): Promise<ExecuteUserSqlResult> {
+    if (!opts.readOnly && this.adapter.kind === "duckdb") {
+      return this.runSerialized(async () => {
+        // Release our READ_ONLY handle/attach before opening an ephemeral RW instance.
+        await this.closeHandlesAsync();
+        const rwInstance = await DuckDBInstance.create(this.filePath);
+        const rwConn = await rwInstance.connect();
+        const loaded = new Set<DuckDBExtensionName>();
+        try {
+          await this.applyFileSearchPaths(rwConn);
+          for (const src of this.attachedSources) {
+            await applyAttachedSource(rwConn, src, {
+              isRemotePrimary: false,
+              loadedExtensions: loaded,
+            });
+          }
+          return await this.executeExtractedStatements(rwConn, sql, opts, token);
+        } finally {
+          for (const src of this.attachedSources) {
+            try {
+              await rwConn.run(`DETACH IF EXISTS ${quoteIdent(src.alias)}`);
+            } catch {
+              /* ignore detach errors */
+            }
+          }
+          try {
+            rwConn.closeSync();
+          } catch {
+            /* ignore close errors */
+          }
+          try {
+            rwInstance.closeSync();
+          } catch {
+            /* ignore close errors */
+          }
+        }
+      });
+    }
+
+    if (!opts.readOnly && this.adapter.kind === "remote") {
+      return this.runSerialized(async () => {
+        const params = await (this.adapter as RemoteDbAdapter).resolveWriteParams();
+        const rwInstance = await DuckDBInstance.create();
+        const rwConn = await rwInstance.connect();
+        const loaded = new Set<DuckDBExtensionName>();
+        const alias = params.dialect === "postgres" ? "pg_rw" : "mysql_rw";
+        const secretName =
+          params.dialect === "postgres" ? "__dv_pg_rw" : "__dv_mysql_rw";
+        try {
+          await attachRemoteWithSecret(
+            rwConn,
+            params,
+            alias,
+            secretName,
+            loaded,
+            15_000,
+            { readOnly: false }
+          );
+          await rwConn.run(`USE ${quoteIdent(alias)}`);
+          await this.applyFileSearchPaths(rwConn);
+          for (const src of this.attachedSources) {
+            await applyAttachedSource(rwConn, src, {
+              isRemotePrimary: true,
+              loadedExtensions: loaded,
+            });
+          }
+          return await this.executeExtractedStatements(rwConn, sql, opts, token);
+        } finally {
+          try {
+            await rwConn.run("USE memory");
+            await rwConn.run(`DETACH IF EXISTS ${quoteIdent(alias)}`);
+            await rwConn.run(`DROP SECRET IF EXISTS ${quoteIdent(secretName)}`);
+          } catch {
+            /* ignore cleanup errors */
+          }
+          for (const src of this.attachedSources) {
+            try {
+              await rwConn.run(`DETACH IF EXISTS ${quoteIdent(src.alias)}`);
+            } catch {
+              /* ignore detach errors */
+            }
+          }
+          try {
+            rwConn.closeSync();
+          } catch {
+            /* ignore close errors */
+          }
+          try {
+            rwInstance.closeSync();
+          } catch {
+            /* ignore close errors */
+          }
+        }
+      });
+    }
+
+    return this.withConnection((conn) =>
+      this.executeExtractedStatements(conn, sql, opts, token)
+    );
   }
 
   interrupt(): void {

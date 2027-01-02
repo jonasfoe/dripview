@@ -613,7 +613,16 @@ export type ExtensionMessage =
       requestGen?: number;
     }
   | { type: "switchEngine"; target: "duckdb" | "native" }
-  | { type: "selectDatasetSnapshot"; snapshotId: string | null };
+  | { type: "selectDatasetSnapshot"; snapshotId: string | null }
+  | { type: "detachCompanion" }
+  | {
+      type: "companionAction";
+      action: "toggleEngine" | "toggleAccess" | "toggleMulti" | "selectTarget";
+    }
+  | { type: "selectResultTab"; tabId: number }
+  | { type: "pinResultTab"; tabId?: number; pinned?: boolean }
+  | { type: "closeResultTab"; tabId: number }
+  | { type: "compareResultTabs"; leftTabId: number; rightTabId: number };
 
 export interface QueryResultMsg {
   type: "queryResult";
@@ -643,6 +652,8 @@ export interface QueryResultMsg {
   activeSql?: string;
   exportSql?: string;
   canExport?: boolean;
+  backedByResultStore?: boolean;
+  disableEditInSql?: boolean;
   preserveView?: boolean;
 }
 
@@ -803,6 +814,56 @@ export interface DatasetStateMsg {
   activeSnapshotId?: string | null;
 }
 
+export interface CompanionModeMsg {
+  type: "companionMode";
+  active: boolean;
+  sourceFileName?: string;
+  sourceFilePath?: string;
+  targetLabel?: string;
+  readOnly?: boolean;
+  multiStatement?: boolean;
+  canToggleWrite?: boolean;
+}
+
+export interface ResultStatusSummary {
+  command: string;
+  affectedRows: number;
+  insertId?: number | string;
+  changedRows?: number;
+  info?: string;
+  warningCount?: number;
+  timeMs: number;
+}
+
+export interface ResultTabInfo {
+  id: number;
+  label: string;
+  pinned: boolean;
+  rowCount: number;
+  truncated?: boolean;
+  active: boolean;
+  isSnapshot?: boolean;
+  kind?: "rows" | "status";
+  statusSummary?: ResultStatusSummary;
+}
+
+export interface StatusResultMsg {
+  type: "statusResult";
+  tabId: number;
+  label: string;
+  status: ResultStatusSummary;
+  sql?: string;
+}
+
+export interface ResultTabsMsg {
+  type: "resultTabs";
+  tabs: ResultTabInfo[];
+  showBar: boolean;
+  canPinActive: boolean;
+  activePinned: boolean;
+  activeTabId: number | null;
+}
+
 export interface SessionResetMsg {
   type: "sessionReset";
 }
@@ -829,4 +890,7 @@ export type WebviewIncomingMessage =
   | EngineStateMsg
   | DatasetStateMsg
   | GitContextMsg
+  | CompanionModeMsg
+  | ResultTabsMsg
+  | StatusResultMsg
   | SessionResetMsg;

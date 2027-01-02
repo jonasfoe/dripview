@@ -6,6 +6,7 @@ import {
   type ColumnFilterOp,
   type DatasetStateMsg,
   type QueryResultMsg,
+  type StatusResultMsg,
   type WebviewIncomingMessage,
 } from "../shared/types";
 import { getHostBridge } from "./bridge";
@@ -62,6 +63,77 @@ let pendingHistoryOp: {
 } | null = null;
 let pendingResetEditorDirty = false;
 let pendingRestoreEditor: { sql: string; editorDirty: boolean } | null = null;
+let companionActive = false;
+let companionSqlExpanded = false;
+let companionReadOnly = true;
+let companionMultiStatement = false;
+let companionCanToggleWrite = false;
+
+function openCompanionOptionsMenu(anchorEl: HTMLElement): void {
+  ui.closeContextMenu();
+  const menu = document.createElement("div");
+  menu.className = "context-menu";
+  const es = state.engineState;
+  const dialectLabel = es.remoteDialect === "postgres" ? "PostgreSQL" : "MySQL";
+
+  if (es.isRemote && es.canSwitchEngine) {
+    ui.addContextMenuItem(
+      menu,
+      es.engineKind === "native"
+        ? "Switch to DuckDB ATTACH"
+        : `Switch to Native ${dialectLabel}`,
+      () => {
+        bridge.postMessage({ type: "companionAction", action: "toggleEngine" });
+      }
+    );
+  }
+  if (companionCanToggleWrite || es.isRemote) {
+    ui.addContextMenuItem(
+      menu,
+      companionReadOnly
+        ? "Access: Read-Only → Switch to Read/Write"
+        : "Access: Read/Write → Switch to Read-Only",
+      () => {
+        bridge.postMessage({ type: "companionAction", action: "toggleAccess" });
+      }
+    );
+  }
+  ui.addContextMenuItem(
+    menu,
+    companionMultiStatement
+      ? "Statements: Multi-statement → Switch to Single"
+      : "Statements: Single → Switch to Multi-statement",
+    () => {
+      bridge.postMessage({ type: "companionAction", action: "toggleMulti" });
+    }
+  );
+  ui.addContextMenuSeparator(menu);
+  ui.addContextMenuItem(menu, "Change SQL Target…", () => {
+    bridge.postMessage({ type: "companionAction", action: "selectTarget" });
+  });
+
+  const rect = anchorEl.getBoundingClientRect();
+  ui.mountContextMenu(menu, { x: rect.left, y: rect.bottom + 4 }, true);
+}
+
+function syncCompanionChrome(): void {
+  if (!els.companionBar) return;
+  els.companionBar.style.display = companionActive ? "flex" : "none";
+  const hideEditor = companionActive && !companionSqlExpanded;
+  if (els.queryBar) {
+    els.queryBar.style.display = hideEditor ? "none" : "";
+  }
+  els.queryResizer.style.display = hideEditor ? "none" : "";
+  if (els.companionExpandBtn) {
+    els.companionExpandBtn.textContent = companionSqlExpanded
+      ? "Hide SQL"
+      : "Expand SQL";
+  }
+  if (els.companionSidebarExpandBtn) {
+    els.companionSidebarExpandBtn.style.display =
+      hideEditor && state.sidebarCollapsed ? "flex" : "none";
+  }
+}
 
 const editor: EditorController = createEditor(els.queryEditorEl, {
   onRun: () => runQuery(),
@@ -498,6 +570,7 @@ sidebar = createSidebarController({
   },
   onShowColumnContextMenu: (pos, colName, colIdx, tableName) =>
     grid.showColumnContextMenu(pos, colName, colIdx, tableName),
+  onCollapsedChanged: () => syncCompanionChrome(),
 });
 
 const charts = createChartsController({
@@ -545,7 +618,169 @@ const diff = createDiffController({
     inspector.syncVisibilityForActiveView(view);
     syncTableActionButtons();
   },
+  onCompareClick: () => handleUnifiedCompareClick(),
 });
+
+function isResultStoreBackedQuery(): boolean {
+  return (
+    state.source.kind === "query" && Boolean(state.source.backedByResultStore)
+  );
+}
+
+function syncCompareButtonVisibility(): void {
+  const hasMultipleTabs = state.resultTabs.tabs.length >= 2;
+  const visible = state.diff.hasSnapshot || hasMultipleTabs;
+  els.compareBtn.style.display = visible ? "" : "none";
+  if (hasMultipleTabs && !state.diff.hasSnapshot) {
+    els.compareBtn.title = "Compare result tabs using DuckDB diff";
+  }
+}
+
+function handleUnifiedCompareClick(): boolean {
+  const tabs = state.resultTabs.tabs;
+  if (tabs.length < 2) {
+    return false;
+  }
+  const activeTab = tabs.find((t) => t.active) ?? tabs[tabs.length - 1];
+  const others = tabs.filter((t) => t.id !== activeTab.id);
+  if (others.length === 1 && !state.diff.hasSnapshot) {
+    ui.showLoading();
+    bridge.postMessage({
+      type: "compareResultTabs",
+      leftTabId: others[0].id,
+      rightTabId: activeTab.id,
+    });
+    return true;
+  }
+  ui.closeContextMenu();
+  const menu = document.createElement("div");
+  menu.className = "context-menu";
+  if (state.diff.hasSnapshot) {
+    ui.addContextMenuItem(menu, "Compare with saved Snapshot", () => {
+      diff.showDiffView();
+    });
+    ui.addContextMenuSeparator(menu);
+  }
+  for (const tab of others) {
+    const label = `${tab.pinned ? "📌 " : ""}${tab.label} (${tab.rowCount.toLocaleString()} rows)`;
+    ui.addContextMenuItem(menu, `Compare with ${label}`, () => {
+      ui.showLoading();
+      bridge.postMessage({
+        type: "compareResultTabs",
+        leftTabId: tab.id,
+        rightTabId: activeTab.id,
+      });
+    });
+  }
+  const rect = els.compareBtn.getBoundingClientRect();
+  ui.mountContextMenu(menu, { x: rect.left, y: rect.bottom + 4 }, true);
+  return true;
+}
+
+function renderResultTabs(): void {
+  const rt = state.resultTabs;
+  if (els.pinResultBtn) {
+    els.pinResultBtn.style.display = rt.canPinActive ? "" : "none";
+    els.pinResultBtn.classList.toggle("active", rt.activePinned);
+    els.pinResultBtn.setAttribute("aria-pressed", rt.activePinned ? "true" : "false");
+    els.pinResultBtn.textContent = rt.activePinned ? "Pinned" : "Pin";
+    els.pinResultBtn.title = rt.activePinned
+      ? "Unpin this query result"
+      : "Pin this query result to keep it across runs and compare tabs";
+  }
+  syncCompareButtonVisibility();
+  const bar = els.resultTabsBar;
+  if (!bar) return;
+  if (!rt.showBar || rt.tabs.length === 0) {
+    bar.style.display = "none";
+    bar.replaceChildren();
+    return;
+  }
+  bar.replaceChildren();
+  for (const tab of rt.tabs) {
+    const tabEl = document.createElement("div");
+    tabEl.className =
+      "result-tab" +
+      (tab.active ? " active" : "") +
+      (tab.pinned ? " is-pinned" : "");
+    tabEl.dataset.tabId = String(tab.id);
+    tabEl.setAttribute("role", "tab");
+    tabEl.setAttribute("aria-selected", tab.active ? "true" : "false");
+    tabEl.addEventListener("mousedown", (e) => {
+      if (e.button === 1) {
+        e.preventDefault();
+      }
+    });
+    tabEl.addEventListener("auxclick", (e) => {
+      if (e.button === 1) {
+        e.preventDefault();
+        e.stopPropagation();
+        bridge.postMessage({ type: "closeResultTab", tabId: tab.id });
+      }
+    });
+
+    const mainBtn = document.createElement("button");
+    mainBtn.type = "button";
+    mainBtn.className = "result-tab-main";
+    mainBtn.title = `${tab.label} (${tab.rowCount.toLocaleString()} rows${tab.truncated ? ", capped" : ""})`;
+    if (tab.pinned) {
+      const pinSpan = document.createElement("span");
+      pinSpan.className = "result-tab-pin-icon";
+      pinSpan.textContent = "📌";
+      mainBtn.appendChild(pinSpan);
+    }
+    const labelSpan = document.createElement("span");
+    labelSpan.className = "result-tab-label";
+    labelSpan.textContent =
+      tab.kind === "status" ? `✓ ${tab.label}` : tab.label;
+    mainBtn.appendChild(labelSpan);
+    const badge = document.createElement("span");
+    badge.className = "result-tab-badge";
+    badge.textContent =
+      tab.kind === "status"
+        ? `${tab.statusSummary?.timeMs ?? 0}ms`
+        : `${tab.rowCount.toLocaleString()}${tab.truncated ? "+" : ""}`;
+    mainBtn.appendChild(badge);
+    mainBtn.addEventListener("click", () => {
+      if (!tab.active) {
+        ui.showLoading();
+        bridge.postMessage({ type: "selectResultTab", tabId: tab.id });
+      }
+    });
+    tabEl.appendChild(mainBtn);
+
+    const pinBtn = document.createElement("button");
+    pinBtn.type = "button";
+    pinBtn.className = "result-tab-action" + (tab.pinned ? " is-active" : "");
+    pinBtn.title = tab.pinned ? "Unpin result tab" : "Pin result tab";
+    pinBtn.setAttribute("aria-label", tab.pinned ? "Unpin result tab" : "Pin result tab");
+    pinBtn.textContent = tab.pinned ? "★" : "☆";
+    pinBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      bridge.postMessage({
+        type: "pinResultTab",
+        tabId: tab.id,
+        pinned: !tab.pinned,
+      });
+    });
+    tabEl.appendChild(pinBtn);
+
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "result-tab-action result-tab-close";
+    closeBtn.title = "Close result tab";
+    closeBtn.setAttribute("aria-label", `Close ${tab.label}`);
+    closeBtn.textContent = "×";
+    closeBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      bridge.postMessage({ type: "closeResultTab", tabId: tab.id });
+    });
+    tabEl.appendChild(closeBtn);
+
+    bar.appendChild(tabEl);
+  }
+  bar.style.display = "flex";
+}
 
 // ─── Core orchestration ───
 
@@ -799,7 +1034,7 @@ function renderResult(result: QueryResultMsg): void {
   els.diffViewBtn.style.display = state.diff.hasDiff ? "" : "none";
   syncChartAvailability();
 
-  if (state.activeView === "chart" && state.engineState.engineKind !== "native") {
+  if (state.activeView === "chart" && (state.engineState.engineKind !== "native" || isResultStoreBackedQuery())) {
     applyActiveViewDom("chart");
     sparklines.syncButton();
     charts.populateChartControls();
@@ -838,12 +1073,17 @@ function syncTableActionButtons(): void {
   const notTable = state.activeView !== "table";
   els.snapshotBtn.disabled = notTable;
   els.compareBtn.disabled = notTable;
+  if (els.pinResultBtn) {
+    els.pinResultBtn.disabled = notTable;
+  }
 }
 
 function syncChartAvailability(): void {
   const isNative = state.engineState.engineKind === "native";
-  els.chartViewBtn.disabled = isNative;
-  if (isNative) {
+  const allowLocalChart = isResultStoreBackedQuery();
+  const blocked = isNative && !allowLocalChart;
+  els.chartViewBtn.disabled = blocked;
+  if (blocked) {
     els.chartViewBtn.title = state.engineState.canSwitchEngine
       ? "Charts require the DuckDB engine — switch to DuckDB in the toolbar to enable charts"
       : "Charts require the DuckDB engine (unavailable on direct native database connections)";
@@ -851,7 +1091,17 @@ function syncChartAvailability(): void {
       switchView("table");
     }
   } else {
-    els.chartViewBtn.title = "Chart view";
+    els.chartViewBtn.title = allowLocalChart && isNative
+      ? "Chart view (local DuckDB snapshot)"
+      : "Chart view";
+  }
+  const disableEditInSql =
+    state.source.kind === "query" && Boolean(state.source.disableEditInSql);
+  els.chartEditSqlBtn.style.display = disableEditInSql ? "none" : "";
+  if (disableEditInSql) {
+    els.chartEditSqlBtn.disabled = true;
+    els.chartEditSqlBtn.title =
+      "Charts run locally on the retrieved result snapshot";
   }
 }
 
@@ -868,9 +1118,76 @@ function syncDiagramAvailability(): void {
   }
 }
 
+function hideStatusResultCard(): void {
+  if (els.statusResultCard) {
+    els.statusResultCard.style.display = "none";
+    els.statusResultCard.replaceChildren();
+  }
+}
+
+function renderStatusResultCard(msg: StatusResultMsg): void {
+  const card = els.statusResultCard;
+  if (!card) return;
+  els.emptyState.style.display = "none";
+  els.gridWrapper.style.display = "none";
+  els.chartPanel.style.display = "none";
+  els.diagramPanel.style.display = "none";
+  els.diffPanel.style.display = "none";
+  card.replaceChildren();
+
+  const header = document.createElement("div");
+  header.className = "status-card-header";
+  const badge = document.createElement("span");
+  badge.className = "status-card-badge";
+  badge.textContent = msg.status.command || "OK";
+  const title = document.createElement("span");
+  title.className = "status-card-title";
+  title.textContent = msg.label;
+  const time = document.createElement("span");
+  time.className = "status-card-time";
+  time.textContent = `${msg.status.timeMs} ms`;
+  header.append(badge, title, time);
+  card.appendChild(header);
+
+  const metrics = document.createElement("div");
+  metrics.className = "status-card-metrics";
+  const addMetric = (k: string, v: string) => {
+    const row = document.createElement("div");
+    row.className = "status-card-metric";
+    const keyEl = document.createElement("span");
+    keyEl.className = "status-card-metric-key";
+    keyEl.textContent = k;
+    const valEl = document.createElement("span");
+    valEl.className = "status-card-metric-val";
+    valEl.textContent = v;
+    row.append(keyEl, valEl);
+    metrics.appendChild(row);
+  };
+  addMetric("Affected rows", msg.status.affectedRows.toLocaleString());
+  if (msg.status.changedRows !== undefined) {
+    addMetric("Changed rows", msg.status.changedRows.toLocaleString());
+  }
+  if (msg.status.insertId !== undefined) {
+    addMetric("Insert ID", String(msg.status.insertId));
+  }
+  if (msg.status.warningCount !== undefined && msg.status.warningCount > 0) {
+    addMetric("Warnings", String(msg.status.warningCount));
+  }
+  card.appendChild(metrics);
+
+  if (msg.status.info) {
+    const infoEl = document.createElement("div");
+    infoEl.className = "status-card-info";
+    infoEl.textContent = msg.status.info;
+    card.appendChild(infoEl);
+  }
+  card.style.display = "flex";
+}
+
 function applyActiveViewDom(
   view: "table" | "chart" | "diagram" | "diff"
 ): void {
+  hideStatusResultCard();
   state.activeView = view;
   els.tableViewBtn.classList.toggle("active", view === "table");
   els.chartViewBtn.classList.toggle("active", view === "chart");
@@ -889,7 +1206,11 @@ function switchView(
   view: "table" | "chart" | "diagram" | "diff",
   opts?: { skipAutoSelect?: boolean }
 ): void {
-  if (view === "chart" && state.engineState.engineKind === "native") {
+  if (
+    view === "chart" &&
+    state.engineState.engineKind === "native" &&
+    !isResultStoreBackedQuery()
+  ) {
     return;
   }
   if (view === "diagram" && isDiagramDisabledByEmbed()) {
@@ -979,9 +1300,15 @@ function syncActionTooltipsForEngine(): void {
     : ` (requires DuckDB: ${state.engineState.switchBlockedReason ?? "unavailable"})`;
   els.attachFileBtn.title = `Attach a data file, database, or remote URL${suffix}`;
   els.profileBtn.title = `Profile table${suffix}`;
-  els.exportCsvBtn.title = `Export as CSV${suffix}`;
-  els.exportParquetBtn.title = `Export as Parquet${suffix}`;
-  els.exportJsonBtn.title = `Export as JSON${suffix}`;
+  if (isResultStoreBackedQuery()) {
+    els.exportCsvBtn.title = "Export retrieved query result as CSV";
+    els.exportParquetBtn.title = "Export retrieved query result as Parquet";
+    els.exportJsonBtn.title = "Export retrieved query result as JSON";
+  } else {
+    els.exportCsvBtn.title = `Export as CSV${suffix}`;
+    els.exportParquetBtn.title = `Export as Parquet${suffix}`;
+    els.exportJsonBtn.title = `Export as JSON${suffix}`;
+  }
 }
 
 function syncEmptyState(): void {
@@ -1174,6 +1501,39 @@ bridge.onMessage((msg: WebviewIncomingMessage) => {
       els.gitUnifiedDiffBtn.style.display = "inline-flex";
       els.gitUnifiedDiffBtn.title = `Open unified DripView tabular diff (${msg.displayRef} ↔ Working Tree)`;
       break;
+    case "companionMode": {
+      const wasActive = companionActive;
+      companionActive = msg.active;
+      companionReadOnly = msg.active ? msg.readOnly !== false : true;
+      companionMultiStatement = msg.active ? Boolean(msg.multiStatement) : false;
+      companionCanToggleWrite = msg.active
+        ? Boolean(msg.canToggleWrite ?? state.engineState.isRemote)
+        : false;
+      if (!msg.active) {
+        companionSqlExpanded = false;
+      } else if (!wasActive) {
+        companionSqlExpanded = false;
+      }
+      if (els.companionSourceName) {
+        els.companionSourceName.textContent = msg.sourceFileName ?? "";
+        els.companionSourceName.title = msg.sourceFilePath ?? "";
+      }
+      if (els.companionTargetLabel) {
+        const label = msg.targetLabel ?? "";
+        els.companionTargetLabel.textContent = label ? `${label} ▾` : "";
+        els.companionTargetLabel.style.display = label ? "inline-flex" : "none";
+      }
+      if (els.companionRwBadge) {
+        els.companionRwBadge.style.display =
+          msg.active && msg.readOnly === false ? "inline-flex" : "none";
+      }
+      if (els.companionMultiBadge) {
+        els.companionMultiBadge.style.display =
+          msg.active && msg.multiStatement ? "inline-flex" : "none";
+      }
+      syncCompanionChrome();
+      break;
+    }
     case "settingsUpdated":
       grid.applySettings(msg.settings);
       syncAskAiButtonVisibility();
@@ -1224,6 +1584,7 @@ bridge.onMessage((msg: WebviewIncomingMessage) => {
         switchView("table", { skipAutoSelect: true });
       }
       ui.clearError();
+      hideStatusResultCard();
       ui.showLoading();
       break;
     case "schemaLoaded": {
@@ -1281,6 +1642,22 @@ bridge.onMessage((msg: WebviewIncomingMessage) => {
       break;
     case "snapshotSaved":
       diff.handleSnapshotSaved(msg);
+      syncCompareButtonVisibility();
+      break;
+    case "resultTabs":
+      state.resultTabs = {
+        tabs: msg.tabs,
+        showBar: msg.showBar,
+        canPinActive: msg.canPinActive,
+        activePinned: msg.activePinned,
+        activeTabId: msg.activeTabId,
+      };
+      renderResultTabs();
+      break;
+    case "statusResult":
+      ui.clearError();
+      ui.hideLoading();
+      renderStatusResultCard(msg);
       break;
     case "diffResult":
       ui.hideLoading();
@@ -1334,6 +1711,32 @@ bridge.onMessage((msg: WebviewIncomingMessage) => {
 // ─── Toolbar & global event listeners ───
 
 els.runBtn.addEventListener("click", () => runQuery());
+els.companionExpandBtn?.addEventListener("click", () => {
+  companionSqlExpanded = !companionSqlExpanded;
+  syncCompanionChrome();
+  if (companionSqlExpanded) {
+    editor.focus();
+  }
+});
+els.companionDetachBtn?.addEventListener("click", () => {
+  companionActive = false;
+  companionSqlExpanded = false;
+  companionReadOnly = true;
+  companionMultiStatement = false;
+  companionCanToggleWrite = false;
+  syncCompanionChrome();
+  bridge.postMessage({ type: "detachCompanion" });
+});
+for (const pill of [
+  els.companionTargetLabel,
+  els.companionRwBadge,
+  els.companionMultiBadge,
+]) {
+  pill?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    openCompanionOptionsMenu(pill);
+  });
+}
 els.editorResetBtn.addEventListener("click", resetToDefaultTable);
 els.emptyAttachBtn?.addEventListener("click", () => {
   bridge.postMessage({ type: "requestAttachFile" });
@@ -1525,10 +1928,20 @@ els.sparklinesBtn.addEventListener("click", (e) => {
   e.stopPropagation();
   sparklines.openMenu();
 });
+els.pinResultBtn?.addEventListener("click", () => {
+  bridge.postMessage({
+    type: "pinResultTab",
+    tabId: state.resultTabs.activeTabId ?? undefined,
+  });
+});
 els.gitUnifiedDiffBtn.addEventListener("click", () => {
   bridge.postMessage({ type: "openUnifiedGitDiff" });
 });
 els.engineModeBtn.addEventListener("click", () => {
+  if (companionActive) {
+    bridge.postMessage({ type: "companionAction", action: "toggleEngine" });
+    return;
+  }
   const target =
     state.engineState.switchTarget ??
     (state.engineState.engineKind === "native" ? "duckdb" : "native");

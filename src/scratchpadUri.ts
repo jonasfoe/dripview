@@ -18,7 +18,11 @@ export function formatScratchpadLabel(
       : rawOrUri.path && rawOrUri.path.length > 0
         ? rawOrUri.path
         : rawOrUri.toString();
-  const match = /(\d+)$/.exec(candidate.trim());
+  const trimmed = candidate.trim();
+  if (/sql-workspace$/i.test(trimmed)) {
+    return "SQL Scratchpad";
+  }
+  const match = /(\d+)$/.exec(trimmed);
   const index = match ? Number.parseInt(match[1], 10) : 1;
   return index > 1 ? `SQL Scratchpad ${index}` : "SQL Scratchpad";
 }

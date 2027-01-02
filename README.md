@@ -54,22 +54,19 @@ Forked from [caioricciuti/vs-duckdb-viewer](https://github.com/caioricciuti/vs-d
 
 ## Features
 
-- **Broad format support** — Open Parquet/GeoParquet, Vortex, Arrow/Feather, DuckDB, SQLite, Excel (`.xlsx`), `.mzpeak`/`.tacozip` containers (plus opt-in `.zip`), and plain or `.gz`/`.zst` CSV, TSV, and JSON/JSONL.
-- **Folder datasets** — Right-click any folder (**DripView: Open Folder as Dataset**) to inspect Delta Lake, Iceberg (with snapshot switching), Lance, Hive-partitioned/sharded Parquet, and multi-file QPX directories.
-- **Remote datasets** — Open or attach `hf://`, `s3://`, `gs://`, `https://`, and MotherDuck (`md:`) datasets via **DripView: Open Remote Dataset / URL** or the schema `+` button.
-- **SQL scratchpad** — Launch **DripView: New SQL Scratchpad** for a blank in-memory DuckDB tab to run ad-hoc SQL or attach local, remote, and database sources.
-- **Plain-text friendly** — Binary and compressed formats open automatically; plain CSV, TSV, and JSON stay in your text editor with DripView available via **Open With…**.
-- **Fast & non-blocking** — Shares a single DuckDB engine across tabs, opens deep-links in native preview tabs, and idle-closes DB handles so open tabs never lock files.
-- **Schema sidebar** — Browse schemas, tables, columns, and types with live filtering and lazy row counts; click any column to highlight and center it in the grid.
-- **Sorting & filter chips** — Click headers to sort or right-click headers and cells to apply full-dataset filter chips, with one-click **Edit in SQL**.
-- **SQL editor** — Resizable CodeMirror 6 editor with DuckDB autocomplete, run-selection (`Ctrl/Cmd+Enter`), query cancellation, one-click reset (`↺`), and view/editor Undo & Redo.
-- **Sparklines, inspector & charts** — Toggle inline column-header sparklines (histograms, category bars, null rates), inspect full distributions in a side drawer, plot DuckDB-powered charts, or run `SUMMARIZE` / `DESCRIBE`.
-- **Schema & ER diagram** — Explore multi-table schemas on an interactive pan/zoom canvas with foreign keys, SQL comments on hover, click-to-JOIN, and SVG export.
-- **Inline image preview** — Preview `BLOB`, `{bytes, path}` struct, and base64/`data:image` cells inline with Fit/100% zoom, dimensions, and one-click download.
-- **Git diff & key-column compare** — Inspect SCM `git:` revisions or launch unified Git, snapshot, and table-to-table diffs with schema badges and key-column matching.
-- **Safe browsing, copy & export** — Paginated host-side browsing with cell truncation on large values, spreadsheet-ready TSV range copy, and CSV/Parquet/JSON file export.
-- **Databases, DripGrep & `/dripview` AI** — Attach files or live MySQL/PostgreSQL databases (via DripDB) for cross-source joins, trace cells in DripGrep, and query with `/dripview` in VS Code Chat.
-- **VS Code for the Web** — Dedicated `--target web` DuckDB-Wasm build for `vscode.dev` and GitLab Web IDE with local files, remote URLs, and SQL scratchpads.
+- **Broad format support** — Open Parquet, Vortex, Arrow/Feather, DuckDB, SQLite, Excel, `.mzpeak`/`.tacozip`, and compressed or plain CSV, TSV, and JSON.
+- **Folder & remote datasets** — Inspect Delta Lake, Iceberg, Lance, and Hive-partitioned folders, or query `hf://`, `s3://`, `gs://`, `https://`, and MotherDuck URLs.
+- **Plain-text friendly & non-blocking** — Plain CSV, TSV, and JSON stay in your text editor until opened via **Open With…**, and idle DB handles close automatically.
+- **Schema sidebar & ER diagram** — Browse tables, columns, and lazy row counts, or explore multi-table foreign keys and SQL comments on an interactive ER canvas.
+- **Sorting, filter chips & SQL editor** — Sort columns, apply full-dataset filter chips, or write DuckDB SQL with autocomplete, selection run, and query cancellation.
+- **Companion `.sql` runner** — Run `.sql` files in a split DripView tab with schema autocomplete, multi-statement result tabs, and native MySQL/PostgreSQL support via DripDB.
+- **Sparklines, inspector & charts** — View inline column sparklines, inspect distributions in a side drawer, plot DuckDB-powered charts, or run `SUMMARIZE`.
+- **Inline image preview** — Preview `BLOB`, image-struct, and base64/`data:image` cells inline with Fit/100% zoom and one-click download.
+- **Git diff & result compare** — Compare `git:` revisions, pinned query snapshots, or any two tables and result tabs with schema badges and key-column matching.
+- **Safe browsing, copy & export** — Paginate large datasets with automatic cell truncation, spreadsheet-ready TSV copy, and CSV, Parquet, or JSON export.
+- **SQL scratchpad & cross-source joins** — Open an in-memory DuckDB scratchpad or attach local files and live MySQL/PostgreSQL databases (via DripDB) for cross-source joins.
+- **DripGrep & `/dripview` AI** — Jump straight to matching rows from DripGrep and analyze open tables with `/dripview` in VS Code Chat.
+- **VS Code for the Web** — Dedicated DuckDB-Wasm build for `vscode.dev` and GitLab Web IDE supporting local files, remote URLs, and SQL scratchpads.
 
 > **Note on DuckDB extensions:** Vortex (`.vortex`), Arrow/Feather (`nanoarrow`), SQLite, Excel (`.xlsx`), `.mzpeak`/`.tacozip`/`.zip` (`zipfs`), and Delta/Iceberg/Lance folder datasets load their DuckDB extension lazily on first open (requires internet access once to download and cache locally).
 

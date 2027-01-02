@@ -138,9 +138,17 @@ export class DripViewEditorProvider
     const session = new DripViewSession(
       this.context,
       webviewPanel.webview,
-      document.uri
+      document.uri,
+      undefined,
+      undefined,
+      { isCustomEditor: true }
     );
-    const registryEntry = { panel: webviewPanel, session };
+    const registryEntry = {
+      panel: webviewPanel,
+      session,
+      uri: document.uri,
+      kind: "customEditor" as const,
+    };
     sessionRegistry.register(document.uri, registryEntry);
 
     const viewStateSub = webviewPanel.onDidChangeViewState((e) => {

@@ -10,13 +10,38 @@ import {
   SCRATCHPAD_URI_SCHEME,
   formatScratchpadLabel,
 } from "./scratchpadUri";
-import { sessionRegistry, type RegisteredSession } from "./sessionRegistry";
-import { DripViewSession, type GitDiffSessionConfig } from "./viewerSession";
+import {
+  sessionRegistry,
+  type CompanionModeState,
+  type RegisteredSession,
+} from "./sessionRegistry";
+import {
+  SQL_COMPANION_URI_SCHEME,
+  formatCompanionTabLabel,
+  parseCompanionUri,
+} from "./sqlRunner/companionUri";
+import {
+  DripViewSession,
+  type DripViewSessionOptions,
+  type GitDiffSessionConfig,
+} from "./viewerSession";
 import type { DeepLinkTarget } from "./shared/types";
+
+export interface CreateOrShowOptions {
+  viewColumn?: vscode.ViewColumn;
+  preserveFocus?: boolean;
+  engineOverride?: "duckdb" | "native";
+  fileSearchPaths?: readonly string[];
+  companion?: CompanionModeState;
+}
 
 function initialTabLabel(uri: vscode.Uri): string {
   if (uri.scheme === "file") {
     return path.basename(uri.fsPath);
+  }
+  if (uri.scheme.toLowerCase() === SQL_COMPANION_URI_SCHEME) {
+    const parsed = parseCompanionUri(uri);
+    if (parsed) return formatCompanionTabLabel(parsed);
   }
   if (uri.scheme === "git") {
     return formatVirtualDisplayLabel(uri);
@@ -36,6 +61,14 @@ function initialTabLabel(uri: vscode.Uri): string {
   return clean ? `${uri.authority}: ${clean}` : uri.toString();
 }
 
+function initialTabTitle(uri: vscode.Uri): string {
+  const label = initialTabLabel(uri);
+  if (uri.scheme.toLowerCase() === SQL_COMPANION_URI_SCHEME) {
+    return `SQL: ${label}`;
+  }
+  return `DripView: ${label}`;
+}
+
 export class DripViewPanel {
   static readonly viewType = "dripviewPanel";
 
@@ -48,22 +81,30 @@ export class DripViewPanel {
   static async createOrShow(
     context: vscode.ExtensionContext,
     fileUri: vscode.Uri,
-    target?: DeepLinkTarget
-  ): Promise<void> {
+    target?: DeepLinkTarget,
+    opts?: CreateOrShowOptions
+  ): Promise<RegisteredSession> {
     const existing = sessionRegistry.get(fileUri);
     if (existing) {
-      existing.panel.reveal();
+      existing.panel.reveal(opts?.viewColumn, opts?.preserveFocus ?? false);
+      if (opts?.companion !== undefined && existing.session.setCompanionState) {
+        await existing.session.setCompanionState(opts.companion);
+      }
       if (target) {
         await existing.session.applyTarget(target);
       }
-      return;
+      return existing;
     }
 
-    const label = initialTabLabel(fileUri);
+    const title = initialTabTitle(fileUri);
+    const viewColumn = opts?.viewColumn ?? vscode.ViewColumn.One;
+    const showOptions = opts?.preserveFocus
+      ? { viewColumn, preserveFocus: true }
+      : viewColumn;
     const panel = vscode.window.createWebviewPanel(
       DripViewPanel.viewType,
-      `DripView: ${label}`,
-      vscode.ViewColumn.One,
+      title,
+      showOptions,
       {
         enableScripts: true,
         retainContextWhenHidden: true,
@@ -74,16 +115,39 @@ export class DripViewPanel {
       }
     );
 
-    DripViewPanel.initWithPanel(panel, context, fileUri, target);
+    const sessionOpts: DripViewSessionOptions | undefined =
+      opts?.engineOverride || opts?.fileSearchPaths || opts?.companion
+        ? {
+            engineOverride: opts.engineOverride,
+            fileSearchPaths: opts.fileSearchPaths,
+            companion: opts.companion,
+          }
+        : undefined;
+
+    const viewer = DripViewPanel.initWithPanel(
+      panel,
+      context,
+      fileUri,
+      target,
+      sessionOpts
+    );
+    return viewer.registryEntry;
   }
 
   static initWithPanel(
     panel: vscode.WebviewPanel,
     context: vscode.ExtensionContext,
     fileUri: vscode.Uri,
-    target?: DeepLinkTarget
+    target?: DeepLinkTarget,
+    sessionOpts?: DripViewSessionOptions
   ): DripViewPanel {
-    const viewer = new DripViewPanel(panel, context, fileUri);
+    const viewer = new DripViewPanel(
+      panel,
+      context,
+      fileUri,
+      undefined,
+      sessionOpts
+    );
     void viewer.session.initialize(target);
     return viewer;
   }
@@ -129,10 +193,12 @@ export class DripViewPanel {
     panel: vscode.WebviewPanel,
     context: vscode.ExtensionContext,
     fileUri: vscode.Uri,
-    gitDiffConfig?: GitDiffSessionConfig
+    gitDiffConfig?: GitDiffSessionConfig,
+    sessionOpts?: DripViewSessionOptions
   ) {
     this.panel = panel;
     this.fileUri = fileUri;
+    const isCompanion = fileUri.scheme.toLowerCase() === SQL_COMPANION_URI_SCHEME;
     this.session = new DripViewSession(
       context,
       panel.webview,
@@ -140,11 +206,19 @@ export class DripViewPanel {
       (resolvedLabel) => {
         this.panel.title = gitDiffConfig
           ? `Diff: ${resolvedLabel}`
-          : `DripView: ${resolvedLabel}`;
+          : isCompanion
+            ? `SQL: ${resolvedLabel}`
+            : `DripView: ${resolvedLabel}`;
       },
-      gitDiffConfig
+      gitDiffConfig,
+      sessionOpts
     );
-    this.registryEntry = { panel: this.panel, session: this.session };
+    this.registryEntry = {
+      panel: this.panel,
+      session: this.session,
+      uri: fileUri,
+      kind: "panel",
+    };
     sessionRegistry.register(fileUri, this.registryEntry);
 
     this.panel.onDidChangeViewState(

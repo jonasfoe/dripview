@@ -26,6 +26,13 @@ import {
 import { esc, type WebviewElements } from "./dom";
 import { getChartDataKey, getResultId, type ViewerState } from "./state";
 
+function isChartNumericColumn(col: {
+  type: string;
+  storedAsTextReason?: string;
+}): boolean {
+  return !col.storedAsTextReason && isNumericColumnType(col.type);
+}
+
 const ID_LIKE_COL_RE = /^(?:id|.*_id|uuid|guid)$/i;
 
 export interface ChartsController {
@@ -49,7 +56,13 @@ export function createChartsController(deps: {
 
   function syncActionButtons(): void {
     const hasResult = Boolean(state.chart.result) && !state.chart.loading;
-    els.chartEditSqlBtn.disabled = !hasResult || !onOpenChartSql;
+    const editDisabled =
+      state.source.kind === "query" && Boolean(state.source.disableEditInSql);
+    els.chartEditSqlBtn.style.display = editDisabled ? "none" : "";
+    els.chartEditSqlBtn.disabled = editDisabled || !hasResult || !onOpenChartSql;
+    els.chartEditSqlBtn.title = editDisabled
+      ? "Charts run locally on the retrieved result snapshot"
+      : "Open generated DuckDB chart query in SQL editor";
     els.chartExportSvgBtn.disabled =
       !hasResult || !els.chartCanvas.querySelector("svg");
   }
@@ -382,12 +395,12 @@ export function createChartsController(deps: {
       const xInfo = state.columns.find((c) => c.name === state.chart.xColName);
       const validHist =
         xInfo &&
-        (isNumericColumnType(xInfo.type) ||
+        (isChartNumericColumn(xInfo) ||
           isBucketableDateColumnType(xInfo.type));
       if (xInfo && !validHist) {
         const candidate = pickSuggestedColumn(
           (c) =>
-            isNumericColumnType(c.type) || isBucketableDateColumnType(c.type)
+            isChartNumericColumn(c) || isBucketableDateColumnType(c.type)
         );
         const actions: { label: string; onClick: () => void }[] = [];
         if (candidate) {
@@ -451,9 +464,9 @@ export function createChartsController(deps: {
         const xInfo = state.columns.find((c) => c.name === state.chart.xColName);
         const yInfo = state.columns.find((c) => c.name === state.chart.yColName);
         const actions: { label: string; onClick: () => void }[] = [];
-        if (xInfo && !isNumericColumnType(xInfo.type)) {
+        if (xInfo && !isChartNumericColumn(xInfo)) {
           const xCand = pickSuggestedColumn(
-            (c) => isNumericColumnType(c.type),
+            (c) => isChartNumericColumn(c),
             state.chart.yColName
           );
           if (xCand) {
@@ -468,9 +481,9 @@ export function createChartsController(deps: {
             });
           }
         }
-        if (yInfo && !isNumericColumnType(yInfo.type)) {
+        if (yInfo && !isChartNumericColumn(yInfo)) {
           const yCand = pickSuggestedColumn(
-            (c) => isNumericColumnType(c.type),
+            (c) => isChartNumericColumn(c),
             state.chart.xColName
           );
           if (yCand) {
@@ -625,15 +638,15 @@ export function createChartsController(deps: {
     els.chartDateGranSelect.value = state.chart.dateGranularity;
 
     const colNames = new Set(state.columns.map((c) => c.name));
-    const hasNumCol = state.columns.some((c) => isNumericColumnType(c.type));
+    const hasNumCol = state.columns.some((c) => isChartNumericColumn(c));
     const firstNonNum =
       state.columns.find(
-        (c) => !isNumericColumnType(c.type) && !ID_LIKE_COL_RE.test(c.name)
-      ) ?? state.columns.find((c) => !isNumericColumnType(c.type));
+        (c) => !isChartNumericColumn(c) && !ID_LIKE_COL_RE.test(c.name)
+      ) ?? state.columns.find((c) => !isChartNumericColumn(c));
     const firstNum =
       state.columns.find(
-        (c) => isNumericColumnType(c.type) && !ID_LIKE_COL_RE.test(c.name)
-      ) ?? state.columns.find((c) => isNumericColumnType(c.type));
+        (c) => isChartNumericColumn(c) && !ID_LIKE_COL_RE.test(c.name)
+      ) ?? state.columns.find((c) => isChartNumericColumn(c));
 
     if (!state.chart.xColName || !colNames.has(state.chart.xColName)) {
       state.chart.xColName =
@@ -647,14 +660,15 @@ export function createChartsController(deps: {
       state.chart.groupColName = null;
     }
 
+    const selectedYCol = state.columns.find(
+      (c) => c.name === state.chart.yColName
+    );
     if (!hasNumCol && state.chart.agg !== "count" && state.chart.agg !== "none") {
       state.chart.agg = "count";
     } else if (
       hasNumCol &&
-      state.chart.yColName &&
-      !isNumericColumnType(
-        state.columns.find((c) => c.name === state.chart.yColName)?.type ?? ""
-      ) &&
+      selectedYCol &&
+      !isChartNumericColumn(selectedYCol) &&
       state.chart.agg !== "count"
     ) {
       state.chart.agg = "count";
@@ -682,7 +696,7 @@ export function createChartsController(deps: {
       const xInfo = state.columns.find((c) => c.name === state.chart.xColName);
       const validHist =
         xInfo &&
-        (isNumericColumnType(xInfo.type) ||
+        (isChartNumericColumn(xInfo) ||
           isBucketableDateColumnType(xInfo.type));
       if (xInfo && !validHist) {
         state.chart.loading = false;
@@ -749,6 +763,8 @@ export function createChartsController(deps: {
     }
     if (state.activeView === "chart") {
       renderChart();
+    } else {
+      syncActionButtons();
     }
   }
 

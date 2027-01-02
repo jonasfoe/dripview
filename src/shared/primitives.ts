@@ -21,6 +21,8 @@ export interface SchemaInfo {
 export interface ColumnInfo {
   name: string;
   type: string;
+  /** Set when ResultStore preserves a non-text DB column locally as VARCHAR (e.g. wide numeric). */
+  storedAsTextReason?: string;
 }
 
 export type SortDir = "ASC" | "DESC";

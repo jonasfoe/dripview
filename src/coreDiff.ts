@@ -56,6 +56,7 @@ export type ActiveDiffState =
   | {
       mode: "duckdb";
       kind: "git" | "tables";
+      useResultStore?: boolean;
       leftRel?: string;
       rightRel?: string;
       leftCols: ColumnInfo[];
@@ -102,6 +103,20 @@ export interface CoreDiffHost {
     candidates: { name: string; rowCount: number; colCount: number }[]
   ): Promise<string | undefined>;
   notifyInfo?(message: string): void;
+  getResultStoreProvider?(): IDataProvider | null;
+  getActiveMaterializedRel?(): {
+    entryId: number;
+    rel: string;
+    label: string;
+    truncated: boolean;
+  } | null;
+  getMaterializedRelById?(entryId: number): {
+    entryId: number;
+    rel: string;
+    label: string;
+    truncated: boolean;
+  } | null;
+  markSnapshotEntry?(entryId: number): Promise<void> | void;
 }
 
 export class CoreDiffController {
@@ -112,6 +127,7 @@ export class CoreDiffController {
     truncated: boolean;
     label: string;
   } | null = null;
+  protected snapshotResultEntryId: number | null = null;
   protected activeDiff: ActiveDiffState | null = null;
   protected activeCacheTable: string | null = null;
 
@@ -144,6 +160,7 @@ export class CoreDiffController {
 
   clearAll(): void {
     this.snapshot = null;
+    this.snapshotResultEntryId = null;
     this.activeDiff = null;
     this.activeCacheTable = null;
   }
@@ -375,7 +392,10 @@ export class CoreDiffController {
       return;
     }
 
-    const provider = this.host.provider;
+    const provider =
+      diff.useResultStore
+        ? (this.host.getResultStoreProvider?.() ?? null)
+        : this.host.provider;
     if (!provider) return;
     const totalRows = diff.onlyChanges
       ? diff.summary.added + diff.summary.removed + diff.summary.changed
@@ -490,6 +510,13 @@ export class CoreDiffController {
       this.host.getMaxQueryRows()
     );
     if (!dataset || this.host.getActiveResultId() !== activeId) return;
+    const mat = this.host.getActiveMaterializedRel?.() ?? null;
+    if (mat) {
+      this.snapshotResultEntryId = mat.entryId;
+      await this.host.markSnapshotEntry?.(mat.entryId);
+    } else {
+      this.snapshotResultEntryId = null;
+    }
     this.snapshot = {
       columns: dataset.columns,
       rows: dataset.rows,
@@ -513,6 +540,37 @@ export class CoreDiffController {
     const activeId = this.host.getActiveResultId();
     if (activeId === null || !this.host.provider || !this.snapshot) return;
     if (msg.resultId !== undefined && activeId !== msg.resultId) return;
+
+    const resultStoreProvider = this.host.getResultStoreProvider?.() ?? null;
+    const leftMat =
+      this.snapshotResultEntryId !== null
+        ? (this.host.getMaterializedRelById?.(this.snapshotResultEntryId) ?? null)
+        : null;
+    const rightMat = this.host.getActiveMaterializedRel?.() ?? null;
+    if (resultStoreProvider && leftMat && rightMat) {
+      const explicitKeys = Array.isArray(msg.keyColumns)
+        ? msg.keyColumns.filter((k): k is string => typeof k === "string")
+        : undefined;
+      await this.dropActiveCacheTable(this.host.provider);
+      const computed = await this.computeDuckDbDiffForPair(
+        {
+          kind: "tables",
+          leftRel: leftMat.rel,
+          rightRel: rightMat.rel,
+          snapshotLabel: leftMat.label,
+          currentLabel: rightMat.label,
+          keyColumns: explicitKeys,
+          autoDetectKey: explicitKeys === undefined,
+          onlyChanges: Boolean(msg.onlyChanges),
+        },
+        resultStoreProvider
+      );
+      computed.useResultStore = true;
+      this.activeDiff = computed;
+      await this.postDiffPage(0);
+      return;
+    }
+
     const current = await this.host.collectActiveDatasetRows(
       this.host.getMaxQueryRows()
     );
@@ -623,6 +681,9 @@ export class CoreDiffController {
     }
 
     const curDuck = this.activeDiff;
+    const pairProvider = curDuck.useResultStore
+      ? (this.host.getResultStoreProvider?.() ?? undefined)
+      : undefined;
     if (
       typeof msg.table === "string" &&
       curDuck.tables &&
@@ -630,17 +691,23 @@ export class CoreDiffController {
     ) {
       const nextPair = curDuck.tables.find((t) => t.name === msg.table);
       if (nextPair) {
-        const computed = await this.computeDuckDbDiffForPair({
-          kind: curDuck.kind,
-          leftRel: nextPair.leftRel,
-          rightRel: nextPair.rightRel,
-          snapshotLabel: curDuck.snapshotLabel,
-          currentLabel: curDuck.currentLabel,
-          autoDetectKey: true,
-          onlyChanges: nextOnlyChanges,
-          tables: curDuck.tables,
-          activeTable: nextPair.name,
-        });
+        const computed = await this.computeDuckDbDiffForPair(
+          {
+            kind: curDuck.kind,
+            leftRel: nextPair.leftRel,
+            rightRel: nextPair.rightRel,
+            snapshotLabel: curDuck.snapshotLabel,
+            currentLabel: curDuck.currentLabel,
+            autoDetectKey: true,
+            onlyChanges: nextOnlyChanges,
+            tables: curDuck.tables,
+            activeTable: nextPair.name,
+          },
+          pairProvider
+        );
+        if (curDuck.useResultStore) {
+          computed.useResultStore = true;
+        }
         this.syncTableCount(computed);
         this.activeDiff = computed;
         await this.postDiffPage(0);
@@ -652,19 +719,25 @@ export class CoreDiffController {
       const nextKeys = msg.keyColumns.filter(
         (k): k is string => typeof k === "string"
       );
-      const computed = await this.computeDuckDbDiffForPair({
-        kind: curDuck.kind,
-        leftRel: curDuck.leftRel,
-        rightRel: curDuck.rightRel,
-        snapshotLabel: curDuck.snapshotLabel,
-        currentLabel: curDuck.currentLabel,
-        keyColumns: nextKeys,
-        autoDetectKey: false,
-        autoKeyColumnsOverride: curDuck.autoKeyColumns,
-        onlyChanges: nextOnlyChanges,
-        tables: curDuck.tables,
-        activeTable: curDuck.activeTable,
-      });
+      const computed = await this.computeDuckDbDiffForPair(
+        {
+          kind: curDuck.kind,
+          leftRel: curDuck.leftRel,
+          rightRel: curDuck.rightRel,
+          snapshotLabel: curDuck.snapshotLabel,
+          currentLabel: curDuck.currentLabel,
+          keyColumns: nextKeys,
+          autoDetectKey: false,
+          autoKeyColumnsOverride: curDuck.autoKeyColumns,
+          onlyChanges: nextOnlyChanges,
+          tables: curDuck.tables,
+          activeTable: curDuck.activeTable,
+        },
+        pairProvider
+      );
+      if (curDuck.useResultStore) {
+        computed.useResultStore = true;
+      }
       this.syncTableCount(computed);
       this.activeDiff = computed;
       await this.postDiffPage(msg.page ?? 0);
@@ -673,6 +746,35 @@ export class CoreDiffController {
 
     curDuck.onlyChanges = nextOnlyChanges;
     await this.postDiffPage(msg.page ?? curDuck.page);
+  }
+
+  async handleCompareResultTabs(
+    leftTabId: number,
+    rightTabId: number
+  ): Promise<void> {
+    const resultStoreProvider = this.host.getResultStoreProvider?.() ?? null;
+    if (!resultStoreProvider) return;
+    const leftMat = this.host.getMaterializedRelById?.(leftTabId) ?? null;
+    const rightMat = this.host.getMaterializedRelById?.(rightTabId) ?? null;
+    if (!leftMat || !rightMat) {
+      throw new Error("One of the selected result tabs is no longer available.");
+    }
+    await this.dropActiveCacheTable(this.host.provider);
+    const computed = await this.computeDuckDbDiffForPair(
+      {
+        kind: "tables",
+        leftRel: leftMat.rel,
+        rightRel: rightMat.rel,
+        snapshotLabel: leftMat.label,
+        currentLabel: rightMat.label,
+        autoDetectKey: true,
+        onlyChanges: false,
+      },
+      resultStoreProvider
+    );
+    computed.useResultStore = true;
+    this.activeDiff = computed;
+    await this.postDiffPage(0);
   }
 
   async handleCompareTables(

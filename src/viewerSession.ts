@@ -29,9 +29,11 @@ import {
   isWrappableSelectSql,
   type ActiveResultSource,
 } from "./resultState";
+import { ResultStore } from "./resultStore";
 import {
   SCRATCHPAD_URI_SCHEME,
   formatScratchpadLabel,
+  isSchemaMutatingSql,
 } from "./scratchpadUri";
 import {
   buildAiTables,
@@ -46,7 +48,16 @@ import {
   type SessionDiffHost,
 } from "./sessionDiff";
 import { exportSqlToFile, truncateAiPreviewRows } from "./sessionExport";
-import { sessionRegistry } from "./sessionRegistry";
+import {
+  sessionRegistry,
+  type CompanionModeState,
+  type SessionUriLike,
+} from "./sessionRegistry";
+import {
+  SQL_COMPANION_URI_SCHEME,
+  formatCompanionTabLabel,
+  parseCompanionUri,
+} from "./sqlRunner/companionUri";
 import {
   MAX_QUERY_ROWS,
   PAGE_SIZE,
@@ -58,17 +69,21 @@ import {
   normalizeMaxAutoColWidth,
   normalizePageSize,
   resolveSchemaTargetMode,
+  runDuckDbChartQuery,
   type ColumnFilter,
+  type CompanionModeMsg,
   type DatasetStateMsg,
   type DeepLinkTarget,
   type EngineStateMsg,
   type ExtensionMessage,
   type GitContextMsg,
   type HighlightSearch,
+  type ResultTabsMsg,
   type SchemaInfo,
   type SettingsUpdatedMsg,
   type SortDir,
   type SqlDialect,
+  type StatusResultMsg,
   type ViewerSettings,
 } from "./shared/types";
 import { getViewerHtml } from "./viewerHtml";
@@ -137,6 +152,13 @@ interface PrefetchedInitialState {
   promise: Promise<PrefetchedTargetOutcome>;
 }
 
+export interface DripViewSessionOptions {
+  engineOverride?: "duckdb" | "native";
+  fileSearchPaths?: readonly string[];
+  companion?: CompanionModeState;
+  isCustomEditor?: boolean;
+}
+
 export class DripViewSession implements vscode.Disposable {
   private provider: IDataProvider | null = null;
   private readonly disposables: vscode.Disposable[] = [];
@@ -148,6 +170,15 @@ export class DripViewSession implements vscode.Disposable {
   private hasSentInitialTable = false;
   private disposed = false;
   private engineOverride?: "duckdb" | "native";
+  private fileSearchPaths?: readonly string[];
+  private companionState: CompanionModeState | null = null;
+  private readonly isCustomEditor: boolean;
+  private readonly resultStore = new ResultStore();
+  private activeResultEntryId: number | null = null;
+  private nextPendingResultId = -1;
+  private lastResultTabsSig: string | null = null;
+  private activeUserSqlCancel: vscode.CancellationTokenSource | null = null;
+  private initPromise: Promise<void> | null = null;
   private readonly attachedSourceAliases = new Map<string, string>();
   private readonly diffCtrl: SessionDiffController = new SessionDiffController(
     this.getDiffHost()
@@ -230,6 +261,33 @@ export class DripViewSession implements vscode.Disposable {
       notifyInfo: (message) => {
         void vscode.window.showInformationMessage(message);
       },
+      getResultStoreProvider: () =>
+        session.disposed ? null : session.resultStore.asDiffProvider(),
+      getActiveMaterializedRel: () => {
+        if (session.activeResultEntryId === null) return null;
+        const entry = session.resultStore.getEntry(session.activeResultEntryId);
+        if (!entry || entry.columns.length === 0) return null;
+        return {
+          entryId: entry.id,
+          rel: entry.qualifiedRef,
+          label: entry.label,
+          truncated: entry.truncated,
+        };
+      },
+      getMaterializedRelById: (entryId) => {
+        const entry = session.resultStore.getEntry(entryId);
+        if (!entry || entry.columns.length === 0) return null;
+        return {
+          entryId: entry.id,
+          rel: entry.qualifiedRef,
+          label: entry.label,
+          truncated: entry.truncated,
+        };
+      },
+      markSnapshotEntry: async (entryId) => {
+        await session.resultStore.markSnapshot(entryId);
+        await session.postResultTabsState();
+      },
     };
   }
 
@@ -300,6 +358,122 @@ export class DripViewSession implements vscode.Disposable {
           );
         }
       },
+      onTableResultPosted: async () => {
+        if (session.activeResultEntryId !== null) {
+          session.activeResultEntryId = null;
+          await session.postResultTabsState();
+        }
+      },
+      onMaterializeQueryResult: async ({
+        resultId,
+        result,
+        storedRows,
+        truncated,
+        source,
+        executedSql,
+        preserveTabId,
+      }) => {
+        if (session.disposed) return;
+        if (preserveTabId !== undefined) {
+          const existing = session.resultStore.getEntry(preserveTabId);
+          if (existing) {
+            existing.resultId = resultId;
+            session.activeResultEntryId = existing.id;
+            await session.postResultTabsState();
+            return;
+          }
+        }
+        if (result.columns.length === 0) {
+          session.activeResultEntryId = null;
+          await session.postResultTabsState();
+          return;
+        }
+        const entry = await session.resultStore.materializeResult({
+          resultId,
+          result: { ...result, rows: storedRows, truncated },
+          sql:
+            executedSql ??
+            (source.kind === "query" ? source.baseSql : undefined),
+          replaceUnpinned: true,
+          activeEntryId: session.activeResultEntryId,
+        });
+        entry.filters = source.filters?.length ? [...source.filters] : undefined;
+        entry.sortColumn = source.sortColumn;
+        entry.sortDir = source.sortDir;
+        result.columns = entry.columns;
+        session.activeResultEntryId = entry.id;
+        await session.postResultTabsState();
+      },
+      isResultBackedByStore: (resultId) => {
+        const entry = session.resultStore.getEntryByResultId(resultId);
+        return Boolean(entry && entry.columns.length > 0);
+      },
+      isEditInSqlDisabled: (resultId) => {
+        if (session.provider?.engineKind !== "native") return false;
+        const entry = session.resultStore.getEntryByResultId(resultId);
+        return Boolean(entry && entry.columns.length > 0);
+      },
+      filterResultStoreQuery: async (resultId, filters, sortColumn, sortDir) => {
+        const entry = session.resultStore.getEntryByResultId(resultId);
+        if (!entry || entry.columns.length === 0) return null;
+        if (
+          session.provider?.engineKind === "duckdb" &&
+          entry.cellImages &&
+          entry.cellImages.size > 0
+        ) {
+          return null;
+        }
+        entry.filters = filters?.length ? [...filters] : undefined;
+        entry.sortColumn = sortColumn;
+        entry.sortDir = sortDir;
+        return session.resultStore.queryEntry(entry.id, {
+          filters,
+          sortColumn,
+          sortDir,
+          maxRows: session.getMaxQueryRows(),
+        });
+      },
+      runResultStoreChartQuery: async (resultId, request, isStale) => {
+        if (session.provider?.engineKind !== "native") return null;
+        const entry = session.resultStore.getEntryByResultId(resultId);
+        if (!entry || entry.columns.length === 0) return null;
+        const baseSql = session.resultStore.buildChartBaseSql(entry.id);
+        if (!baseSql) return null;
+        const mappedFilters = entry.filters?.map((f) => {
+          const idx = entry.columns.findIndex((c) => c.name === f.column);
+          return idx === -1
+            ? f
+            : { ...f, column: entry.internalColNames[idx] };
+        });
+        const uniqueCols = entry.columns.map((c, idx) => ({
+          ...c,
+          name: entry.internalColNames[idx],
+        }));
+        const uniqueReq = (() => {
+          const mapName = (name?: string) => {
+            if (!name) return name;
+            const idx = entry.columns.findIndex((c) => c.name === name);
+            return idx === -1 ? name : entry.internalColNames[idx];
+          };
+          return {
+            ...request,
+            xCol: mapName(request.xCol)!,
+            yCol: mapName(request.yCol),
+            groupCol: mapName(request.groupCol),
+          };
+        })();
+        return runDuckDbChartQuery({
+          runner: (sql, maxRows) => session.resultStore.runQuery(sql, maxRows),
+          source: {
+            kind: "query",
+            baseSql,
+            filters: mappedFilters,
+          },
+          columns: uniqueCols,
+          request: uniqueReq,
+          isStale,
+        });
+      },
       get diffCtrl() {
         return session.diffCtrl;
       },
@@ -341,9 +515,18 @@ export class DripViewSession implements vscode.Disposable {
     private readonly webview: vscode.Webview,
     private readonly sourceUri: vscode.Uri,
     private readonly onLabelResolved?: (label: string) => void,
-    private readonly gitDiffConfig?: GitDiffSessionConfig
+    private readonly gitDiffConfig?: GitDiffSessionConfig,
+    sessionOpts?: DripViewSessionOptions
   ) {
+    this.engineOverride = sessionOpts?.engineOverride;
+    this.fileSearchPaths = sessionOpts?.fileSearchPaths;
+    this.companionState = sessionOpts?.companion ?? null;
+    this.isCustomEditor = Boolean(sessionOpts?.isCustomEditor);
     this.core.currentPageSize = this.getDefaultPageSize();
+    const parsedCompanion =
+      sourceUri.scheme.toLowerCase() === SQL_COMPANION_URI_SCHEME
+        ? parseCompanionUri(sourceUri)
+        : null;
     const displayPath = gitDiffConfig
       ? gitDiffConfig.workingFilePath
       : sourceUri.scheme === "file"
@@ -351,11 +534,13 @@ export class DripViewSession implements vscode.Disposable {
         : sourceUri.toString();
     const displayLabel = gitDiffConfig
       ? `${path.basename(gitDiffConfig.workingFilePath)} (${gitDiffConfig.baseDisplayRef} ↔ Working Tree)`
-      : sourceUri.scheme.toLowerCase() === SCRATCHPAD_URI_SCHEME
-        ? formatScratchpadLabel(sourceUri)
-        : sourceUri.scheme !== "file"
-          ? formatVirtualDisplayLabel(sourceUri)
-          : undefined;
+      : parsedCompanion
+        ? formatCompanionTabLabel(parsedCompanion)
+        : sourceUri.scheme.toLowerCase() === SCRATCHPAD_URI_SCHEME
+          ? formatScratchpadLabel(sourceUri)
+          : sourceUri.scheme !== "file"
+            ? formatVirtualDisplayLabel(sourceUri)
+            : undefined;
     this.webview.html = getViewerHtml(
       this.webview,
       this.context.extensionUri,
@@ -388,6 +573,16 @@ export class DripViewSession implements vscode.Disposable {
   }
 
   async initialize(initialTarget?: DeepLinkTarget): Promise<void> {
+    const run = this.initializeImpl(initialTarget);
+    this.initPromise = run.finally(() => {
+      if (this.initPromise === run) {
+        this.initPromise = null;
+      }
+    });
+    return run;
+  }
+
+  private async initializeImpl(initialTarget?: DeepLinkTarget): Promise<void> {
     const initGen = this.core.bumpNavGen();
     this.initState = { kind: "initializing", gen: initGen };
     this.initialStateSent = false;
@@ -423,9 +618,20 @@ export class DripViewSession implements vscode.Disposable {
         if (this.core.isNavStale(initGen) || !schema) return;
         this.initState = { kind: "ready", gen: initGen, schema };
       } else {
+        const providerOpts =
+          this.engineOverride || this.fileSearchPaths?.length
+            ? {
+                ...(this.engineOverride
+                  ? { engineOverride: this.engineOverride }
+                  : {}),
+                ...(this.fileSearchPaths?.length
+                  ? { fileSearchPaths: this.fileSearchPaths }
+                  : {}),
+              }
+            : undefined;
         this.provider = await createProviderForUri(
           this.sourceUri,
-          this.engineOverride ? { engineOverride: this.engineOverride } : undefined
+          providerOpts
         );
         await this.provider.connect();
         this.onLabelResolved?.(this.provider.sourceLabel);
@@ -486,10 +692,11 @@ export class DripViewSession implements vscode.Disposable {
   }
 
   private isRemoteSession(): boolean {
-    return (
-      this.sourceUri.scheme === "dripdb" ||
-      Boolean(this.provider?.dialect)
-    );
+    if (this.sourceUri.scheme === "dripdb" || Boolean(this.provider?.dialect)) {
+      return true;
+    }
+    const parsed = parseCompanionUri(this.sourceUri);
+    return parsed?.kind === "remote";
   }
 
   private getSparklinesAutoPaused(
@@ -580,7 +787,7 @@ export class DripViewSession implements vscode.Disposable {
     return vscode.window.showInformationMessage(message, ...actions);
   }
 
-  private async switchEngine(
+  async switchEngine(
     target: "duckdb" | "native",
     opts?: { skipConfirmIfDetaching?: boolean }
   ): Promise<boolean> {
@@ -767,6 +974,7 @@ export class DripViewSession implements vscode.Disposable {
     const schema = this.initState.schema;
 
     this.initialStateSent = true;
+    await this.postCompanionState();
     await this.postEngineState();
     await this.postDatasetState();
     if (this.provider?.gitContext) {
@@ -1566,6 +1774,47 @@ export class DripViewSession implements vscode.Disposable {
           ) {
             break;
           }
+          const activeStoreEntry = this.core.activeResult
+            ? this.resultStore.getEntryByResultId(this.core.activeResult.id)
+            : undefined;
+          if (
+            this.provider.engineKind === "native" &&
+            activeStoreEntry &&
+            activeStoreEntry.columns.length > 0
+          ) {
+            const filterMap: Record<
+              "csv" | "parquet" | "json",
+              Record<string, string[]>
+            > = {
+              csv: { "CSV Files": ["csv"] },
+              parquet: { "Parquet Files": ["parquet"] },
+              json: { "JSON Files": ["json"] },
+            };
+            const baseLabel =
+              this.sourceUri.scheme === "file"
+                ? this.sourceUri.fsPath.replace(/\.[^/.]+$/, "")
+                : this.provider.sourceLabel.replace(/\.[^/.]+$/, "");
+            const saveUri = await vscode.window.showSaveDialog({
+              filters: filterMap[msg.format],
+              defaultUri: vscode.Uri.file(`${baseLabel}_export.${msg.format}`),
+            });
+            if (!saveUri) {
+              await this.webview.postMessage({ type: "exportCancelled" });
+              break;
+            }
+            await this.resultStore.exportEntry(activeStoreEntry.id, {
+              format: msg.format,
+              destPath: saveUri.fsPath,
+              filters: activeStoreEntry.filters,
+              sortColumn: activeStoreEntry.sortColumn,
+              sortDir: activeStoreEntry.sortDir,
+            });
+            await this.webview.postMessage({
+              type: "exportComplete",
+              path: saveUri.fsPath,
+            });
+            break;
+          }
           if (this.provider.engineKind === "native") {
             const switched = await this.ensureDuckDbEngineForAction(
               "Exporting query results"
@@ -1668,6 +1917,140 @@ export class DripViewSession implements vscode.Disposable {
             });
           break;
         }
+        case "detachCompanion": {
+          await this.setCompanionState(null);
+          break;
+        }
+        case "companionAction": {
+          if (this.companionState) {
+            await vscode.commands.executeCommand("dripview.sql.companionAction", {
+              sourceFileUri: this.companionState.sourceFileUri,
+              sourceFilePath: this.companionState.sourceFilePath,
+              action: msg.action,
+            });
+          }
+          break;
+        }
+        case "selectResultTab": {
+          const entry = this.resultStore.getEntry(msg.tabId);
+          if (!entry) break;
+          this.activeResultEntryId = entry.id;
+          if (entry.kind === "status" && entry.statusSummary) {
+            await this.postResultTabsState();
+            const statusMsg: StatusResultMsg = {
+              type: "statusResult",
+              tabId: entry.id,
+              label: entry.label,
+              status: entry.statusSummary,
+              sql: entry.sql,
+            };
+            await this.webview.postMessage(statusMsg);
+            break;
+          }
+          const displayRes =
+            entry.filters?.length || entry.sortColumn
+              ? await this.resultStore.queryEntry(entry.id, {
+                  filters: entry.filters,
+                  sortColumn: entry.sortColumn,
+                  sortDir: entry.sortDir,
+                  maxRows: this.getMaxQueryRows(),
+                })
+              : {
+                  columns: entry.columns,
+                  rows: entry.rows,
+                  totalRows: entry.totalRows,
+                  truncated: entry.truncated || undefined,
+                  timeMs: entry.timeMs,
+                  cellImages: entry.cellImages,
+                };
+          await this.core.postQueryResult(displayRes, {
+            source: {
+              kind: "query",
+              baseSql: entry.sql,
+              filters: entry.filters,
+              sortColumn: entry.sortColumn,
+              sortDir: entry.sortDir,
+            },
+            executedSql: entry.sql,
+            preserveTabId: entry.id,
+          });
+          break;
+        }
+        case "pinResultTab": {
+          const targetId = msg.tabId ?? this.activeResultEntryId;
+          if (targetId === null) break;
+          const entry = this.resultStore.getEntry(targetId);
+          if (!entry) break;
+          const nextPinned =
+            typeof msg.pinned === "boolean" ? msg.pinned : !entry.pinned;
+          this.resultStore.setPinned(entry.id, nextPinned);
+          await this.postResultTabsState();
+          break;
+        }
+        case "closeResultTab": {
+          const wasActive = this.activeResultEntryId === msg.tabId;
+          const { closed, nextEntry } = await this.resultStore.closeEntry(
+            msg.tabId
+          );
+          if (!closed) break;
+          if (wasActive) {
+            if (nextEntry) {
+              this.activeResultEntryId = nextEntry.id;
+              if (nextEntry.kind === "status" && nextEntry.statusSummary) {
+                await this.postResultTabsState();
+                const statusMsg: StatusResultMsg = {
+                  type: "statusResult",
+                  tabId: nextEntry.id,
+                  label: nextEntry.label,
+                  status: nextEntry.statusSummary,
+                  sql: nextEntry.sql,
+                };
+                await this.webview.postMessage(statusMsg);
+              } else {
+                await this.core.postQueryResult(
+                  {
+                    columns: nextEntry.columns,
+                    rows: nextEntry.rows,
+                    totalRows: nextEntry.totalRows,
+                    truncated: nextEntry.truncated || undefined,
+                    timeMs: nextEntry.timeMs,
+                    cellImages: nextEntry.cellImages,
+                  },
+                  {
+                    source: {
+                      kind: "query",
+                      baseSql: nextEntry.sql,
+                      filters: nextEntry.filters,
+                      sortColumn: nextEntry.sortColumn,
+                      sortDir: nextEntry.sortDir,
+                    },
+                    executedSql: nextEntry.sql,
+                    preserveTabId: nextEntry.id,
+                  }
+                );
+              }
+            } else {
+              this.activeResultEntryId = null;
+              await this.postResultTabsState();
+            }
+          } else {
+            await this.postResultTabsState();
+          }
+          break;
+        }
+        case "cancelQuery": {
+          this.activeUserSqlCancel?.cancel();
+          this.provider?.interrupt?.();
+          await this.webview.postMessage({ type: "queryCancelled" });
+          break;
+        }
+        case "compareResultTabs": {
+          await this.diffCtrl.handleCompareResultTabs(
+            msg.leftTabId,
+            msg.rightTabId
+          );
+          break;
+        }
         case "searchInDripGrep": {
           const column = msg.column?.trim();
           if (!column) break;
@@ -1753,6 +2136,322 @@ export class DripViewSession implements vscode.Disposable {
 
   async promptAttachDatabase(): Promise<void> {
     await showAttachPicker(this.getAttachHost(), { includeDataFiles: false });
+  }
+
+  private async postResultTabsState(): Promise<void> {
+    if (this.disposed || !this.webviewReady) return;
+    const tabs = this.resultStore.listTabInfos(this.activeResultEntryId);
+    const activeEntry =
+      this.activeResultEntryId !== null
+        ? this.resultStore.getEntry(this.activeResultEntryId)
+        : undefined;
+    const showBar =
+      !this.isCustomEditor &&
+      (tabs.length >= 2 || tabs.some((t) => t.pinned));
+    const canPinActive =
+      !this.isCustomEditor &&
+      activeEntry !== undefined &&
+      activeEntry.columns.length > 0 &&
+      this.core.activeResult?.source.kind === "query";
+    const msg: ResultTabsMsg = {
+      type: "resultTabs",
+      tabs,
+      showBar,
+      canPinActive,
+      activePinned: Boolean(activeEntry?.pinned),
+      activeTabId: this.activeResultEntryId,
+    };
+    const sig = JSON.stringify(msg);
+    if (sig === this.lastResultTabsSig) {
+      return;
+    }
+    this.lastResultTabsSig = sig;
+    await this.webview.postMessage(msg);
+  }
+
+  private async postCompanionState(): Promise<void> {
+    if (this.disposed || !this.webviewReady) return;
+    const msg: CompanionModeMsg = this.companionState
+      ? {
+          type: "companionMode",
+          active: true,
+          sourceFileName: this.companionState.sourceFileName,
+          sourceFilePath: this.companionState.sourceFilePath,
+          targetLabel: this.companionState.targetLabel,
+          readOnly: this.companionState.readOnly,
+          multiStatement: Boolean(this.companionState.multiStatement),
+          ...(this.companionState.canToggleWrite !== undefined
+            ? { canToggleWrite: this.companionState.canToggleWrite }
+            : {}),
+        }
+      : { type: "companionMode", active: false };
+    await this.webview.postMessage(msg);
+  }
+
+  async setCompanionState(state: CompanionModeState | null): Promise<void> {
+    this.companionState = state;
+    await this.postCompanionState();
+  }
+
+  getSourceUri(): SessionUriLike {
+    return this.sourceUri;
+  }
+
+  getSourceLabel(): string {
+    return (
+      this.provider?.sourceLabel ??
+      (this.sourceUri.scheme === "file"
+        ? path.basename(this.sourceUri.fsPath)
+        : this.sourceUri.toString())
+    );
+  }
+
+  getEngineKind(): "duckdb" | "native" | undefined {
+    return this.provider?.engineKind;
+  }
+
+  getAttachedCount(): number {
+    return this.attachedSourceAliases.size;
+  }
+
+  getProvider(): IDataProvider | null {
+    return this.provider;
+  }
+
+  getCachedSchema(): SchemaInfo | null {
+    return this.cachedSchema;
+  }
+
+  async runExternalSql(
+    sql: string,
+    opts?: {
+      engineOverride?: "duckdb" | "native";
+      companion?: CompanionModeState;
+      fileSearchPaths?: readonly string[];
+      readOnly?: boolean;
+      multiStatement?: boolean;
+    }
+  ): Promise<void> {
+    if (this.disposed) return;
+    if (opts?.engineOverride) {
+      this.engineOverride = opts.engineOverride;
+    }
+    if (opts?.fileSearchPaths) {
+      this.fileSearchPaths = opts.fileSearchPaths;
+    }
+    if (opts?.companion !== undefined) {
+      this.companionState = opts.companion;
+    }
+
+    const readOnly = opts?.readOnly !== false;
+    const multiStatement = Boolean(opts?.multiStatement);
+
+    if (this.initState.kind === "initializing" && this.initPromise) {
+      await this.initPromise;
+    }
+    if (this.initState.kind === "idle" || this.initState.kind === "error") {
+      if (!multiStatement && readOnly) {
+        await this.initialize({ sql });
+        return;
+      }
+      await this.initialize();
+    }
+
+    if (opts?.fileSearchPaths) {
+      const duck = unwrapDuckDbProvider(this.provider);
+      if (duck) {
+        await duck.setFileSearchPaths(opts.fileSearchPaths);
+      }
+    }
+
+    if (
+      opts?.engineOverride &&
+      this.isRemoteSession() &&
+      this.provider?.engineKind !== opts.engineOverride
+    ) {
+      await this.switchEngine(opts.engineOverride, {
+        skipConfirmIfDetaching: false,
+      });
+    }
+
+    if (opts?.companion !== undefined) {
+      await this.postCompanionState();
+    }
+
+    if (!this.provider) {
+      return;
+    }
+
+    // Use the dedicated executeUserSql endpoint for multi-statement, Read/Write, or
+    // whenever the provider implements it explicitly.
+    const useDedicatedEndpoint =
+      typeof this.provider.executeUserSql === "function" &&
+      (multiStatement || !readOnly || this.provider.engineKind === "native");
+
+    if (!useDedicatedEndpoint) {
+      await this.applyTarget({ sql });
+      return;
+    }
+
+    this.activeUserSqlCancel?.cancel();
+    this.activeUserSqlCancel?.dispose();
+    const cancelSource =
+      typeof vscode.CancellationTokenSource === "function"
+        ? new vscode.CancellationTokenSource()
+        : null;
+    this.activeUserSqlCancel = cancelSource;
+
+    const myGen = this.core.bumpNavGen();
+    const isStale = () => this.disposed || this.core.isNavStale(myGen);
+    try {
+      const batch = await this.provider.executeUserSql!(
+        sql,
+        {
+          readOnly,
+          multiStatement,
+          maxRows: this.getMaxQueryRows(),
+        },
+        cancelSource?.token
+      );
+      if (isStale()) return;
+
+      await this.resultStore.clearUnpinned();
+      const created: Array<{
+        id: number;
+        kind: "rows" | "status";
+        label: string;
+        sql?: string;
+        rows?: unknown[][];
+        columns?: { name: string; type: string }[];
+        totalRows: number;
+        truncated?: boolean;
+        timeMs: number;
+        statusSummary?: StatusResultMsg["status"];
+      }> = [];
+
+      let sawDdl = !readOnly && isSchemaMutatingSql(sql);
+      for (const entry of batch.entries) {
+        if (entry.kind === "rows") {
+          const stored = await this.resultStore.materializeResult({
+            resultId: this.nextPendingResultId--,
+            result: {
+              columns: entry.columns,
+              rows: entry.rows,
+              totalRows: entry.totalRows,
+              truncated: entry.truncated,
+              timeMs: entry.timeMs,
+            },
+            sql,
+            replaceUnpinned: false,
+            activeEntryId: this.activeResultEntryId,
+          });
+          created.push({
+            id: stored.id,
+            kind: "rows",
+            label: stored.label,
+            sql,
+            rows: stored.rows,
+            columns: stored.columns,
+            totalRows: stored.totalRows,
+            truncated: stored.truncated,
+            timeMs: stored.timeMs,
+          });
+        } else {
+          if (
+            !readOnly &&
+            /^(?:CREATE|ALTER|DROP|RENAME|TRUNCATE)\b/i.test(entry.command)
+          ) {
+            sawDdl = true;
+          }
+          const stored = this.resultStore.materializeStatusEntry({
+            resultId: this.nextPendingResultId--,
+            status: {
+              command: entry.command,
+              affectedRows: entry.affectedRows,
+              ...(entry.insertId !== undefined
+                ? { insertId: entry.insertId }
+                : {}),
+              ...(entry.changedRows !== undefined
+                ? { changedRows: entry.changedRows }
+                : {}),
+              ...(entry.info !== undefined ? { info: entry.info } : {}),
+              ...(entry.warningCount !== undefined
+                ? { warningCount: entry.warningCount }
+                : {}),
+              timeMs: entry.timeMs,
+            },
+            sql,
+            replaceUnpinned: false,
+          });
+          created.push({
+            id: stored.id,
+            kind: "status",
+            label: stored.label,
+            sql,
+            totalRows: entry.affectedRows,
+            timeMs: entry.timeMs,
+            statusSummary: stored.statusSummary,
+          });
+        }
+      }
+
+      if (sawDdl && !isStale()) {
+        try {
+          const schema = await this.provider.getSchema({ lazyCounts: true });
+          if (!isStale()) {
+            this.cachedSchema = schema;
+            await this.webview.postMessage({ type: "schemaLoaded", schema });
+          }
+        } catch {
+          /* ignore background schema refresh errors */
+        }
+      }
+
+      if (isStale() || created.length === 0) {
+        await this.postResultTabsState();
+        return;
+      }
+
+      const lastRows = [...created].reverse().find((c) => c.kind === "rows");
+      const toActivate = lastRows ?? created[created.length - 1];
+      this.activeResultEntryId = toActivate.id;
+
+      if (toActivate.kind === "rows" && toActivate.columns && toActivate.rows) {
+        await this.core.postQueryResult(
+          {
+            columns: toActivate.columns,
+            rows: toActivate.rows,
+            totalRows: toActivate.totalRows,
+            truncated: toActivate.truncated || undefined,
+            timeMs: toActivate.timeMs,
+          },
+          {
+            source: { kind: "query", baseSql: sql },
+            executedSql: sql,
+            navGen: myGen,
+            preserveTabId: toActivate.id,
+          }
+        );
+      } else if (toActivate.statusSummary) {
+        await this.postResultTabsState();
+        const statusMsg: StatusResultMsg = {
+          type: "statusResult",
+          tabId: toActivate.id,
+          label: toActivate.label,
+          status: toActivate.statusSummary,
+          sql,
+        };
+        await this.webview.postMessage(statusMsg);
+      }
+    } catch (err: unknown) {
+      if (isStale()) return;
+      await this.core.postError(err);
+    } finally {
+      if (this.activeUserSqlCancel === cancelSource) {
+        this.activeUserSqlCancel = null;
+      }
+      cancelSource?.dispose();
+    }
   }
 
   getSourceFilePath(): string | undefined {
@@ -1876,6 +2575,12 @@ export class DripViewSession implements vscode.Disposable {
     this.prefetchedInitial = null;
     this.core.resetForNewSource();
     this.diffCtrl.clearAll();
+    this.activeUserSqlCancel?.cancel();
+    this.activeUserSqlCancel?.dispose();
+    this.activeUserSqlCancel = null;
+    this.activeResultEntryId = null;
+    this.lastResultTabsSig = null;
+    this.resultStore.dispose();
     this.attachedSourceAliases.clear();
     if (this.provider) {
       this.provider.dispose();

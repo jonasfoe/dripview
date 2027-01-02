@@ -35,6 +35,44 @@ export interface DataConnectionSummary {
   name: string;
   detail: string;
   format: string;
+  allowWrite?: boolean;
+}
+
+export interface CancellationTokenLike {
+  readonly isCancellationRequested: boolean;
+  onCancellationRequested(cb: () => void): { dispose(): void };
+}
+
+export interface ExecuteUserSqlOptions {
+  readOnly: boolean;
+  multiStatement: boolean;
+  maxRows?: number;
+  timeoutMs?: number;
+}
+
+export type ExecuteUserSqlResultEntry =
+  | {
+      kind: "rows";
+      columns: { name: string; type: string }[];
+      rows: unknown[][];
+      totalRows: number;
+      truncated?: boolean;
+      timeMs: number;
+    }
+  | {
+      kind: "status";
+      command: string;
+      affectedRows: number;
+      insertId?: number | string;
+      changedRows?: number;
+      info?: string;
+      warningCount?: number;
+      timeMs: number;
+    };
+
+export interface ExecuteUserSqlResult {
+  entries: ExecuteUserSqlResultEntry[];
+  totalTimeMs: number;
 }
 
 export interface RemoteWhereFilter {
@@ -88,6 +126,12 @@ export interface DataConnectionProviderApiV1 {
     totalRows: number;
     timeMs: number;
   }>;
+  executeUserSql?(
+    uri: string,
+    sql: string,
+    opts: ExecuteUserSqlOptions,
+    token?: CancellationTokenLike
+  ): Promise<ExecuteUserSqlResult>;
 }
 
 export interface IQueryResult {
@@ -144,6 +188,11 @@ export interface IDataProvider {
     maxRows?: number,
     opts?: RunQueryOptions
   ): Promise<IQueryResult>;
+  executeUserSql?(
+    sql: string,
+    opts: ExecuteUserSqlOptions,
+    token?: CancellationTokenLike
+  ): Promise<ExecuteUserSqlResult>;
   interrupt?(): void;
   attachFile(filePath: string, alias: string): Promise<string>;
   attachDatabase(filePath: string, alias: string): Promise<string>;

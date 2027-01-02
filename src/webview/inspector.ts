@@ -217,6 +217,16 @@ export function createInspectorController(deps: {
         `</div>`
     );
 
+    const colMeta =
+      state.inspector.colIdx !== null
+        ? state.columns[state.inspector.colIdx]
+        : state.columns.find((c) => c.name === summary.column);
+    if (colMeta?.storedAsTextReason) {
+      parts.push(
+        `<div class="inspector-fallback-note">⚠ ${esc(colMeta.storedAsTextReason)}</div>`
+      );
+    }
+
     const validPct = total > 0 ? (nonEmptyValid / total) * 100 : 0;
     const emptyPct = total > 0 ? (emptyCnt / total) * 100 : 0;
     const nullPct = total > 0 ? (summary.nullCount / total) * 100 : 0;

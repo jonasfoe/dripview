@@ -35,6 +35,7 @@ export function createSidebarController(deps: {
     colIdx?: number,
     tableName?: string
   ) => void;
+  onCollapsedChanged?: (collapsed: boolean) => void;
 }): SidebarController {
   const {
     state,
@@ -45,6 +46,7 @@ export function createSidebarController(deps: {
     onSelectColumn,
     onOpenTableDiff,
     onShowColumnContextMenu,
+    onCollapsedChanged,
   } = deps;
 
   function applySidebarDom(collapsed: boolean): void {
@@ -52,6 +54,7 @@ export function createSidebarController(deps: {
     els.sidebar.style.display = collapsed ? "none" : "flex";
     els.sidebarResizer.style.display = collapsed ? "none" : "block";
     els.sidebarExpandBtn.style.display = collapsed ? "flex" : "none";
+    onCollapsedChanged?.(collapsed);
   }
 
   function setSidebarCollapsed(
@@ -506,6 +509,9 @@ export function createSidebarController(deps: {
     setSidebarCollapsed(true, { manual: true })
   );
   els.sidebarExpandBtn.addEventListener("click", () =>
+    setSidebarCollapsed(false, { manual: true })
+  );
+  els.companionSidebarExpandBtn?.addEventListener("click", () =>
     setSidebarCollapsed(false, { manual: true })
   );
 

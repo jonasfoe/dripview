@@ -22,6 +22,7 @@ export function createDiffController(deps: {
   onRenderPagination: () => void;
   onDiffTablesUpdated?: () => void;
   onViewChanged?: (view: "diff") => void;
+  onCompareClick?: () => boolean;
 }): DiffController {
   const {
     state,
@@ -31,6 +32,7 @@ export function createDiffController(deps: {
     onRenderPagination,
     onDiffTablesUpdated,
     onViewChanged,
+    onCompareClick,
   } = deps;
   let activeDocClickHandler: ((ev: MouseEvent) => void) | null = null;
   let activeDocClickTimer: ReturnType<typeof setTimeout> | null = null;
@@ -468,7 +470,10 @@ export function createDiffController(deps: {
   }
 
   els.snapshotBtn.addEventListener("click", takeSnapshot);
-  els.compareBtn.addEventListener("click", showDiffView);
+  els.compareBtn.addEventListener("click", () => {
+    if (onCompareClick?.()) return;
+    showDiffView();
+  });
 
   return {
     takeSnapshot,

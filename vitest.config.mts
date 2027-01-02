@@ -31,6 +31,7 @@ export default defineConfig({
       include: [
         "src/*.ts",
         "src/shared/**/*.ts",
+        "src/sqlRunner/**/*.ts",
         "src/web/**/*.ts",
         "src/playground/**/*.ts",
         "src/webview/state.ts",

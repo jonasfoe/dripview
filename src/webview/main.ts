@@ -1676,6 +1676,11 @@ bridge.onMessage((msg: WebviewIncomingMessage) => {
     case "exportCancelled":
       ui.hideLoading();
       break;
+    case "queryStarted":
+      state.isLoadingResult = true;
+      ui.clearError();
+      ui.showLoading(true);
+      break;
     case "queryCancelled":
       pendingColumnFocus = null;
       pendingInspectorColumn = null;

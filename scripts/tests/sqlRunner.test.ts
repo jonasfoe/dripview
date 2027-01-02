@@ -24,6 +24,7 @@ import {
   findSqlStatements,
   findStatementAtOffset,
 } from "../../src/sqlRunner/sqlStatement";
+import { SqlCodeLensProvider } from "../../src/sqlRunner/sqlCodeLens";
 import {
   computeSqlCompletions,
   formatIdentifierForCompletion,
@@ -1132,5 +1133,164 @@ describe("sqlCompletion schema-backed autocomplete", () => {
       quotedItems.find((i) => i.label === "Artist")?.insertText,
       "Artist"
     );
+  });
+});
+
+describe("SqlCodeLensProvider and cancellation hardening", () => {
+  it("gates CodeLens cleanly and omits Run lenses on ambiguous DELIMITER scripts", () => {
+    let enabled = false;
+    const provider = new SqlCodeLensProvider({
+      isCodeLensEnabled: () => enabled,
+      getTargetDialect: () => "mysql",
+      getTargetLensLabel: () => "$(database) chinook · native · RO",
+    });
+
+    const makeDoc = (text: string, languageId = "sql") => {
+      const lines = text.split("\n");
+      return {
+        languageId,
+        uri: env.mockVscode.Uri.file("/tmp/test.sql"),
+        lineCount: lines.length,
+        getText: () => text,
+      } as any;
+    };
+
+    try {
+      assert.deepEqual(provider.provideCodeLenses(makeDoc("SELECT 1;")), []);
+      enabled = true;
+      assert.deepEqual(provider.provideCodeLenses(makeDoc("SELECT 1;", "plaintext")), []);
+
+      const lenses = provider.provideCodeLenses(makeDoc("SELECT 1;\nSELECT 2;"));
+      assert.equal(lenses.length, 3);
+      assert.equal(lenses[0].command?.command, "dripview.sql.selectTarget");
+      assert.equal(lenses[1].command?.title, "▶ Run");
+      assert.equal(lenses[2].command?.title, "▶ Run");
+
+      const delimLenses = provider.provideCodeLenses(
+        makeDoc("DELIMITER //\nSELECT 1//")
+      );
+      assert.equal(delimLenses.length, 1);
+      assert.equal(delimLenses[0].command?.command, "dripview.sql.selectTarget");
+    } finally {
+      provider.dispose();
+    }
+  });
+
+  it("posts queryStarted and suppresses error banners when runExternalSql is cancelled", async () => {
+    const prevExec = env.mockApi.executeUserSql;
+    const prevGetSchema = env.mockApi.getSchema;
+    const prevRemoteEngine = env.mockState.remoteEngine;
+    env.mockState.remoteEngine = "native";
+    env.mockApi.getSchema = async () => ({
+      tables: [{ name: "users", rowCount: 1, columns: [{ name: "id", type: "INT" }] }],
+    });
+
+    let sawCancel = false;
+    env.mockApi.executeUserSql = async (
+      _uri: string,
+      _sql: string,
+      _opts: unknown,
+      token?: { onCancellationRequested(cb: () => void): { dispose(): void } }
+    ) => {
+      return new Promise((_, reject) => {
+        assert.ok(token, "Expected CancellationToken to be passed to executeUserSql");
+        token.onCancellationRequested(() => {
+          sawCancel = true;
+          reject(new Error("SQL execution cancelled."));
+        });
+      });
+    };
+
+    const mockContext = createMockContext(env.mockVscode);
+    const { webview, postedMessages, dispatch } = createMockWebview();
+    const { DripViewSession } = env.exports.ai;
+    const session = new DripViewSession(
+      mockContext,
+      webview,
+      env.mockVscode.Uri.parse("dripdb://mysql/conn-1"),
+      undefined,
+      undefined,
+      { engineOverride: "native" }
+    );
+
+    try {
+      await session.initialize();
+      await dispatch({ type: "ready" });
+      const beforeCount = postedMessages.length;
+
+      const runPromise = session.runExternalSql("SELECT SLEEP(5)", {
+        readOnly: true,
+        multiStatement: false,
+      });
+      await new Promise((r) => setTimeout(r, 15));
+      assert.ok(
+        postedMessages.slice(beforeCount).some((m: any) => m.type === "queryStarted")
+      );
+
+      await dispatch({ type: "cancelQuery" });
+      await runPromise;
+
+      const newMsgs = postedMessages.slice(beforeCount);
+      assert.equal(sawCancel, true);
+      assert.ok(newMsgs.some((m: any) => m.type === "queryCancelled"));
+      assert.equal(
+        newMsgs.some((m: any) => m.type === "error"),
+        false
+      );
+    } finally {
+      env.mockApi.executeUserSql = prevExec;
+      env.mockApi.getSchema = prevGetSchema;
+      env.mockState.remoteEngine = prevRemoteEngine;
+      session.dispose();
+    }
+  });
+
+  it("rejects DuckDBProvider.executeUserSql when pre-cancelled or remote write is disallowed", async () => {
+    const { DuckDBProvider } = env.exports;
+    const scratch = new DuckDBProvider("dripview-scratchpad://session/cancel-test");
+    const remote = DuckDBProvider.forRemote(
+      {
+        id: "r-1",
+        name: "RO DB",
+        dialect: "mysql",
+        host: "127.0.0.1",
+        port: 3306,
+        database: "chinook",
+        user: "ro",
+        password: "pw",
+        ssl: "disable",
+        defaultEnabled: true,
+        readOnly: true,
+      },
+      undefined,
+      async () => false
+    );
+    try {
+      await scratch.connect();
+      await assert.rejects(
+        () =>
+          scratch.executeUserSql(
+            "SELECT 1",
+            { readOnly: true, multiStatement: false },
+            {
+              isCancellationRequested: true,
+              onCancellationRequested: () => ({ dispose() {} }),
+            }
+          ),
+        /cancelled/i
+      );
+
+      await assert.rejects(
+        () =>
+          remote.executeUserSql("DELETE FROM Track", {
+            readOnly: false,
+            multiStatement: false,
+          }),
+        /Write access is disabled/i
+      );
+    } finally {
+      scratch.dispose();
+      remote.dispose();
+    }
   });
 });

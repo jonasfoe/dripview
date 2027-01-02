@@ -161,116 +161,136 @@ function readDollarQuoteTag(text: string, pos: number): string | null {
   return match ? match[0] : null;
 }
 
+type SqlScanSpan = {
+  kind: "comment" | "string" | "ident";
+  end: number;
+  unclosed: boolean;
+};
+
+/**
+ * Shared dialect-aware lexer step for comments, single-quoted strings,
+ * dollar-quoted strings, and quoted identifiers. Returns `null` when
+ * `text[pos]` is ordinary SQL code.
+ */
+function scanSqlStep(
+  text: string,
+  pos: number,
+  limit: number,
+  dialect: SqlDialect
+): SqlScanSpan | null {
+  const supportsNestedBlock = dialect === "duckdb" || dialect === "postgres";
+  const supportsDollarQuote = dialect === "duckdb" || dialect === "postgres";
+  const supportsHashComment = dialect === "mysql";
+  const supportsBackslashEscape = dialect === "mysql";
+
+  const ch = text[pos];
+  const next = text[pos + 1];
+
+  // Line comment: -- ...
+  if (ch === "-" && next === "-") {
+    let i = pos + 2;
+    while (i < limit && text[i] !== "\n") i++;
+    return { kind: "comment", end: i < limit ? i + 1 : limit, unclosed: i >= limit };
+  }
+
+  // MySQL line comment: # ...
+  if (supportsHashComment && ch === "#") {
+    let i = pos + 1;
+    while (i < limit && text[i] !== "\n") i++;
+    return { kind: "comment", end: i < limit ? i + 1 : limit, unclosed: i >= limit };
+  }
+
+  // Block comment: /* ... */
+  if (ch === "/" && next === "*") {
+    let i = pos + 2;
+    let depth = 1;
+    while (i < limit && depth > 0) {
+      if (supportsNestedBlock && text[i] === "/" && text[i + 1] === "*") {
+        depth++;
+        i += 2;
+      } else if (text[i] === "*" && text[i + 1] === "/") {
+        depth--;
+        i += 2;
+      } else {
+        i++;
+      }
+    }
+    return { kind: "comment", end: i, unclosed: depth > 0 };
+  }
+
+  // Single-quoted string literal: '...'
+  if (ch === "'") {
+    let i = pos + 1;
+    while (i < limit) {
+      if (supportsBackslashEscape && text[i] === "\\") {
+        if (i + 1 >= limit) {
+          return { kind: "string", end: limit, unclosed: true };
+        }
+        i += 2;
+        continue;
+      }
+      if (text[i] === "'") {
+        if (i + 1 < text.length && text[i + 1] === "'") {
+          if (i + 1 >= limit) {
+            return { kind: "string", end: limit, unclosed: true };
+          }
+          i += 2;
+          continue;
+        }
+        return { kind: "string", end: i + 1, unclosed: false };
+      }
+      i++;
+    }
+    return { kind: "string", end: limit, unclosed: true };
+  }
+
+  // Dollar-quoted string: $tag$...$tag$
+  if (supportsDollarQuote && ch === "$") {
+    const tag = readDollarQuoteTag(text, pos);
+    if (tag) {
+      const closeIdx = text.indexOf(tag, pos + tag.length);
+      if (closeIdx === -1 || closeIdx + tag.length > limit) {
+        return { kind: "string", end: limit, unclosed: true };
+      }
+      return { kind: "string", end: closeIdx + tag.length, unclosed: false };
+    }
+  }
+
+  // Quoted identifier: "..." or `...`
+  if (ch === '"' || ch === "`") {
+    let i = pos + 1;
+    while (i < limit) {
+      if (text[i] === ch) {
+        if (i + 1 < text.length && text[i + 1] === ch) {
+          i += 2;
+          continue;
+        }
+        return { kind: "ident", end: i + 1, unclosed: false };
+      }
+      i++;
+    }
+    return { kind: "ident", end: limit, unclosed: true };
+  }
+
+  return null;
+}
+
 export function isInsideStringOrComment(
   text: string,
   offset: number,
   dialect: SqlDialect
 ): boolean {
   const limit = Math.max(0, Math.min(offset, text.length));
-  const supportsNestedBlock = dialect === "duckdb" || dialect === "postgres";
-  const supportsDollarQuote = dialect === "duckdb" || dialect === "postgres";
-  const supportsHashComment = dialect === "mysql";
-  const supportsBackslashEscape = dialect === "mysql";
-
   let i = 0;
   while (i < limit) {
-    const ch = text[i];
-    const next = text[i + 1];
-
-    // Line comment: -- ...
-    if (ch === "-" && next === "-") {
-      i += 2;
-      while (i < limit && text[i] !== "\n") i++;
-      if (i >= limit) return true;
-      i++;
-      continue;
-    }
-
-    // MySQL line comment: # ...
-    if (supportsHashComment && ch === "#") {
-      i++;
-      while (i < limit && text[i] !== "\n") i++;
-      if (i >= limit) return true;
-      i++;
-      continue;
-    }
-
-    // Block comment: /* ... */
-    if (ch === "/" && next === "*") {
-      i += 2;
-      let depth = 1;
-      while (i < limit && depth > 0) {
-        if (supportsNestedBlock && text[i] === "/" && text[i + 1] === "*") {
-          depth++;
-          i += 2;
-        } else if (text[i] === "*" && text[i + 1] === "/") {
-          depth--;
-          i += 2;
-        } else {
-          i++;
-        }
+    const span = scanSqlStep(text, i, limit, dialect);
+    if (span) {
+      if (span.unclosed && span.kind !== "ident") {
+        return true;
       }
-      if (depth > 0) return true;
+      i = span.end;
       continue;
     }
-
-    // Single-quoted string literal: '...'
-    if (ch === "'") {
-      i++;
-      let closed = false;
-      while (i < limit) {
-        if (supportsBackslashEscape && text[i] === "\\") {
-          if (i + 1 >= limit) return true;
-          i += 2;
-          continue;
-        }
-        if (text[i] === "'") {
-          if (i + 1 < text.length && text[i + 1] === "'") {
-            if (i + 1 >= limit) return true;
-            i += 2;
-            continue;
-          }
-          i++;
-          closed = true;
-          break;
-        }
-        i++;
-      }
-      if (!closed) return true;
-      continue;
-    }
-
-    // Dollar-quoted string: $tag$...$tag$
-    if (supportsDollarQuote && ch === "$") {
-      const tag = readDollarQuoteTag(text, i);
-      if (tag) {
-        const closeIdx = text.indexOf(tag, i + tag.length);
-        if (closeIdx === -1 || closeIdx + tag.length > limit) {
-          return true;
-        }
-        i = closeIdx + tag.length;
-        continue;
-      }
-    }
-
-    // Skip quoted identifiers cleanly (we still want completions inside them).
-    if (ch === '"' || ch === "`") {
-      const q = ch;
-      i++;
-      while (i < limit) {
-        if (text[i] === q) {
-          if (i + 1 < text.length && text[i + 1] === q) {
-            i += 2;
-            continue;
-          }
-          i++;
-          break;
-        }
-        i++;
-      }
-      continue;
-    }
-
     i++;
   }
   return false;
@@ -292,88 +312,17 @@ function getStatementBounds(
   }
 
   // Fallback for incomplete / trailing statements: split on unquoted top-level semicolons.
-  const supportsNestedBlock = dialect === "duckdb" || dialect === "postgres";
-  const supportsDollarQuote = dialect === "duckdb" || dialect === "postgres";
-  const supportsHashComment = dialect === "mysql";
-  const supportsBackslashEscape = dialect === "mysql";
-
   let start = 0;
   let end = text.length;
   let i = 0;
   while (i < text.length) {
-    const ch = text[i];
-    const next = text[i + 1];
-    if (ch === "-" && next === "-") {
-      i += 2;
-      while (i < text.length && text[i] !== "\n") i++;
+    const span = scanSqlStep(text, i, text.length, dialect);
+    if (span) {
+      if (span.unclosed && span.kind === "string") break;
+      i = span.end;
       continue;
     }
-    if (supportsHashComment && ch === "#") {
-      i++;
-      while (i < text.length && text[i] !== "\n") i++;
-      continue;
-    }
-    if (ch === "/" && next === "*") {
-      i += 2;
-      let depth = 1;
-      while (i < text.length && depth > 0) {
-        if (supportsNestedBlock && text[i] === "/" && text[i + 1] === "*") {
-          depth++;
-          i += 2;
-        } else if (text[i] === "*" && text[i + 1] === "/") {
-          depth--;
-          i += 2;
-        } else {
-          i++;
-        }
-      }
-      continue;
-    }
-    if (ch === "'") {
-      i++;
-      while (i < text.length) {
-        if (supportsBackslashEscape && text[i] === "\\") {
-          i += 2;
-          continue;
-        }
-        if (text[i] === "'") {
-          if (text[i + 1] === "'") {
-            i += 2;
-            continue;
-          }
-          i++;
-          break;
-        }
-        i++;
-      }
-      continue;
-    }
-    if (ch === '"' || ch === "`") {
-      const q = ch;
-      i++;
-      while (i < text.length) {
-        if (text[i] === q) {
-          if (text[i + 1] === q) {
-            i += 2;
-            continue;
-          }
-          i++;
-          break;
-        }
-        i++;
-      }
-      continue;
-    }
-    if (supportsDollarQuote && ch === "$") {
-      const tag = readDollarQuoteTag(text, i);
-      if (tag) {
-        const closeIdx = text.indexOf(tag, i + tag.length);
-        if (closeIdx === -1) break;
-        i = closeIdx + tag.length;
-        continue;
-      }
-    }
-    if (ch === ";") {
+    if (text[i] === ";") {
       if (i < clamped) {
         start = i + 1;
       } else {
@@ -387,87 +336,23 @@ function getStatementBounds(
 }
 
 function stripStringsAndComments(stmtText: string, dialect: SqlDialect): string {
-  const supportsNestedBlock = dialect === "duckdb" || dialect === "postgres";
-  const supportsDollarQuote = dialect === "duckdb" || dialect === "postgres";
-  const supportsHashComment = dialect === "mysql";
-  const supportsBackslashEscape = dialect === "mysql";
-
   const out: string[] = [];
-  const blank = (ch: string) => (ch === "\n" ? "\n" : " ");
   let i = 0;
   while (i < stmtText.length) {
-    const ch = stmtText[i];
-    const next = stmtText[i + 1];
-    if (ch === "-" && next === "-") {
-      while (i < stmtText.length && stmtText[i] !== "\n") {
-        out.push(" ");
-        i++;
+    const span = scanSqlStep(stmtText, i, stmtText.length, dialect);
+    if (span && span.kind !== "ident") {
+      for (let k = i; k < span.end; k++) {
+        out.push(stmtText[k] === "\n" ? "\n" : " ");
       }
+      i = span.end;
       continue;
     }
-    if (supportsHashComment && ch === "#") {
-      while (i < stmtText.length && stmtText[i] !== "\n") {
-        out.push(" ");
-        i++;
-      }
+    if (span && span.kind === "ident") {
+      out.push(stmtText.slice(i, span.end));
+      i = span.end;
       continue;
     }
-    if (ch === "/" && next === "*") {
-      out.push(" ", " ");
-      i += 2;
-      let depth = 1;
-      while (i < stmtText.length && depth > 0) {
-        if (supportsNestedBlock && stmtText[i] === "/" && stmtText[i + 1] === "*") {
-          out.push(" ", " ");
-          depth++;
-          i += 2;
-        } else if (stmtText[i] === "*" && stmtText[i + 1] === "/") {
-          out.push(" ", " ");
-          depth--;
-          i += 2;
-        } else {
-          out.push(blank(stmtText[i]));
-          i++;
-        }
-      }
-      continue;
-    }
-    if (ch === "'") {
-      out.push(" ");
-      i++;
-      while (i < stmtText.length) {
-        if (supportsBackslashEscape && stmtText[i] === "\\") {
-          out.push(blank(stmtText[i]));
-          if (i + 1 < stmtText.length) out.push(blank(stmtText[i + 1]));
-          i += 2;
-          continue;
-        }
-        if (stmtText[i] === "'") {
-          if (stmtText[i + 1] === "'") {
-            out.push(" ", " ");
-            i += 2;
-            continue;
-          }
-          out.push(" ");
-          i++;
-          break;
-        }
-        out.push(blank(stmtText[i]));
-        i++;
-      }
-      continue;
-    }
-    if (supportsDollarQuote && ch === "$") {
-      const tag = readDollarQuoteTag(stmtText, i);
-      if (tag) {
-        const closeIdx = stmtText.indexOf(tag, i + tag.length);
-        const stop = closeIdx === -1 ? stmtText.length : closeIdx + tag.length;
-        for (let k = i; k < stop; k++) out.push(blank(stmtText[k]));
-        i = stop;
-        continue;
-      }
-    }
-    out.push(ch);
+    out.push(stmtText[i]);
     i++;
   }
   return out.join("");

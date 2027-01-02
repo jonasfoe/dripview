@@ -1472,6 +1472,13 @@ export class DripViewSession implements vscode.Disposable {
   }
 
   private async handleMessage(msg: ExtensionMessage): Promise<void> {
+    if (msg.type === "cancelQuery" && this.activeUserSqlCancel) {
+      this.core.bumpNavGen();
+      this.activeUserSqlCancel.cancel();
+      this.provider?.interrupt?.();
+      await this.webview.postMessage({ type: "queryCancelled" });
+      return;
+    }
     if (await this.core.handleMessage(msg)) {
       return;
     }
@@ -2038,12 +2045,6 @@ export class DripViewSession implements vscode.Disposable {
           }
           break;
         }
-        case "cancelQuery": {
-          this.activeUserSqlCancel?.cancel();
-          this.provider?.interrupt?.();
-          await this.webview.postMessage({ type: "queryCancelled" });
-          break;
-        }
         case "compareResultTabs": {
           await this.diffCtrl.handleCompareResultTabs(
             msg.leftTabId,
@@ -2304,6 +2305,9 @@ export class DripViewSession implements vscode.Disposable {
     const myGen = this.core.bumpNavGen();
     const isStale = () => this.disposed || this.core.isNavStale(myGen);
     try {
+      if (this.webviewReady && !this.disposed) {
+        await this.webview.postMessage({ type: "queryStarted" });
+      }
       const batch = await this.provider.executeUserSql!(
         sql,
         {
@@ -2363,7 +2367,7 @@ export class DripViewSession implements vscode.Disposable {
           ) {
             sawDdl = true;
           }
-          const stored = this.resultStore.materializeStatusEntry({
+          const stored = await this.resultStore.materializeStatusEntry({
             resultId: this.nextPendingResultId--,
             status: {
               command: entry.command,
@@ -2382,6 +2386,7 @@ export class DripViewSession implements vscode.Disposable {
             },
             sql,
             replaceUnpinned: false,
+            activeEntryId: this.activeResultEntryId,
           });
           created.push({
             id: stored.id,
@@ -2444,7 +2449,7 @@ export class DripViewSession implements vscode.Disposable {
         await this.webview.postMessage(statusMsg);
       }
     } catch (err: unknown) {
-      if (isStale()) return;
+      if (isStale() || cancelSource?.token.isCancellationRequested) return;
       await this.core.postError(err);
     } finally {
       if (this.activeUserSqlCancel === cancelSource) {

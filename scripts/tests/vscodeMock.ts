@@ -155,6 +155,63 @@ export const ConfigurationTarget = {
   WorkspaceFolder: 3,
 } as const;
 
+export class Range {
+  constructor(
+    public readonly startLine: number,
+    public readonly startCharacter: number,
+    public readonly endLine: number,
+    public readonly endCharacter: number
+  ) {}
+}
+
+export class CodeLens {
+  constructor(
+    public readonly range: Range,
+    public readonly command?: {
+      title: string;
+      command: string;
+      arguments?: unknown[];
+      tooltip?: string;
+    }
+  ) {}
+}
+
+export class CancellationTokenSource {
+  private cancelled = false;
+  private readonly listeners = new Set<() => void>();
+  public readonly token: {
+    readonly isCancellationRequested: boolean;
+    onCancellationRequested: (cb: () => void) => MockDisposable;
+  };
+  constructor() {
+    const self = this;
+    this.token = {
+      get isCancellationRequested() {
+        return self.cancelled;
+      },
+      onCancellationRequested: (cb: () => void) => {
+        if (self.cancelled) {
+          cb();
+          return new MockDisposable();
+        }
+        self.listeners.add(cb);
+        return new MockDisposable(() => {
+          self.listeners.delete(cb);
+        });
+      },
+    };
+  }
+  cancel(): void {
+    if (this.cancelled) return;
+    this.cancelled = true;
+    for (const cb of [...this.listeners]) cb();
+    this.listeners.clear();
+  }
+  dispose(): void {
+    this.listeners.clear();
+  }
+}
+
 export const QuickPickItemKind = {
   Separator: -1,
   Default: 0,

@@ -361,7 +361,55 @@ describe("Native DripDB session powered by ResultStore", () => {
       session.dispose();
     }
   });
+
+  it("drops replaced temp tables and enforces maxRetained in materializeStatusEntry", async () => {
+    const store = new ResultStore(2);
+    try {
+      const r1 = await store.materializeResult({
+        resultId: 1,
+        result: {
+          columns: [{ name: "id", type: "INT" }],
+          rows: [[1]],
+          totalRows: 1,
+          timeMs: 1,
+        },
+        replaceUnpinned: true,
+      });
+
+      // Replacing unpinned row entry with a status entry drops the old temp table.
+      const s1 = await store.materializeStatusEntry({
+        resultId: 2,
+        status: { command: "INSERT", affectedRows: 1, timeMs: 1 },
+        replaceUnpinned: true,
+      });
+      assert.equal(store.getEntry(r1.id), undefined);
+      await assert.rejects(() => store.queryEntry(r1.id));
+      assert.ok(store.getEntry(s1.id));
+
+      // Eviction enforces maxRetained=2 across status entries too.
+      const s2 = await store.materializeStatusEntry({
+        resultId: 3,
+        status: { command: "UPDATE", affectedRows: 2, timeMs: 1 },
+        replaceUnpinned: false,
+      });
+      const s3 = await store.materializeStatusEntry({
+        resultId: 4,
+        status: { command: "DELETE", affectedRows: 1, timeMs: 1 },
+        replaceUnpinned: false,
+        activeEntryId: s3ActivePlaceholder(s2.id),
+      });
+      const remaining = store.getAllEntries().map((e) => e.id);
+      assert.equal(remaining.length, 2);
+      assert.deepEqual(remaining, [s2.id, s3.id]);
+    } finally {
+      store.dispose();
+    }
+  });
 });
+
+function s3ActivePlaceholder(id: number): number {
+  return id;
+}
 
 describe("webview result tabs and no-_results-leakage UX", () => {
   it("enables Charts on ResultStore-backed native queries, hides Edit in SQL, and renders conditional tabs", async () => {

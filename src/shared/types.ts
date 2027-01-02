@@ -751,6 +751,10 @@ export interface ExportCancelledMsg {
   type: "exportCancelled";
 }
 
+export interface QueryStartedMsg {
+  type: "queryStarted";
+}
+
 export interface QueryCancelledMsg {
   type: "queryCancelled";
 }
@@ -881,6 +885,7 @@ export type WebviewIncomingMessage =
   | ErrorMsg
   | ExportCompleteMsg
   | ExportCancelledMsg
+  | QueryStartedMsg
   | QueryCancelledMsg
   | CopiedMsg
   | CapabilitiesMsg

@@ -543,18 +543,7 @@ export class ResultStore {
       this.entryOrder.push(entryId);
 
       // Evict oldest unpinned, non-snapshot, non-active entries if over cap.
-      while (this.entryOrder.length > this.maxRetained) {
-        const evictId = this.entryOrder.find((id) => {
-          if (id === entryId || id === opts.activeEntryId) return false;
-          const cand = this.entries.get(id);
-          return Boolean(cand && !cand.pinned && !cand.isSnapshot);
-        });
-        if (evictId === undefined) break;
-        const evicted = this.removeEntryFromMaps(evictId);
-        if (evicted && evicted.columns.length > 0) {
-          await this.dropTableQuietly(conn, evicted.tableName);
-        }
-      }
+      await this.evictOverCap(conn, entryId, opts.activeEntryId);
 
       return entry;
     });
@@ -595,49 +584,90 @@ export class ResultStore {
     }));
   }
 
-  materializeStatusEntry(opts: {
+  private async evictOverCap(
+    conn: DuckDBConnection | null,
+    keepId: number,
+    activeEntryId?: number | null
+  ): Promise<void> {
+    while (this.entryOrder.length > this.maxRetained) {
+      const evictId = this.entryOrder.find((id) => {
+        if (id === keepId || id === activeEntryId) return false;
+        const cand = this.entries.get(id);
+        return Boolean(cand && !cand.pinned && !cand.isSnapshot);
+      });
+      if (evictId === undefined) break;
+      const evicted = this.removeEntryFromMaps(evictId);
+      if (evicted && evicted.kind === "rows" && evicted.columns.length > 0 && conn) {
+        await this.dropTableQuietly(conn, evicted.tableName);
+      }
+    }
+  }
+
+  async materializeStatusEntry(opts: {
     resultId: number;
     status: ResultStatusSummary;
     label?: string;
     sql?: string;
     replaceUnpinned?: boolean;
     pinned?: boolean;
-  }): StoredResultEntry {
-    const entryId = this.nextEntryId++;
-    const entry: StoredResultEntry = {
-      id: entryId,
-      resultId: opts.resultId,
-      kind: "status",
-      statusSummary: opts.status,
-      tableName: "",
-      qualifiedRef: "",
-      label:
-        opts.label ||
-        (opts.status.command && opts.status.command !== "OK"
-          ? opts.status.command
-          : `Status ${entryId}`),
-      sql: opts.sql,
-      pinned: Boolean(opts.pinned),
-      isSnapshot: false,
-      columns: [],
-      internalColNames: [],
-      duckTypes: [],
-      totalRows: opts.status.affectedRows,
-      truncated: false,
-      timeMs: opts.status.timeMs,
-      rows: [],
-    };
-    if (opts.replaceUnpinned !== false) {
-      for (const id of [...this.entryOrder]) {
-        const existing = this.entries.get(id);
-        if (existing && !existing.pinned && !existing.isSnapshot) {
-          this.removeEntryFromMaps(id);
+    activeEntryId?: number | null;
+  }): Promise<StoredResultEntry> {
+    const run = this.opChain.then(async () => {
+      if (this.disposed) {
+        throw new Error("ResultStore has been disposed.");
+      }
+      const entryId = this.nextEntryId++;
+      const entry: StoredResultEntry = {
+        id: entryId,
+        resultId: opts.resultId,
+        kind: "status",
+        statusSummary: opts.status,
+        tableName: "",
+        qualifiedRef: "",
+        label:
+          opts.label ||
+          (opts.status.command && opts.status.command !== "OK"
+            ? opts.status.command
+            : `Status ${entryId}`),
+        sql: opts.sql,
+        pinned: Boolean(opts.pinned),
+        isSnapshot: false,
+        columns: [],
+        internalColNames: [],
+        duckTypes: [],
+        totalRows: opts.status.affectedRows,
+        truncated: false,
+        timeMs: opts.status.timeMs,
+        rows: [],
+      };
+      const conn = this.connection;
+      if (opts.replaceUnpinned !== false) {
+        const toDrop: StoredResultEntry[] = [];
+        for (const id of [...this.entryOrder]) {
+          const existing = this.entries.get(id);
+          if (existing && !existing.pinned && !existing.isSnapshot) {
+            this.removeEntryFromMaps(id);
+            toDrop.push(existing);
+          }
+        }
+        if (conn) {
+          for (const old of toDrop) {
+            if (old.kind === "rows" && old.columns.length > 0 && old.tableName) {
+              await this.dropTableQuietly(conn, old.tableName);
+            }
+          }
         }
       }
-    }
-    this.entries.set(entryId, entry);
-    this.entryOrder.push(entryId);
-    return entry;
+      this.entries.set(entryId, entry);
+      this.entryOrder.push(entryId);
+      await this.evictOverCap(conn, entryId, opts.activeEntryId);
+      return entry;
+    });
+    this.opChain = run.then(
+      () => undefined,
+      () => undefined
+    );
+    return run;
   }
 
   async clearUnpinned(): Promise<void> {
